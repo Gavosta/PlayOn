@@ -324,7 +324,6 @@ export function buildPackageDetails(opts: PackageBuildOptions): PackageBuildResu
       );
 
       const hostAdminCs = `using System;
-      using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -2082,6 +2081,7 @@ if (-not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue) -
       const root = `PlayOn-v${RELEASE_VERSION}-Windows-Client`;
 
       const playerCs = `using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;

@@ -15,6 +15,7 @@ describe('Windows Player package', () => {
       ?.content;
 
     assert.ok(playerSource);
+    assert.match(playerSource, /^using System\.Collections\.Generic;$/m);
     assert.match(playerSource, /for \(int attempt = 0; attempt < 30; attempt\+\+\)/);
     assert.match(playerSource, /if \(!createdNew\) return/);
     assert.match(playerSource, /playerMutex\.WaitOne\(0\)/);
