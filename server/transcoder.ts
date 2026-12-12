@@ -130,6 +130,10 @@ export function getFfmpegBinaryPath(): string | null {
   return findBinary('ffmpeg');
 }
 
+export function getFfprobeBinaryPath(): string | null {
+  return findBinary('ffprobe');
+}
+
 let cachedCapabilities: TranscodeCapabilities | null = null;
 
 function testEncoderWorks(ffmpegBin: string, encoder: string, extraArgs: string[] = []): boolean {

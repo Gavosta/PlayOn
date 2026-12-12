@@ -655,6 +655,7 @@ export function MediaEditPanel({
         const data = (await res.json().catch(() => ({}))) as {
           item?: MediaItem;
           updatedItems?: MediaItem[];
+          sourceUpdated?: boolean;
           moved?: boolean;
           error?: string;
         };
@@ -682,11 +683,13 @@ export function MediaEditPanel({
           setFilename(updatedBasename || updated.filename);
           setLastSavedFilename(updatedBasename || updated.filename);
           setSaveMessage(
-            applySeries
-              ? `Dossier série mis à jour (${data.updatedItems?.length || 1} épisode(s) synchronisé(s)).`
-              : data.moved
-                ? 'Fichier original renommé et fiche enregistrée sur la source Windows (aucun doublon).'
-                : 'Enregistré automatiquement sur la source Windows (aucun doublon).'
+            data.sourceUpdated
+              ? 'Métadonnées enregistrées dans le fichier média original.'
+              : applySeries
+                ? `Dossier série mis à jour (${data.updatedItems?.length || 1} épisode(s) synchronisé(s)).`
+                : data.moved
+                  ? 'Fichier original renommé et fiche enregistrée sur la source Windows (aucun doublon).'
+                  : 'Enregistré automatiquement sur la source Windows (aucun doublon).'
           );
         }
       } catch {
@@ -835,6 +838,7 @@ export function MediaEditPanel({
       const data = (await res.json()) as {
         item?: MediaItem;
         updatedItems?: MediaItem[];
+        sourceUpdated?: boolean;
         error?: string;
       };
       if (!res.ok || !data.item) {
@@ -852,9 +856,11 @@ export function MediaEditPanel({
       applyServerUpdatedItems(data.item, data.updatedItems);
       setSaveStatus('saved');
       setSaveMessage(
-        applySeries
-          ? `Cover art appliqué au dossier série (${data.updatedItems?.length || 1} épisode(s)).`
-          : 'Cover art enregistré sur la source Windows (ancien fichier remplacé).'
+        data.sourceUpdated
+          ? applySeries
+            ? `Pochette intégrée aux fichiers sources de la série (${data.updatedItems?.length || 1} épisode(s)).`
+            : 'Pochette intégrée au fichier média original.'
+          : 'Cover art enregistré sur la source Windows.'
       );
     } catch {
       setSaveStatus('error');
@@ -1000,6 +1006,7 @@ export function MediaEditPanel({
       const data = (await res.json()) as {
         item?: MediaItem;
         updatedItems?: MediaItem[];
+        sourceUpdated?: boolean;
         error?: string;
       };
       if (!res.ok || !data.item) {
@@ -1015,9 +1022,11 @@ export function MediaEditPanel({
       applyServerUpdatedItems(data.item, data.updatedItems);
       setSaveStatus('saved');
       setSaveMessage(
-        applySeries
-          ? `Cover art et infos appliqués depuis ${candidate.source} à toute la série (${data.updatedItems?.length || 1} épisode(s)).`
-          : `Cover art, titre et description appliqués depuis ${candidate.source} sur la source Windows.`
+        data.sourceUpdated
+          ? applySeries
+            ? `Fiche et pochette intégrées aux fichiers sources de la série (${data.updatedItems?.length || 1} épisode(s)).`
+            : `Fiche et pochette intégrées au fichier média original depuis ${candidate.source}.`
+          : `Fiche appliquée depuis ${candidate.source} sur la source Windows.`
       );
     } catch {
       setSaveStatus('error');

@@ -24,11 +24,17 @@ import {
 } from './server/catalogPruning.ts';
 import {
   invalidateLocalCoverCache,
+  resolveCoverFilePath,
   scheduleCoverCacheWarmup,
   serveExternalCover,
   serveLocalCover,
   warmSingleCoverThumb,
 } from './server/coverCache.ts';
+import {
+  buildSourceMediaTags,
+  updateSourceMediaMetadata,
+  type SourceMetadataUpdate,
+} from './server/sourceMediaMetadata.ts';
 import { getHostRamStats, getHostStorageDisks } from './server/hostMetrics.ts';
 import { getContentFollowKey } from './src/utils/contentFollow.ts';
 import {
@@ -59,6 +65,8 @@ import {
   MEDIA_EXTS,
   VIDEO_EXTS,
   detectTranscodeCapabilities,
+  getFfmpegBinaryPath,
+  getFfprobeBinaryPath,
   needsBrowserTranscode,
   probeMediaFile,
   serveHlsSegment,
@@ -1851,6 +1859,53 @@ function resolveMediaFilePath(item: MediaItem, folders: HostFolderEntry[]): stri
     return null;
   }
   return resolved;
+}
+
+async function applySourceMediaEdits(
+  changes: Array<{ before: MediaItem; after: MediaItem }>,
+  folders: HostFolderEntry[]
+): Promise<boolean> {
+  const updates: SourceMetadataUpdate[] = [];
+  const updatedItemsByPath = new Map<string, MediaItem>();
+  for (const { before, after } of changes) {
+    const tags = buildSourceMediaTags(before, after);
+    const coverChanged = before.posterUrl !== after.posterUrl;
+    if (Object.keys(tags).length === 0 && !coverChanged) continue;
+
+    if (after.isSample || after.originType === 'url') {
+      throw new Error('Ce média ne possède pas de fichier source local modifiable.');
+    }
+    const filePath = resolveMediaFilePath(after, folders);
+    if (!filePath) {
+      throw new Error(`Le fichier source de « ${after.title} » est introuvable ou inaccessible.`);
+    }
+
+    let coverPath: string | undefined;
+    if (coverChanged && after.posterUrl) {
+      const resolvedCover = await resolveCoverFilePath(COVERS_DIR, after.posterUrl);
+      if (!resolvedCover) {
+        throw new Error('Impossible de télécharger ou de lire la pochette à intégrer au fichier source.');
+      }
+      coverPath = resolvedCover;
+    }
+    updates.push({ filePath, tags, coverChanged, coverPath });
+    updatedItemsByPath.set(filePath, after);
+  }
+
+  if (updates.length === 0) return false;
+  const ffmpegPath = getFfmpegBinaryPath();
+  if (!ffmpegPath) {
+    throw new Error('FFmpeg est requis pour enregistrer les modifications dans le fichier source.');
+  }
+  await updateSourceMediaMetadata(updates, {
+    ffmpegPath,
+    ffprobePath: getFfprobeBinaryPath(),
+  });
+  for (const update of updates) {
+    const item = updatedItemsByPath.get(update.filePath);
+    if (item) item.sizeBytes = fs.statSync(update.filePath).size;
+  }
+  return true;
 }
 
 function sanitizeEditableFilename(
@@ -5814,6 +5869,7 @@ async function startServer() {
       return;
     }
     const catalog = readCatalog();
+    const sourceBeforeById = new Map(catalog.map((entry) => [entry.id, entry]));
     const index = catalog.findIndex((entry) => entry.id === id);
     if (index === -1) {
       res.status(404).json({ error: 'Média introuvable.' });
@@ -5896,12 +5952,28 @@ async function startServer() {
       updatedItems.push(nextSibling);
     }
 
+    let sourceUpdated = false;
+    try {
+      sourceUpdated = await applySourceMediaEdits(
+        updatedItems.map((item) => ({
+          before: sourceBeforeById.get(item.id) || item,
+          after: item,
+        })),
+        readHostFolders()
+      );
+    } catch (error) {
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Impossible de modifier le fichier source.',
+      });
+      return;
+    }
+
     for (const oldUrl of oldUrls) {
       cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
     }
 
     writeCatalog(catalog);
-    res.json({ item: updated, updatedItems });
+    res.json({ item: updated, updatedItems, sourceUpdated });
   });
 
   // List allowed target directories for in-place original file editing (Admin only)
@@ -6400,7 +6472,7 @@ async function startServer() {
   });
 
   // Direct In-Place Original File & Metadata Edit (Admin only, zero copies)
-  app.patch('/api/media/:id', requireAdmin, (req, res) => {
+  app.patch('/api/media/:id', requireAdmin, async (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
       res.status(400).json({ error: 'Identifiant invalide.' });
@@ -6408,6 +6480,7 @@ async function startServer() {
     }
 
     const catalog = readCatalog();
+    const sourceBeforeById = new Map(catalog.map((entry) => [entry.id, entry]));
     const index = catalog.findIndex((entry) => entry.id === id);
     if (index === -1) {
       res.status(404).json({ error: 'Média introuvable.' });
@@ -6738,6 +6811,36 @@ async function startServer() {
       }
     }
 
+    let sourceUpdated = false;
+    try {
+      sourceUpdated = await applySourceMediaEdits(
+        updatedItems.map((item) => ({
+          before: sourceBeforeById.get(item.id) || item,
+          after: item,
+        })),
+        folders
+      );
+    } catch (error) {
+      let sourceError =
+        error instanceof Error ? error.message : 'Impossible de modifier le fichier source.';
+      if (fileMoved && existingFilePath) {
+        const movedPath = resolveMediaFilePath(updated, folders);
+        if (movedPath && movedPath !== existingFilePath) {
+          try {
+            moveFileInPlace(movedPath, existingFilePath);
+          } catch (rollbackError) {
+            sourceError += ` Le renommage du fichier n’a pas pu être annulé : ${
+              rollbackError instanceof Error ? rollbackError.message : 'erreur système'
+            }`;
+          }
+        }
+      }
+      res.status(500).json({
+        error: sourceError,
+      });
+      return;
+    }
+
     for (const oldUrl of oldCoverUrls) {
       cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
     }
@@ -6747,6 +6850,7 @@ async function startServer() {
     res.json({
       item: updated,
       updatedItems,
+      sourceUpdated,
       moved: fileMoved,
       currentDirectory: resolvedAfter ? path.dirname(resolvedAfter) : UPLOADS_DIR,
     });
@@ -6757,7 +6861,7 @@ async function startServer() {
     '/api/media/:id/cover',
     requireAdmin,
     express.raw({ type: ['image/*', 'application/octet-stream'], limit: '15mb' }),
-    (req, res) => {
+    async (req, res) => {
       const id = String(req.params.id || '');
       if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
         res.status(400).json({ error: 'Identifiant invalide.' });
@@ -6803,22 +6907,34 @@ async function startServer() {
       if (catalog[index].posterUrl) oldUrls.add(catalog[index].posterUrl);
 
       fs.writeFileSync(destPath, body);
-      catalog[index] = {
-        ...catalog[index],
-        posterUrl: nextUrl,
-        metadataSource: 'Upload local',
-      };
-      const updatedItems: MediaItem[] = [catalog[index]];
-
-      for (const idx of siblingIndices) {
-        if (idx === index) continue;
-        if (catalog[idx].posterUrl) oldUrls.add(catalog[idx].posterUrl);
-        catalog[idx] = {
-          ...catalog[idx],
-          posterUrl: nextUrl,
-          metadataSource: 'Upload local',
+      const sourceChanges = siblingIndices.map((idx) => {
+        const before = catalog[idx];
+        if (before.posterUrl) oldUrls.add(before.posterUrl);
+        return {
+          before,
+          after: { ...before, posterUrl: nextUrl, metadataSource: 'Upload local' },
         };
-        updatedItems.push(catalog[idx]);
+      });
+      try {
+        await applySourceMediaEdits(sourceChanges, readHostFolders());
+      } catch (error) {
+        try {
+          fs.unlinkSync(destPath);
+        } catch {
+          // The uploaded cover may already have been removed.
+        }
+        res.status(500).json({
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Impossible d’intégrer la pochette au fichier source.',
+        });
+        return;
+      }
+      const updatedItems = sourceChanges.map(({ after }) => after);
+      for (const { after } of sourceChanges) {
+        const idx = catalog.findIndex((entry) => entry.id === after.id);
+        if (idx >= 0) catalog[idx] = after;
       }
 
       for (const oldUrl of oldUrls) {
@@ -6827,7 +6943,7 @@ async function startServer() {
 
       writeCatalog(catalog);
       void warmSingleCoverThumb(COVERS_DIR, nextUrl).catch(() => {});
-      res.json({ item: catalog[index], updatedItems });
+      res.json({ item: catalog[index], updatedItems, sourceUpdated: true });
     }
   );
 

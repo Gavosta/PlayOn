@@ -494,6 +494,22 @@ async function ensureExternalCoverCached(coversDir: string, rawUrl: string): Pro
   return job;
 }
 
+export async function resolveCoverFilePath(
+  coversDir: string,
+  rawUrl: string
+): Promise<string | null> {
+  if (/^https?:\/\//i.test(rawUrl)) {
+    return ensureExternalCoverCached(coversDir, rawUrl);
+  }
+  if (!rawUrl.startsWith('/api/covers/')) return null;
+
+  const filename = rawUrl.slice('/api/covers/'.length).split(/[?#]/, 1)[0];
+  if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) return null;
+  const resolved = path.resolve(coversDir, filename);
+  if (!resolved.startsWith(`${path.resolve(coversDir)}${path.sep}`)) return null;
+  return fs.existsSync(resolved) && fs.statSync(resolved).isFile() ? resolved : null;
+}
+
 export async function serveLocalCover(
   coversDir: string,
   filename: string,
