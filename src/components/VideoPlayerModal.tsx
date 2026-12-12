@@ -455,7 +455,12 @@ export function VideoPlayerModal({
     const videoEl =
       mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
 
-    const handleLeavePictureInPicture = () => setIsExternalPipActive(false);
+    const restorePlayerFromPictureInPicture = () => {
+      setIsExternalPipActive(false);
+      setIsMiniMode(false);
+      revealControlsRef.current();
+    };
+    const handleLeavePictureInPicture = restorePlayerFromPictureInPicture;
     const handleWebkitPresentationModeChange = () => {
       if (!videoEl) return;
       const presentationVideo = videoEl as HTMLVideoElement & {
@@ -463,7 +468,12 @@ export function VideoPlayerModal({
       };
       const active = presentationVideo.webkitPresentationMode === 'picture-in-picture';
       setIsExternalPipActive(active);
-      if (active) setIsMiniMode(true);
+      if (active) {
+        setIsMiniMode(true);
+      } else {
+        setIsMiniMode(false);
+        revealControlsRef.current();
+      }
     };
     const handleNativePipChanged = (event: Event) => {
       const active = Boolean((event as CustomEvent<{ active?: boolean }>).detail?.active);
@@ -805,6 +815,24 @@ export function VideoPlayerModal({
     if (knownDuration > 0) return knownDuration;
     return duration > 0 ? duration : 0;
   }, [duration, knownDuration, transcodeStartSec]);
+
+  const syncMediaSessionPosition = useCallback((positionOverride?: number) => {
+    if (!media || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const el = mediaElRef.current;
+    const totalDuration = getEffectiveDuration();
+    if (!el || !Number.isFinite(totalDuration) || totalDuration <= 0) return;
+    const position = positionOverride ?? getActualCurrentTime();
+    if (!Number.isFinite(position)) return;
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: totalDuration,
+        playbackRate: el.playbackRate,
+        position: Math.max(0, Math.min(position, totalDuration)),
+      });
+    } catch {
+      // Ignore unsupported or temporarily invalid position state
+    }
+  }, [getActualCurrentTime, getEffectiveDuration, media]);
 
   const lanServerUrls = useMemo(
     () => network?.lanUrls?.filter((url) => /^http:\/\/.+/i.test(url)) || [],
@@ -1719,6 +1747,7 @@ export function VideoPlayerModal({
       targetSeekTimeRef.current = clamped;
       revealControls();
       setCurrentTime(clamped);
+      syncMediaSessionPosition(clamped);
       persistProgress(clamped, maxDur, true);
       emitPartySync({ positionSec: clamped });
 
@@ -1759,6 +1788,7 @@ export function VideoPlayerModal({
       getEffectiveDuration,
       persistProgress,
       revealControls,
+      syncMediaSessionPosition,
       transcodeStartSec,
     ]
   );
@@ -2116,6 +2146,15 @@ export function VideoPlayerModal({
       ms.setActionHandler('stop', () => {
         handleStopPlayer();
       });
+      ms.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number') handleSeek(details.seekTime);
+      });
+      ms.setActionHandler('seekbackward', (details) => {
+        handleSeek(getActualCurrentTime() - (details.seekOffset ?? 10));
+      });
+      ms.setActionHandler('seekforward', (details) => {
+        handleSeek(getActualCurrentTime() + (details.seekOffset ?? 10));
+      });
     } catch {
       // Ignore unsupported mediaSession actions
     }
@@ -2124,11 +2163,25 @@ export function VideoPlayerModal({
         ms.setActionHandler('play', null);
         ms.setActionHandler('pause', null);
         ms.setActionHandler('stop', null);
+        ms.setActionHandler('seekto', null);
+        ms.setActionHandler('seekbackward', null);
+        ms.setActionHandler('seekforward', null);
       } catch {
         // Ignore
       }
     };
-  }, [media?.id, media?.title, media?.artistName, media?.seriesName, media?.category, media?.posterUrl, attemptPlay, handleStopPlayer]);
+  }, [
+    media?.id,
+    media?.title,
+    media?.artistName,
+    media?.seriesName,
+    media?.category,
+    media?.posterUrl,
+    attemptPlay,
+    getActualCurrentTime,
+    handleSeek,
+    handleStopPlayer,
+  ]);
 
   useEffect(() => {
     if (!media || isMiniMode) return;
@@ -2327,6 +2380,7 @@ export function VideoPlayerModal({
     if (!media || !isPlaying) return;
     let rafId = 0;
     let lastPushMs = 0;
+    let lastPositionStateMs = 0;
 
     const readBufferedEnd = (el: HTMLMediaElement) => {
       try {
@@ -2367,6 +2421,10 @@ export function VideoPlayerModal({
           setCurrentTime(pos);
           setBufferedEnd(readBufferedEnd(el));
         }
+        if (nowMs - lastPositionStateMs >= 1000) {
+          lastPositionStateMs = nowMs;
+          syncMediaSessionPosition();
+        }
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -2377,6 +2435,7 @@ export function VideoPlayerModal({
     isPlaying,
     getActualCurrentTime,
     getEffectiveDuration,
+    syncMediaSessionPosition,
     transcodeStartSec,
   ]);
 
@@ -2847,6 +2906,7 @@ export function VideoPlayerModal({
     }
     if (!pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
       setCurrentTime(actualPos);
+      syncMediaSessionPosition();
     }
     if (!trailerMode && actualPos >= 1) {
       persistProgress(actualPos, effectiveDur, false);
