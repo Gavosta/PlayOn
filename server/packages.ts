@@ -2126,6 +2126,7 @@ namespace PlayOnPlayer
         private static HttpListener bridgeListener;
         private static Mutex playerMutex;
         private static EventWaitHandle wakeShowEvent;
+        private static volatile bool clientLaunchPending = false;
         private const string WakeEventName = @"Local\\PlayOnPlayerWakeEvent";
 
         [DllImport("user32.dll")]
@@ -2211,18 +2212,44 @@ namespace PlayOnPlayer
             {
                 playerMutex = new Mutex(true, @"Local\\PlayOnPlayerSingleInstance", out createdNew);
             }
-            catch { createdNew = true; }
+            catch
+            {
+                MessageBox.Show("Impossible de garantir qu'une seule instance de PlayOn Player soit ouverte.", "PlayOn Player");
+                return;
+            }
             if (!createdNew)
             {
-                try
+                // The wake event is created after UI setup; never continue as a second instance.
+                for (int attempt = 0; attempt < 30; attempt++)
                 {
-                    using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
+                    try
                     {
-                        ev.Set();
-                        return;
+                        using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
+                        {
+                            ev.Set();
+                            return;
+                        }
                     }
+                    catch { }
+
+                    try
+                    {
+                        if (playerMutex.WaitOne(0))
+                        {
+                            createdNew = true;
+                            break;
+                        }
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        createdNew = true;
+                        break;
+                    }
+                    catch { }
+
+                    Thread.Sleep(100);
                 }
-                catch { }
+                if (!createdNew) return;
             }
 
             startHiddenInTray = startMinimized || (hasVerifiedUrl && !forceSetup);
@@ -2419,7 +2446,19 @@ namespace PlayOnPlayer
                                 if (forceExit) break;
                                 if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
                                 {
-                                    mainForm.BeginInvoke((Action)(() => ShowMainWindow()));
+                                    mainForm.BeginInvoke((Action)(() => {
+                                        if (!mainForm.ShowInTaskbar)
+                                        {
+                                            if (!TryFocusExistingClientWindow("PlayOn"))
+                                            {
+                                                OpenConfiguredClient();
+                                            }
+                                        }
+                                        else
+                                        {
+                                            ShowMainWindow();
+                                        }
+                                    }));
                                 }
                             }
                         }
@@ -2703,6 +2742,41 @@ namespace PlayOnPlayer
             LaunchClientApp(BuildClientLaunchUrl(target));
             mainForm.ShowInTaskbar = false;
             mainForm.Hide();
+        }
+
+        static bool TryFocusExistingClientWindow(string titleHint)
+        {
+            bool found = false;
+            try
+            {
+                EnumWindows((hWnd, lParam) => {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    var sb = new StringBuilder(512);
+                    if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;
+                    if (sb.ToString().IndexOf(titleHint, StringComparison.OrdinalIgnoreCase) < 0) return true;
+
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    try
+                    {
+                        string processName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+                        if (processName != "msedge" && processName != "chrome" &&
+                            processName != "brave" && processName != "vivaldi" &&
+                            processName != "opera" && processName != "firefox")
+                        {
+                            return true;
+                        }
+                        ShowWindowAsync(hWnd, 9);
+                        BringWindowToTop(hWnd);
+                        SetForegroundWindow(hWnd);
+                        found = true;
+                        return false;
+                    }
+                    catch { return true; }
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return found;
         }
 
         static bool IsAutoStartEnabled()
@@ -3024,6 +3098,8 @@ namespace PlayOnPlayer
 
         static void LaunchClientApp(string clientUrl)
         {
+            if (TryFocusExistingClientWindow("PlayOn") || clientLaunchPending) return;
+
             string[] candidates = new string[] {
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
@@ -3036,12 +3112,30 @@ namespace PlayOnPlayer
                 {
                     var psi = new ProcessStartInfo(b, "--app=" + clientUrl + " --start-maximized --disable-background-networking --no-first-run");
                     psi.WindowStyle = ProcessWindowStyle.Maximized;
-                    Process.Start(psi);
-                    MaximizePlayOnAppWindowAsync("PlayOn");
-                    return;
+                    try
+                    {
+                        clientLaunchPending = true;
+                        Process.Start(psi);
+                        MaximizePlayOnAppWindowAsync("PlayOn");
+                        return;
+                    }
+                    catch
+                    {
+                        clientLaunchPending = false;
+                    }
                 }
             }
-            Process.Start(new ProcessStartInfo(clientUrl) { UseShellExecute = true });
+            try
+            {
+                clientLaunchPending = true;
+                Process.Start(new ProcessStartInfo(clientUrl) { UseShellExecute = true });
+                MaximizePlayOnAppWindowAsync("PlayOn");
+            }
+            catch
+            {
+                clientLaunchPending = false;
+                throw;
+            }
         }
 
         static void MaximizePlayOnAppWindowAsync(string titleHint)
@@ -3066,10 +3160,10 @@ namespace PlayOnPlayer
                                 string procName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
                                 if (procName == "msedge" || procName == "chrome" || procName == "brave")
                                 {
-                                    if (!IsZoomed(hWnd))
-                                    {
-                                        ShowWindowAsync(hWnd, 3);
-                                    }
+                                    ShowWindowAsync(hWnd, 9);
+                                    if (!IsZoomed(hWnd)) ShowWindowAsync(hWnd, 3);
+                                    BringWindowToTop(hWnd);
+                                    SetForegroundWindow(hWnd);
                                     found = true;
                                     return false;
                                 }
@@ -3081,6 +3175,7 @@ namespace PlayOnPlayer
                     catch { }
                     if (found) break;
                 }
+                clientLaunchPending = false;
             });
         }
     }
