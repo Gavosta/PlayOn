@@ -18,9 +18,13 @@ describe('Windows Player package', () => {
     assert.match(playerSource, /for \(int attempt = 0; attempt < 30; attempt\+\+\)/);
     assert.match(playerSource, /if \(!createdNew\) return/);
     assert.match(playerSource, /playerMutex\.WaitOne\(0\)/);
-    assert.match(playerSource, /TryFocusExistingClientWindow\("PlayOn"\) \|\| clientLaunchPending/);
+    assert.match(playerSource, /TryFocusExistingClientWindow\(\) \|\| clientLaunchPending/);
     assert.match(playerSource, /clientLaunchPending = true/);
     assert.match(playerSource, /SetForegroundWindow\(hWnd\)/);
-    assert.match(playerSource, /if \(!TryFocusExistingClientWindow\("PlayOn"\)\)/);
+    assert.match(playerSource, /if \(!TryFocusExistingClientWindow\(\)\)/);
+    assert.match(playerSource, /GetProp\(hWnd, ClientWindowProperty\) == IntPtr\.Zero/);
+    assert.match(playerSource, /SetProp\(hWnd, ClientWindowProperty, new IntPtr\(1\)\)/);
+    assert.match(playerSource, /existingWindows\.Contains\(hWnd\)/);
+    assert.doesNotMatch(playerSource, /title\.IndexOf\(titleHint/);
   });
 });

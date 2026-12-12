@@ -324,6 +324,7 @@ export function buildPackageDetails(opts: PackageBuildOptions): PackageBuildResu
       );
 
       const hostAdminCs = `using System;
+      using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -2127,6 +2128,7 @@ namespace PlayOnPlayer
         private static Mutex playerMutex;
         private static EventWaitHandle wakeShowEvent;
         private static volatile bool clientLaunchPending = false;
+        private const string ClientWindowProperty = "PlayOnPlayer.ClientWindow";
         private const string WakeEventName = @"Local\\PlayOnPlayerWakeEvent";
 
         [DllImport("user32.dll")]
@@ -2151,6 +2153,12 @@ namespace PlayOnPlayer
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetProp(IntPtr hWnd, string lpString, IntPtr hData);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr GetProp(IntPtr hWnd, string lpString);
 
         [DllImport("user32.dll")]
         private static extern bool BringWindowToTop(IntPtr hWnd);
@@ -2449,7 +2457,7 @@ namespace PlayOnPlayer
                                     mainForm.BeginInvoke((Action)(() => {
                                         if (!mainForm.ShowInTaskbar)
                                         {
-                                            if (!TryFocusExistingClientWindow("PlayOn"))
+                                            if (!TryFocusExistingClientWindow())
                                             {
                                                 OpenConfiguredClient();
                                             }
@@ -2744,16 +2752,14 @@ namespace PlayOnPlayer
             mainForm.Hide();
         }
 
-        static bool TryFocusExistingClientWindow(string titleHint)
+        static bool TryFocusExistingClientWindow()
         {
             bool found = false;
             try
             {
                 EnumWindows((hWnd, lParam) => {
                     if (!IsWindowVisible(hWnd)) return true;
-                    var sb = new StringBuilder(512);
-                    if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;
-                    if (sb.ToString().IndexOf(titleHint, StringComparison.OrdinalIgnoreCase) < 0) return true;
+                    if (GetProp(hWnd, ClientWindowProperty) == IntPtr.Zero) return true;
 
                     uint pid;
                     GetWindowThreadProcessId(hWnd, out pid);
@@ -3098,7 +3104,7 @@ namespace PlayOnPlayer
 
         static void LaunchClientApp(string clientUrl)
         {
-            if (TryFocusExistingClientWindow("PlayOn") || clientLaunchPending) return;
+            if (TryFocusExistingClientWindow() || clientLaunchPending) return;
 
             string[] candidates = new string[] {
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
@@ -3114,9 +3120,10 @@ namespace PlayOnPlayer
                     psi.WindowStyle = ProcessWindowStyle.Maximized;
                     try
                     {
+                        var existingWindows = GetBrowserWindowHandles();
                         clientLaunchPending = true;
                         Process.Start(psi);
-                        MaximizePlayOnAppWindowAsync("PlayOn");
+                        MaximizePlayOnAppWindowAsync(existingWindows);
                         return;
                     }
                     catch
@@ -3127,9 +3134,10 @@ namespace PlayOnPlayer
             }
             try
             {
+                var existingWindows = GetBrowserWindowHandles();
                 clientLaunchPending = true;
                 Process.Start(new ProcessStartInfo(clientUrl) { UseShellExecute = true });
-                MaximizePlayOnAppWindowAsync("PlayOn");
+                MaximizePlayOnAppWindowAsync(existingWindows);
             }
             catch
             {
@@ -3138,7 +3146,33 @@ namespace PlayOnPlayer
             }
         }
 
-        static void MaximizePlayOnAppWindowAsync(string titleHint)
+        static HashSet<IntPtr> GetBrowserWindowHandles()
+        {
+            var handles = new HashSet<IntPtr>();
+            try
+            {
+                EnumWindows((hWnd, lParam) => {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    try
+                    {
+                        string name = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+                        if (name == "msedge" || name == "chrome" || name == "brave" ||
+                            name == "vivaldi" || name == "opera")
+                        {
+                            handles.Add(hWnd);
+                        }
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return handles;
+        }
+
+        static void MaximizePlayOnAppWindowAsync(HashSet<IntPtr> existingWindows)
         {
             ThreadPool.QueueUserWorkItem(_ => {
                 for (int attempt = 0; attempt < 25; attempt++)
@@ -3149,10 +3183,11 @@ namespace PlayOnPlayer
                     {
                         EnumWindows((hWnd, lParam) => {
                             if (!IsWindowVisible(hWnd)) return true;
+                            if (existingWindows.Contains(hWnd)) return true;
                             var sb = new StringBuilder(256);
                             if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;
                             string title = sb.ToString();
-                            if (title.IndexOf(titleHint, StringComparison.OrdinalIgnoreCase) < 0) return true;
+                            if (title.IndexOf("PlayOn", StringComparison.OrdinalIgnoreCase) < 0) return true;
                             uint pid;
                             GetWindowThreadProcessId(hWnd, out pid);
                             try
@@ -3160,6 +3195,7 @@ namespace PlayOnPlayer
                                 string procName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
                                 if (procName == "msedge" || procName == "chrome" || procName == "brave")
                                 {
+                                    if (!SetProp(hWnd, ClientWindowProperty, new IntPtr(1))) return true;
                                     ShowWindowAsync(hWnd, 9);
                                     if (!IsZoomed(hWnd)) ShowWindowAsync(hWnd, 3);
                                     BringWindowToTop(hWnd);
