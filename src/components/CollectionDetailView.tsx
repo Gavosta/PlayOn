@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -9,6 +10,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Search,
   Shuffle,
   Tv,
 } from 'lucide-react';
@@ -21,6 +23,7 @@ import {
   isWatchEntryCompleted,
 } from '../utils/format';
 import type { MediaCollectionGroup } from '../utils/mediaOrganization';
+import { normalizeSearchText } from '../utils/search';
 
 interface CollectionDetailViewProps {
   collection: MediaCollectionGroup;
@@ -100,6 +103,16 @@ export function SagaPosterArt({
   );
 }
 
+function matchesCollectionSearch(
+  values: Array<string | number | undefined>,
+  normalizedQuery: string
+): boolean {
+  return (
+    !normalizedQuery ||
+    values.some((value) => normalizeSearchText(value).includes(normalizedQuery))
+  );
+}
+
 export function CollectionDetailView({
   collection,
   progressMap,
@@ -115,6 +128,35 @@ export function CollectionDetailView({
   onToggleWatchlist,
   onToggleFavorite,
 }: CollectionDetailViewProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const normalizedQuery = normalizeSearchText(searchQuery);
+  const visibleMovies = useMemo(
+    () =>
+      collection.movies.filter((item) =>
+        matchesCollectionSearch([item.title, item.year], normalizedQuery)
+      ),
+    [collection.movies, normalizedQuery]
+  );
+  const visibleAlbums = useMemo(
+    () =>
+      collection.albums.filter((album) =>
+        matchesCollectionSearch(
+          [album.title, album.artistName, album.subtitle, album.year],
+          normalizedQuery
+        )
+      ),
+    [collection.albums, normalizedQuery]
+  );
+  const visibleSeriesGroups = useMemo(
+    () =>
+      collection.seriesGroups.filter((group) =>
+        matchesCollectionSearch(
+          [group.seriesName, group.representative.title, group.representative.year],
+          normalizedQuery
+        )
+      ),
+    [collection.seriesGroups, normalizedQuery]
+  );
   const leadMovie = collection.movies[0] || collection.seriesGroups[0]?.representative;
 
   // Determine the next unwatched or in-progress film to play cleanly on primary CTA
@@ -193,6 +235,25 @@ export function CollectionDetailView({
             : ''}
         </span>
       </div>
+
+      <label className="relative block">
+        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#FB923C]" />
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+          placeholder={`Rechercher dans ${collection.title}…`}
+          aria-label={`Rechercher dans ${collection.title}`}
+          className="min-h-[42px] w-full rounded-xl border border-white/[0.09] bg-[#11151E] py-2.5 pl-10 pr-4 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:border-[#FB923C]/75 focus:outline-none"
+        />
+      </label>
+
+      {normalizedQuery &&
+        visibleMovies.length + visibleAlbums.length + visibleSeriesGroups.length === 0 && (
+          <p className="rounded-xl border border-white/[0.08] bg-[#11151E] p-5 text-center text-sm text-[#9AA3B2]">
+            Aucun média de cette collection ne correspond à « {searchQuery.trim()} ».
+          </p>
+        )}
 
       {/* Plex-style Atmospheric Hero Banner */}
       <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
@@ -350,18 +411,18 @@ export function CollectionDetailView({
       </section>
 
       {/* Section 1: Films Grid (7 columns on wide desktop matching screenshot) */}
-      <section className="space-y-4">
+      <section className={`space-y-4 ${visibleMovies.length === 0 ? 'hidden' : ''}`}>
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2 tabular-nums">
             <span>
-              {collection.movies.length} Film{collection.movies.length > 1 ? 's' : ''}
+              {visibleMovies.length} Film{visibleMovies.length > 1 ? 's' : ''}
             </span>
           </h2>
           <span className="text-xs text-[#9AA3B2]">Ordre chronologique</span>
         </div>
 
         <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3">
-          {collection.movies.map((item, idx) => {
+          {visibleMovies.map((item, idx) => {
             const coverSrc = item.posterUrl || item.backdropUrl;
             const entry = progressMap[item.id];
             const dur = item.durationSec || entry?.durationSec || 0;
@@ -516,7 +577,7 @@ export function CollectionDetailView({
       </section>
 
       {/* Section 2: Albums / Bandes originales matching screenshot */}
-      {collection.albums.length > 0 && (
+      {visibleAlbums.length > 0 && (
         <section className="space-y-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
@@ -524,12 +585,12 @@ export function CollectionDetailView({
               <span>Albums dans {collection.title}</span>
             </h2>
             <span className="text-xs font-mono tabular-nums text-[#9AA3B2]">
-              {collection.albums.length}
+              {visibleAlbums.length}
             </span>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3.5 sm:gap-4">
-            {collection.albums.map((album) => {
+            {visibleAlbums.map((album) => {
               const coverSrc = album.posterUrl || album.backdropUrl;
               const albumWatched = isWatchEntryCompleted(progressMap[album.id], album.durationSec);
               return (
@@ -642,7 +703,7 @@ export function CollectionDetailView({
       )}
 
       {/* Section 3: TV Shows matching screenshot (with top-right unwatched badge & season count) */}
-      {collection.seriesGroups.length > 0 && (
+      {visibleSeriesGroups.length > 0 && (
         <section className="space-y-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
@@ -650,12 +711,12 @@ export function CollectionDetailView({
               <span>Séries TV dans {collection.title}</span>
             </h2>
             <span className="text-xs font-mono tabular-nums text-[#9AA3B2]">
-              {collection.seriesGroups.length}
+              {visibleSeriesGroups.length}
             </span>
           </div>
 
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 gap-3">
-            {collection.seriesGroups.map((sg) => {
+            {visibleSeriesGroups.map((sg) => {
               const rep = sg.representative;
               const coverSrc = rep.posterUrl || rep.backdropUrl;
               const seriesWatched = sg.unwatchedCount === 0;

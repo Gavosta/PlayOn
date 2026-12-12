@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Bug, RefreshCw, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Bug, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { normalizeSearchText } from '../utils/search';
 
 interface DiagnosticLogEntry {
   id: string;
@@ -35,6 +36,28 @@ export function DiagnosticLogsPanel({ authToken }: DiagnosticLogsPanelProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const filteredEntries = useMemo(() => {
+    const query = normalizeSearchText(searchQuery);
+    if (!query) return data?.entries || [];
+    return (data?.entries || []).filter((entry) =>
+      normalizeSearchText(
+        [
+          entry.message,
+          entry.username,
+          entry.userId,
+          entry.platform,
+          entry.appVersion,
+          entry.kind,
+          entry.stack,
+          entry.route,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      ).includes(query)
+    );
+  }, [data?.entries, searchQuery]);
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -165,13 +188,38 @@ export function DiagnosticLogsPanel({ authToken }: DiagnosticLogsPanelProps) {
         </p>
       )}
 
+      {Boolean(data?.entries.length) && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9AA3B2]" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="Rechercher dans les journaux…"
+              aria-label="Rechercher dans les journaux de diagnostic"
+              className="w-full rounded-lg border border-white/10 bg-[#090B10] py-2.5 pl-9 pr-3 text-sm text-[#F4F5F7] placeholder:text-[#687080] focus:border-[#FB923C] focus:outline-none"
+            />
+          </label>
+          <span className="text-xs tabular-nums text-[#9AA3B2]">
+            {filteredEntries.length}/{data?.entries.length || 0} incidents
+          </span>
+        </div>
+      )}
+
       {!loading && data?.entries.length === 0 && !error && (
         <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-8 text-center text-sm text-[#9AA3B2]">
           Aucun incident enregistré.
         </div>
       )}
 
-      {data?.entries.map((entry) => (
+      {data?.entries.length && filteredEntries.length === 0 && (
+        <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-8 text-center text-sm text-[#9AA3B2]">
+          Aucun incident ne correspond à « {searchQuery.trim()} ».
+        </div>
+      )}
+
+      {filteredEntries.map((entry) => (
         <article
           key={entry.id}
           className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-4 space-y-3"

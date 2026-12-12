@@ -14,6 +14,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Search,
   Shield,
   Trash2,
   UserPlus,
@@ -34,6 +35,7 @@ import {
   getFastCoverUrl,
   isWatchEntryCompleted,
 } from '../utils/format';
+import { normalizeSearchText } from '../utils/search';
 
 const AVATAR_COLORS = ['#FB923C', '#38BDF8', '#22C55E', '#FB7185', '#A855F7'];
 const ALL_MEDIA_CATEGORIES: MediaCategory[] = [
@@ -143,6 +145,7 @@ export function FamilySpaceModal({
   const [pinCheckInput, setPinCheckInput] = useState('');
   const [pinCheckError, setPinCheckError] = useState('');
   const [pinCheckBusy, setPinCheckBusy] = useState(false);
+  const [historySearch, setHistorySearch] = useState('');
 
   // Edit any created family/child profile & visible categories
   const [editingProfile, setEditingProfile] = useState<FamilyProfile | null>(null);
@@ -209,6 +212,15 @@ export function FamilySpaceModal({
       })
       .sort((a, b) => (b.entry.updatedAt || 0) - (a.entry.updatedAt || 0));
   }, [catalog, progressMap]);
+  const filteredHistoryRows = useMemo(() => {
+    const query = normalizeSearchText(historySearch);
+    if (!query) return historyRows;
+    return historyRows.filter((row) =>
+      normalizeSearchText(
+        `${row.title} ${row.category} ${row.seriesLabel} ${row.artistName || ''}`
+      ).includes(query)
+    );
+  }, [historyRows, historySearch]);
 
   if (!open) return null;
 
@@ -1223,6 +1235,25 @@ export function FamilySpaceModal({
               )}
             </div>
 
+            {historyRows.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="relative min-w-[220px] flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9AA3B2]" />
+                  <input
+                    type="search"
+                    value={historySearch}
+                    onChange={(event) => setHistorySearch(event.target.value)}
+                    placeholder="Rechercher un film, une série ou un artiste…"
+                    aria-label="Rechercher dans l’historique des écoutes"
+                    className="w-full rounded-lg border border-white/10 bg-[#090B10] py-2.5 pl-9 pr-3 text-sm text-[#F4F5F7] placeholder:text-[#687080] focus:border-[#FB923C] focus:outline-none"
+                  />
+                </label>
+                <span className="text-xs tabular-nums text-[#9AA3B2]">
+                  {filteredHistoryRows.length}/{historyRows.length}
+                </span>
+              </div>
+            )}
+
             {disableHistory && (
               <div className="p-3.5 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#9AA3B2]">
                 Le mode éphémère (sans historique) est activé dans la configuration serveur.
@@ -1239,9 +1270,13 @@ export function FamilySpaceModal({
                   Lancez un film, une série ou une piste audio pour retrouver ici son titre, sa pochette et l’épisode suivi.
                 </p>
               </div>
+            ) : filteredHistoryRows.length === 0 ? (
+              <div className="p-8 rounded-xl bg-[#090B10] border border-white/[0.06] text-center text-sm text-[#9AA3B2]">
+                Aucun titre ne correspond à « {historySearch.trim()} ».
+              </div>
             ) : (
               <div className="space-y-2.5 max-h-[55vh] overflow-y-auto playon-scroll pr-1">
-                {historyRows.map(
+                {filteredHistoryRows.map(
                   ({
                     entry,
                     mediaItem,

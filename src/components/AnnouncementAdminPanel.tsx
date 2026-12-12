@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Megaphone, Trash2 } from 'lucide-react';
+import { Megaphone, Search, Trash2 } from 'lucide-react';
 import type { AdminAnnouncement } from '../types/media';
+import { normalizeSearchText } from '../utils/search';
 
 interface AnnouncementRecipient {
   id: string;
@@ -33,6 +34,8 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
   const [neverExpires, setNeverExpires] = useState(false);
   const [users, setUsers] = useState<AnnouncementRecipient[]>([]);
   const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>([]);
+  const [recipientSearch, setRecipientSearch] = useState('');
+  const [announcementSearch, setAnnouncementSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -41,6 +44,29 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
     () => message.trim().split(/\s+/u).filter(Boolean).length,
     [message]
   );
+  const filteredUsers = useMemo(() => {
+    const query = normalizeSearchText(recipientSearch);
+    if (!query) return users;
+    return users.filter((user) =>
+      normalizeSearchText(`${user.displayName} ${user.username}`).includes(query)
+    );
+  }, [recipientSearch, users]);
+  const filteredAnnouncements = useMemo(() => {
+    const query = normalizeSearchText(announcementSearch);
+    if (!query) return announcements;
+    return announcements.filter((announcement) => {
+      const recipients =
+        announcement.targetUserIds === null
+          ? 'Tous les utilisateurs'
+          : announcement.targetUserIds
+              .map((id) => {
+                const user = users.find((candidate) => candidate.id === id);
+                return user ? `${user.displayName} ${user.username}` : id;
+              })
+              .join(' ');
+      return normalizeSearchText(`${announcement.message} ${recipients}`).includes(query);
+    });
+  }, [announcementSearch, announcements, users]);
 
   const loadAnnouncements = useCallback(async () => {
     if (!authToken) return;
@@ -200,28 +226,48 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
               </label>
             </div>
             {audience === 'selected' && (
-              <div className="grid max-h-52 grid-cols-1 gap-2 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#090B10] p-3 sm:grid-cols-2">
-                {users.map((user) => (
-                  <label key={user.id} className="flex cursor-pointer items-center gap-2 text-sm text-[#D1D5DB]">
-                    <input
-                      type="checkbox"
-                      checked={selectedUserIds.includes(user.id)}
-                      onChange={(event) =>
-                        setSelectedUserIds((current) =>
-                          event.target.checked
-                            ? [...current, user.id]
-                            : current.filter((id) => id !== user.id)
-                        )
-                      }
-                      className="accent-[#FB923C]"
-                    />
-                    <span className="truncate">{user.displayName}</span>
-                    <span className="truncate text-xs text-[#8D96A5]">@{user.username}</span>
-                  </label>
-                ))}
-                {users.length === 0 && (
-                  <p className="text-xs text-[#9AA3B2]">Aucun utilisateur actif à sélectionner.</p>
-                )}
+              <div className="space-y-2">
+                <label className="relative block">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9AA3B2]" />
+                  <input
+                    type="search"
+                    value={recipientSearch}
+                    onChange={(event) => setRecipientSearch(event.target.value)}
+                    placeholder="Rechercher un destinataire…"
+                    aria-label="Rechercher un destinataire"
+                    className="w-full rounded-lg border border-white/10 bg-[#090B10] py-2 pl-9 pr-3 text-xs text-[#F4F5F7] placeholder:text-[#687080] focus:border-[#FB923C] focus:outline-none"
+                  />
+                </label>
+                <div className="grid max-h-52 grid-cols-1 gap-2 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#090B10] p-3 sm:grid-cols-2">
+                  {filteredUsers.map((user) => (
+                    <label
+                      key={user.id}
+                      className="flex cursor-pointer items-center gap-2 text-sm text-[#D1D5DB]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedUserIds.includes(user.id)}
+                        onChange={(event) =>
+                          setSelectedUserIds((current) =>
+                            event.target.checked
+                              ? [...current, user.id]
+                              : current.filter((id) => id !== user.id)
+                          )
+                        }
+                        className="accent-[#FB923C]"
+                      />
+                      <span className="truncate">{user.displayName}</span>
+                      <span className="truncate text-xs text-[#8D96A5]">@{user.username}</span>
+                    </label>
+                  ))}
+                  {filteredUsers.length === 0 && (
+                    <p className="col-span-full text-xs text-[#9AA3B2]">
+                      {users.length === 0
+                        ? 'Aucun utilisateur actif à sélectionner.'
+                        : 'Aucun destinataire ne correspond à cette recherche.'}
+                    </p>
+                  )}
+                </div>
               </div>
             )}
           </fieldset>
@@ -282,19 +328,36 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
       </section>
 
       <section className="rounded-2xl border border-white/[0.08] bg-[#11151E] p-5 sm:p-6">
-        <div className="mb-4 flex items-center justify-between gap-3">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-[#F4F5F7]">Annonces actives</h2>
           <span className="rounded-full bg-[#FB923C]/15 px-2.5 py-1 text-xs text-[#FDBA74]">
-            {announcements.length}
+            {filteredAnnouncements.length}/{announcements.length}
           </span>
         </div>
+        {announcements.length > 0 && (
+          <label className="relative mb-4 block">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9AA3B2]" />
+            <input
+              type="search"
+              value={announcementSearch}
+              onChange={(event) => setAnnouncementSearch(event.target.value)}
+              placeholder="Rechercher une annonce ou un destinataire…"
+              aria-label="Rechercher parmi les annonces actives"
+              className="w-full rounded-lg border border-white/10 bg-[#090B10] py-2.5 pl-9 pr-3 text-sm text-[#F4F5F7] placeholder:text-[#687080] focus:border-[#FB923C] focus:outline-none"
+            />
+          </label>
+        )}
         {loading ? (
           <p className="text-sm text-[#9AA3B2]">Chargement…</p>
         ) : announcements.length === 0 ? (
           <p className="text-sm text-[#9AA3B2]">Aucune annonce active.</p>
+        ) : filteredAnnouncements.length === 0 ? (
+          <p className="text-sm text-[#9AA3B2]">
+            Aucune annonce ne correspond à « {announcementSearch.trim()} ».
+          </p>
         ) : (
           <div className="space-y-2">
-            {announcements.map((announcement) => {
+            {filteredAnnouncements.map((announcement) => {
               const recipients =
                 announcement.targetUserIds === null
                   ? 'Tous les utilisateurs'
