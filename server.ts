@@ -18,6 +18,11 @@ import {
 } from 'web-push';
 import { parseByteRangeHeader } from './server/byteRange.ts';
 import {
+  isExistingDirectory,
+  isPathInsideDir,
+  pruneMissingHostMedia,
+} from './server/catalogPruning.ts';
+import {
   invalidateLocalCoverCache,
   scheduleCoverCacheWarmup,
   serveExternalCover,
@@ -415,6 +420,8 @@ fs.mkdirSync(COVERS_DIR, { recursive: true });
 fs.mkdirSync(TRAILERS_DIR, { recursive: true });
 
 let catalogRevision = Date.now();
+let lastHostMediaPruneAt = 0;
+const HOST_MEDIA_PRUNE_INTERVAL_MS = 30_000;
 
 const SESSION_SIGNING_KEY = (() => {
   const fromEnv =
@@ -808,7 +815,7 @@ function writeCatalog(items: MediaItem[]): void {
   const previousIds = fs.existsSync(CATALOG_PATH)
     ? new Set(readCatalog().map((item) => item.id))
     : new Set<string>();
-  catalogRevision = Date.now();
+  catalogRevision = Math.max(Date.now(), catalogRevision + 1);
   fs.writeFileSync(CATALOG_PATH, JSON.stringify(items, null, 2), 'utf8');
   const newItems = items.filter((item) => !previousIds.has(item.id));
   if (newItems.length > 0) {
@@ -850,7 +857,7 @@ function readHostFolders(): HostFolderEntry[] {
 }
 
 function writeHostFolders(folders: HostFolderEntry[]): void {
-  catalogRevision = Date.now();
+  catalogRevision = Math.max(Date.now(), catalogRevision + 1);
   fs.writeFileSync(FOLDERS_PATH, JSON.stringify(folders, null, 2), 'utf8');
 }
 
@@ -1815,17 +1822,12 @@ function requireMediaViewer(req: Request, res: Response, next: NextFunction): vo
   next();
 }
 
-function isPathInsideDir(candidatePath: string, rootDir: string): boolean {
-  const resolvedCandidate = path.resolve(candidatePath);
-  const resolvedRoot = path.resolve(rootDir);
-  if (process.platform === 'win32') {
-    const c = resolvedCandidate.toLowerCase();
-    const r = resolvedRoot.toLowerCase();
-    const prefix = r.endsWith(path.sep) ? r : r + path.sep;
-    return c === r || c.startsWith(prefix);
-  }
-  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
-  return resolvedCandidate === resolvedRoot || resolvedCandidate.startsWith(prefix);
+function pruneMissingHostMediaIfDue(): void {
+  const now = Date.now();
+  if (now - lastHostMediaPruneAt < HOST_MEDIA_PRUNE_INTERVAL_MS) return;
+  lastHostMediaPruneAt = now;
+  const result = pruneMissingHostMedia(readCatalog(), readHostFolders());
+  if (result.removedCount > 0) writeCatalog(result.items);
 }
 
 function resolveMediaFilePath(item: MediaItem, folders: HostFolderEntry[]): string | null {
@@ -2145,35 +2147,11 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
     ? folders.filter((f) => f.id === targetFolderId)
     : folders;
 
-  let removedCount = 0;
+  const pruned = pruneMissingHostMedia(catalog, targetFolders);
+  catalog = pruned.items;
+  const removedCount = pruned.removedCount;
   let updatedCount = 0;
-  // Remove dead sourcePath entries for folders that exist on host
-  const existingFolders = targetFolders.filter(
-    (f) => fs.existsSync(path.resolve(f.path)) && fs.statSync(path.resolve(f.path)).isDirectory()
-  );
-
-  if (existingFolders.length > 0) {
-    const folderPrefixes = existingFolders.map((f) => {
-      const resolved = path.resolve(f.path);
-      return {
-        folder: f,
-        prefix: resolved.endsWith(path.sep) ? resolved : resolved + path.sep,
-      };
-    });
-
-    catalog = catalog.filter((item) => {
-      if (!item.sourcePath) return true;
-      const resolvedSource = path.resolve(item.sourcePath);
-      const belongsToSyncedFolder = folderPrefixes.some((fp) =>
-        resolvedSource.startsWith(fp.prefix)
-      );
-      if (belongsToSyncedFolder && !fs.existsSync(resolvedSource)) {
-        removedCount += 1;
-        return false;
-      }
-      return true;
-    });
-  }
+  const existingFolders = targetFolders.filter((folder) => isExistingDirectory(folder.path));
 
   const existingSourcePaths = new Set(
     catalog.map((c) => (c.sourcePath ? path.resolve(c.sourcePath) : '')).filter(Boolean)
@@ -5517,6 +5495,7 @@ async function startServer() {
 
   // --- Media Catalog & Short-lived Stream Tickets ---
   app.get('/api/catalog/version', (_req, res) => {
+    pruneMissingHostMediaIfDue();
     const catalog = readCatalog();
     const folders = readHostFolders();
     res.json({
@@ -5530,6 +5509,7 @@ async function startServer() {
     setNoStoreAuthHeaders(res);
     const user = getAuthenticatedUser(req);
     const settings = readSettings();
+    pruneMissingHostMediaIfDue();
     const catalog = readCatalog();
 
     const visible = catalog.filter((item) => canUserAccessMediaItem(user, item, settings));
