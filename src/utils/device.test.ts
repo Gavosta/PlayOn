@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isIOSDevice, isMacDesktopDevice } from './device';
+import { getAndroidDeviceName, isIOSDevice, isMacDesktopDevice } from './device';
 
 test('identifies iPadOS desktop Safari as iOS, not macOS', () => {
   const userAgent =
@@ -16,4 +16,11 @@ test('keeps desktop Safari classified as macOS', () => {
 
   assert.equal(isIOSDevice(userAgent, 'MacIntel', 0), false);
   assert.equal(isMacDesktopDevice(userAgent, 'MacIntel', 0), true);
+});
+
+test('identifies Samsung Galaxy S24 Ultra Android user agents', () => {
+  assert.equal(
+    getAndroidDeviceName('Mozilla/5.0 (Linux; Android 14; SM-S928B) Chrome/131.0 Mobile Safari/537.36'),
+    'Samsung Galaxy S24 Ultra (SM-S928B)'
+  );
 });

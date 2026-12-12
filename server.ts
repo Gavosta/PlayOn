@@ -1190,6 +1190,7 @@ function parseDeviceFromRequest(
   ipAddress: string;
 } {
   const ua = String(req.headers['user-agent'] || '').slice(0, 300);
+  const clientHintPlatform = String(req.headers['sec-ch-ua-platform'] || '').replace(/^"|"$/g, '');
   const ipAddress = extractClientIp(req);
 
   let osName = 'Inconnu';
@@ -1197,7 +1198,7 @@ function parseDeviceFromRequest(
   if (/AFT[A-Z0-9]+|FireTV|Silk/i.test(ua)) {
     osName = 'Fire OS (Amazon Fire TV)';
     defaultType = 'firestick';
-  } else if (/Android/i.test(ua)) {
+  } else if (/Android/i.test(ua) || /^Android$/i.test(clientHintPlatform)) {
     osName = 'Android';
     defaultType = 'android';
   } else if (/iPhone|iPad|iPod/i.test(ua)) {

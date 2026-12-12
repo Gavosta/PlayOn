@@ -18,3 +18,10 @@ export function isMacDesktopDevice(
     !isIOSDevice(userAgent, platform, maxTouchPoints)
   );
 }
+
+export function getAndroidDeviceName(userAgent: string): string {
+  const model = /\bSM-[A-Z0-9]+\b/i.exec(userAgent)?.[0].toUpperCase();
+  if (!model) return 'Android Mobile / APK';
+  if (/^SM-S928[A-Z0-9]*$/.test(model)) return `Samsung Galaxy S24 Ultra (${model})`;
+  return `Samsung · ${model}`;
+}

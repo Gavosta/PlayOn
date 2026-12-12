@@ -6,6 +6,7 @@ import type {
   WatchProgressEntry,
   WatchlistEntry,
 } from '../types/media';
+import { getAndroidDeviceName } from './device';
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 Mo';
@@ -643,6 +644,9 @@ export function getClientDeviceMeta(): {
     return { deviceId, deviceName: 'Client PlayOn', deviceType: 'web' };
   }
   const ua = navigator.userAgent || '';
+  const userAgentData = (
+    navigator as Navigator & { userAgentData?: { platform?: string } }
+  ).userAgentData;
   const search = typeof window !== 'undefined' ? window.location.search : '';
   if (/PlayOnFireTV/i.test(ua)) {
     return { deviceId, deviceName: 'PlayOn Fire TV / Android TV', deviceType: 'firestick' };
@@ -662,8 +666,8 @@ export function getClientDeviceMeta(): {
   if (/AFT[A-Z0-9]+|FireTV|Silk/i.test(ua)) {
     return { deviceId, deviceName: 'Amazon Fire TV Stick', deviceType: 'firestick' };
   }
-  if (/Android/i.test(ua)) {
-    return { deviceId, deviceName: 'Android Mobile / APK', deviceType: 'android' };
+  if (/Android/i.test(ua) || /^Android$/i.test(userAgentData?.platform || '')) {
+    return { deviceId, deviceName: getAndroidDeviceName(ua), deviceType: 'android' };
   }
   if (/iPhone|iPad|iPod/i.test(ua)) {
     return { deviceId, deviceName: 'iPhone / iPad Safari', deviceType: 'ios' };

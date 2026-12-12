@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type FormEvent,
+} from 'react';
 import {
   ArrowUp,
   Check,
@@ -206,6 +214,7 @@ export function MediaEditPanel({
   const savedSnapshotRef = useRef<DraftFields | null>(null);
   const isDirtyRef = useRef(false);
   const autoSaveTimerRef = useRef<number | null>(null);
+  const flushAutoSaveRef = useRef<() => Promise<void>>(async () => {});
   const saveSeqRef = useRef(0);
   const prevSelectedIdRef = useRef<string>('');
 
@@ -720,12 +729,15 @@ export function MediaEditPanel({
     [lastSavedFilename, persistDraftForId]
   );
 
-  // Flush pending changes on unmount
+  flushAutoSaveRef.current = flushAutoSave;
+
+  // Persist pending edits before leaving the editor.
   useEffect(() => {
     return () => {
       if (autoSaveTimerRef.current !== null) {
         window.clearTimeout(autoSaveTimerRef.current);
       }
+      if (isDirtyRef.current) void flushAutoSaveRef.current();
     };
   }, []);
 
@@ -807,9 +819,11 @@ export function MediaEditPanel({
     setSaveMessage('');
     try {
       const applySeries = isEditingSeriesFolder;
+      const extension =
+        file.type === 'image/jpeg' ? 'jpg' : file.type === 'image/webp' ? 'webp' : 'png';
       const headers: Record<string, string> = {
         'Content-Type': 'application/octet-stream',
-        'X-Cover-Filename': encodeURIComponent(file.name),
+        'X-Cover-Filename': encodeURIComponent(file.name || `pasted-cover.${extension}`),
       };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const qs = applySeries ? '?applyToSeries=1' : '';
@@ -847,6 +861,31 @@ export function MediaEditPanel({
       setSaveMessage('Erreur réseau lors de l’envoi du cover art.');
     } finally {
       setUploadingCover(false);
+    }
+  };
+
+  const handleCoverPaste = (event: ReactClipboardEvent<HTMLButtonElement>) => {
+    const imageFile = Array.from(event.clipboardData.items)
+      .find((item) => item.type.startsWith('image/'))
+      ?.getAsFile();
+    if (imageFile) {
+      event.preventDefault();
+      void handleCoverUpload(imageFile);
+      return;
+    }
+
+    const html = event.clipboardData.getData('text/html');
+    const imageUrl = html
+      ? new DOMParser().parseFromString(html, 'text/html').querySelector('img')?.src
+      : event.clipboardData.getData('text/uri-list').trim();
+    if (!imageUrl) return;
+    try {
+      const pastedUrl = new URL(imageUrl);
+      if (pastedUrl.protocol !== 'https:' && pastedUrl.protocol !== 'http:') return;
+      event.preventDefault();
+      updateDraftField('posterUrl', pastedUrl.href);
+    } catch {
+      return;
     }
   };
 
@@ -1767,7 +1806,14 @@ export function MediaEditPanel({
                       </button>
                     </div>
                     <div className="flex items-center gap-3.5">
-                      <div className="w-16 aspect-[2/3] rounded-lg bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                      <button
+                        type="button"
+                        onPaste={handleCoverPaste}
+                        disabled={uploadingCover}
+                        aria-label="Coller une image comme pochette avec Ctrl+V"
+                        title="Cliquez ici, puis appuyez sur Ctrl+V pour coller une image."
+                        className="w-16 aspect-[2/3] rounded-lg bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#FB923C] disabled:opacity-60"
+                      >
                         {draft.posterUrl ? (
                           <img
                             src={getFastCoverUrl(draft.posterUrl, 'thumb')}
@@ -1779,7 +1825,7 @@ export function MediaEditPanel({
                         ) : (
                           <ImageIcon className="w-5 h-5 text-[#6B7280]" />
                         )}
-                      </div>
+                      </button>
                       <div className="flex flex-col gap-2 min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="inline-flex items-center justify-center min-h-[38px] px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
@@ -1816,6 +1862,9 @@ export function MediaEditPanel({
                         />
                       </div>
                     </div>
+                    <p className="text-[10px] text-[#6B7280]">
+                      Pour coller une pochette, cliquez sur l’aperçu puis appuyez sur Ctrl+V.
+                    </p>
                   </div>
 
                   {/* Bannière 16:9 */}

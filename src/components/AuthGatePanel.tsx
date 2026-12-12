@@ -238,24 +238,8 @@ export function AuthGatePanel({
       )}
 
       {/* Mode Switcher */}
-      {!forceClaimOnly && (
+      {!forceClaimOnly && !allowClaimMode && (
         <div className="relative flex items-center gap-1 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
-          {allowClaimMode && (
-            <button
-              type="button"
-              onClick={() => {
-                setMode('claim');
-                setError('');
-              }}
-              className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
-                mode === 'claim'
-                  ? 'playon-btn-primary'
-                  : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-              }`}
-            >
-              Compte principal
-            </button>
-          )}
           <button
             type="button"
             onClick={() => {
