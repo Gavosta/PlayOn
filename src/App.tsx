@@ -12,6 +12,7 @@ import {
   ArrowLeft,
   Bookmark,
   Check,
+  Clock3,
   Download,
   Film,
   Folder,
@@ -247,6 +248,7 @@ export default function App() {
       return null;
     }
   });
+  const [accessClockMs, setAccessClockMs] = useState(() => Date.now());
   const persistAuthToken = (tok: string | null) => {
     setAuthToken(tok);
     try {
@@ -1030,7 +1032,18 @@ export default function App() {
   const isAdmin = Boolean(
     authState.user && authState.user.role === 'admin' && authState.user.id !== 'pin-admin'
   );
+  const accessExpiresAt = authState.user?.accessExpiresAt;
+  const accessExpirationMs = accessExpiresAt ? Date.parse(accessExpiresAt) : NaN;
+  const accessDaysRemaining = Number.isFinite(accessExpirationMs)
+    ? Math.max(0, Math.ceil((accessExpirationMs - accessClockMs) / 86_400_000))
+    : null;
   const isBlockedByAuthGate = authState.requireAuthForMedia && !authState.user;
+
+  useEffect(() => {
+    if (!authState.user || isAdmin || !Number.isFinite(accessExpirationMs)) return;
+    const timer = window.setInterval(() => setAccessClockMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [accessExpirationMs, authState.user, isAdmin]);
 
   const clientPermissions = useMemo<ClientPermissions>(() => {
     const u = authState.user;
@@ -2383,6 +2396,26 @@ export default function App() {
             </button>
           </div>
         </div>
+        {authState.user && !isAdmin && accessDaysRemaining !== null && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`flex items-center justify-center gap-2 border-t px-3 py-1.5 text-[11px] sm:text-xs ${
+              accessDaysRemaining === 0
+                ? 'border-red-400/20 bg-red-500/10 text-red-300'
+                : accessDaysRemaining <= 3
+                  ? 'border-orange-400/20 bg-orange-500/10 text-orange-200'
+                  : 'border-white/[0.04] bg-white/[0.025] text-[#C5CBD5]'
+            }`}
+          >
+            <Clock3 className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {accessDaysRemaining === 0
+                ? 'Accès au streaming expiré'
+                : `Accès au streaming · ${accessDaysRemaining} jour${accessDaysRemaining > 1 ? 's' : ''} restant${accessDaysRemaining > 1 ? 's' : ''}`}
+            </span>
+          </div>
+        )}
       </header>
 
       <main className="flex-1 w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 py-4 sm:py-6 md:py-8 space-y-6 sm:space-y-8">
