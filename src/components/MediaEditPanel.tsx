@@ -1337,9 +1337,6 @@ export function MediaEditPanel({
         <aside className="lg:col-span-4 bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-[#F4F5F7]">Media Edit</h2>
-            <span className="font-mono tabular-nums text-xs text-[#9AA3B2]">
-              {filteredCatalog.length} / {catalog.length}
-            </span>
           </div>
 
           <div className="space-y-2">
@@ -1361,7 +1358,7 @@ export function MediaEditPanel({
               aria-label="Filtrer par catégorie dans Media Edit"
               className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#D1D5DB] focus:outline-none focus:border-[#FB923C]"
             >
-              <option value="all">Toutes les catégories ({catalog.length})</option>
+              <option value="all">Toutes les catégories</option>
               {CATEGORIES.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}

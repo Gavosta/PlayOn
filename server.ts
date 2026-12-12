@@ -40,7 +40,6 @@ import {
   normalizeDlnaServerUrl,
 } from './server/dlnaCast.ts';
 import {
-  cacheImageToCoversDir,
   getActiveOpenMetadataSources,
   isTmdbConfigured,
   parseMediaFilename,
@@ -2030,7 +2029,6 @@ async function applyMetadataCandidateToItem(
     forceReplaceMetadata?: boolean;
     preferredSource?: MetadataSourcePreference;
     batchLookupCache?: Map<string, Promise<MetadataCandidate[]>>;
-    cachedImageMap?: Map<string, Promise<string>>;
   }
 ): Promise<MediaItem> {
   let chosen = candidate;
@@ -2063,29 +2061,12 @@ async function applyMetadataCandidateToItem(
   const shouldReplacePoster = opts?.forceReplaceImages || !item.posterUrl;
   const shouldReplaceBackdrop = opts?.forceReplaceImages || !item.backdropUrl;
 
-  const resolveCachedImage = async (rawUrl: string, prefixId: string): Promise<string> => {
-    if (!rawUrl) return '';
-    if (opts?.cachedImageMap) {
-      const existing = opts.cachedImageMap.get(rawUrl);
-      if (existing) return existing;
-      const job = cacheImageToCoversDir(rawUrl, prefixId, COVERS_DIR);
-      opts.cachedImageMap.set(rawUrl, job);
-      return job;
-    }
-    return cacheImageToCoversDir(rawUrl, prefixId, COVERS_DIR);
-  };
-
-  const [cachedPoster, cachedBackdrop] = await Promise.all([
-    shouldReplacePoster && chosen.posterUrl
-      ? resolveCachedImage(chosen.posterUrl, `${item.id}-poster`)
-      : Promise.resolve(item.posterUrl || ''),
-    shouldReplaceBackdrop && (chosen.backdropUrl || chosen.posterUrl)
-      ? resolveCachedImage(
-          chosen.backdropUrl || chosen.posterUrl,
-          `${item.id}-backdrop`
-        )
-      : Promise.resolve(item.backdropUrl || ''),
-  ]);
+  const cachedPoster = shouldReplacePoster
+    ? chosen.posterUrl || item.posterUrl || ''
+    : item.posterUrl || '';
+  const cachedBackdrop = shouldReplaceBackdrop
+    ? chosen.backdropUrl || chosen.posterUrl || item.backdropUrl || ''
+    : item.backdropUrl || '';
 
   const finalPoster = cachedPoster || item.posterUrl || '';
   const finalBackdrop = cachedBackdrop || finalPoster || item.backdropUrl;
@@ -2365,13 +2346,11 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
 
   if (toEnrich.length > 0) {
     const batchLookupCache = new Map<string, Promise<MetadataCandidate[]>>();
-    const cachedImageMap = new Map<string, Promise<string>>();
     await runWithConcurrency(toEnrich, 4, async (target) => {
       try {
         const enriched = await applyMetadataCandidateToItem(target, undefined, {
           preserveTitle: true,
           batchLookupCache,
-          cachedImageMap,
         });
         if (!enriched.posterUrl && !enriched.backdropUrl) {
           metadataLookupCooldown.set(target.id, Date.now());
@@ -5776,7 +5755,6 @@ async function startServer() {
     });
 
     const batchLookupCache = new Map<string, Promise<MetadataCandidate[]>>();
-    const cachedImageMap = new Map<string, Promise<string>>();
     const oldCoverUrls = new Set<string>();
     let enrichedCount = 0;
 
@@ -5788,7 +5766,6 @@ async function startServer() {
           forceReplaceMetadata: forceRefresh,
           preferredSource,
           batchLookupCache,
-          cachedImageMap,
         });
         const changed =
           updated.posterUrl !== target.posterUrl ||

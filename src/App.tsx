@@ -713,21 +713,11 @@ export default function App() {
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
 
     try {
-      let forceUpdateCheck = false;
-      try {
-        forceUpdateCheck = window.sessionStorage.getItem('playon_force_update_check') === '1';
-        if (forceUpdateCheck) {
-          window.sessionStorage.removeItem('playon_force_update_check');
-        }
-      } catch {
-        forceUpdateCheck = false;
-      }
-      const [meRes, netRes, privRes, authRes, updRes, verRes] = await Promise.all([
+      const [meRes, netRes, privRes, authRes, verRes] = await Promise.all([
         fetch('/api/auth/me', { headers, cache: 'no-store' }),
         fetch('/api/network', { headers, cache: 'no-store' }),
         fetch('/api/privacy', { cache: 'no-store' }),
         fetch('/api/auth/status', { headers, cache: 'no-store' }),
-        fetch(`/api/updates/check${forceUpdateCheck ? '?force=1' : ''}`, { cache: 'no-store' }),
         fetch('/api/catalog/version', { cache: 'no-store' }).catch(() => null),
       ]);
       if (verRes && verRes.ok) {
@@ -768,10 +758,6 @@ export default function App() {
         const authJson = (await authRes.json()) as { locked: boolean; unlocked: boolean };
         setIsLocked(authJson.locked && !authJson.unlocked);
       }
-      if (updRes.ok) {
-        setUpdateStatus((await updRes.json()) as UpdateStatus);
-      }
-
       const isBlockedForUserData = Boolean(resolvedAuth?.requireAuthForMedia && !resolvedAuth?.user);
       if (isBlockedForUserData) {
         setCatalog([]);
@@ -1036,144 +1022,6 @@ export default function App() {
     return () => {
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, []);
-
-  // Automatic browser self-update: detect new server/frontend versions and refresh cleanly without interrupting active playback
-  const pendingBrowserUpdateKeyRef = useRef<string | null>(null);
-  const initialServerStartedAtRef = useRef<number | null>(null);
-  const initialModuleScriptRef = useRef<string | null>(
-    typeof document !== 'undefined'
-      ? document.querySelector('script[type="module"][src]')?.getAttribute('src') || null
-      : null
-  );
-
-  const performSilentBrowserReload = async (targetKey: string) => {
-    try {
-      if (window.sessionStorage.getItem('playon_auto_reloaded_key') === targetKey) {
-        return;
-      }
-      window.sessionStorage.setItem('playon_auto_reloaded_key', targetKey);
-      window.sessionStorage.setItem('playon_force_update_check', '1');
-      if ('serviceWorker' in navigator) {
-        const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
-      }
-      if ('caches' in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
-      }
-    } catch {
-      // Ignore storage/cache cleanup failures before reload
-    }
-    window.location.reload();
-  };
-
-  useEffect(() => {
-    if (!playingMedia && pendingBrowserUpdateKeyRef.current) {
-      const pendingKey = pendingBrowserUpdateKeyRef.current;
-      pendingBrowserUpdateKeyRef.current = null;
-      void performSilentBrowserReload(pendingKey);
-    }
-  }, [playingMedia]);
-
-  useEffect(() => {
-    const clientVer =
-      typeof __PLAYON_APP_VERSION__ === 'string' ? __PLAYON_APP_VERSION__.trim() : '';
-    let inFlight = false;
-    let lastHtmlCheckAt = 0;
-
-    const checkBrowserVersion = async () => {
-      if (inFlight) return;
-      inFlight = true;
-      try {
-        const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const health = (await res.json()) as { version?: string; startedAt?: number };
-
-        if (typeof health.startedAt === 'number') {
-          if (initialServerStartedAtRef.current === null) {
-            initialServerStartedAtRef.current = health.startedAt;
-          } else if (health.startedAt !== initialServerStartedAtRef.current) {
-            initialServerStartedAtRef.current = health.startedAt;
-            void refreshUpdates(true);
-            void refreshCatalog();
-          }
-        }
-
-        let updateKey: string | null = null;
-        if (health.version && clientVer && health.version !== clientVer) {
-          updateKey = `ver:${health.version}`;
-        }
-
-        // Also detect rebuilt frontend entry hash in production builds
-        const now = Date.now();
-        if (
-          !updateKey &&
-          import.meta.env.PROD &&
-          initialModuleScriptRef.current &&
-          now - lastHtmlCheckAt >= 55_000
-        ) {
-          lastHtmlCheckAt = now;
-          const htmlRes = await fetch(`/index.html?ts=${now}`, { cache: 'no-store' }).catch(
-            () => null
-          );
-          if (htmlRes && htmlRes.ok) {
-            const htmlText = await htmlRes.text();
-            const match = htmlText.match(/<script[^>]+type=["']module["'][^>]+src=["']([^"']+)["']/i);
-            const nextScript = match?.[1] || '';
-            if (nextScript && nextScript !== initialModuleScriptRef.current) {
-              updateKey = `bundle:${nextScript}`;
-            }
-          }
-        }
-
-        if ('serviceWorker' in navigator) {
-          const reg = await navigator.serviceWorker.getRegistration().catch(() => undefined);
-          if (reg) {
-            void reg.update().catch(() => {});
-            if (reg.waiting && !updateKey) {
-              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-            }
-          }
-        }
-
-        if (updateKey) {
-          if (playingMediaIdRef.current) {
-            pendingBrowserUpdateKeyRef.current = updateKey;
-          } else {
-            await performSilentBrowserReload(updateKey);
-          }
-        }
-      } catch {
-        // Ignore transient offline errors
-      } finally {
-        inFlight = false;
-      }
-    };
-
-    const initialDelay = window.setTimeout(() => {
-      void checkBrowserVersion();
-    }, 5_000);
-    const intervalId = window.setInterval(() => {
-      void checkBrowserVersion();
-    }, 20_000);
-    const onFocusCheck = () => {
-      void checkBrowserVersion();
-    };
-    const onVisibilityCheck = () => {
-      if (document.visibilityState === 'visible') {
-        void checkBrowserVersion();
-      }
-    };
-    window.addEventListener('focus', onFocusCheck);
-    document.addEventListener('visibilitychange', onVisibilityCheck);
-
-    return () => {
-      window.clearTimeout(initialDelay);
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', onFocusCheck);
-      document.removeEventListener('visibilitychange', onVisibilityCheck);
     };
   }, []);
 
@@ -2031,73 +1879,6 @@ export default function App() {
     return Boolean(updateStatus.hasUpdate);
   }, [updateStatus, installedClientVersion]);
 
-  useEffect(() => {
-    const latestVer = (updateStatus?.latestVersion || '').trim();
-    if (!latestVer || !hasAvailableUpdate) return;
-    if (!installedClientInfo.hasNativeUpdateBridge || !installedClientVersion) return;
-    if (playingMediaIdRef.current) return;
-    if (compareSemverClient(latestVer, installedClientVersion) <= 0) return;
-
-    const nativeWin = window as Window & {
-      PlayOnNative?: {
-        installUpdate?: (downloadUrl: string, version: string) => boolean;
-      };
-    };
-    if (!nativeWin.PlayOnNative?.installUpdate) return;
-
-    const platform = installedClientInfo.nativePlatform;
-    const assets = updateStatus?.assets || [];
-    let targetDownloadUrl = '';
-    if (platform === 'ios') {
-      targetDownloadUrl = '';
-    } else if (platform === 'firetv') {
-      targetDownloadUrl =
-        (
-          assets.find((asset) => /firestick.*\.apk$/i.test(asset.name)) ||
-          assets.find((asset) => /tv.*\.apk$/i.test(asset.name)) ||
-          assets.find((asset) => /\.apk$/i.test(asset.name))
-        )?.downloadUrl || '';
-      if (!targetDownloadUrl) return;
-    } else if (platform === 'android') {
-      targetDownloadUrl =
-        (
-          assets.find((asset) => /android-mobile\.apk$/i.test(asset.name)) ||
-          assets.find((asset) => /\.apk$/i.test(asset.name) && !/firestick/i.test(asset.name)) ||
-          assets.find((asset) => /\.apk$/i.test(asset.name))
-        )?.downloadUrl || '';
-      if (!targetDownloadUrl) return;
-    } else if (platform === 'windows') {
-      targetDownloadUrl =
-        (
-          assets.find((asset) => /player-setup.*\.exe$/i.test(asset.name)) ||
-          assets.find((asset) => /player.*\.exe$/i.test(asset.name))
-        )?.downloadUrl || '';
-      if (!targetDownloadUrl) return;
-    } else {
-      return;
-    }
-
-    try {
-      const attemptKey = `${platform}:${latestVer}`;
-      if (window.sessionStorage.getItem('playon_auto_native_upd') === attemptKey) return;
-      window.sessionStorage.setItem('playon_auto_native_upd', attemptKey);
-    } catch {
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      if (playingMediaIdRef.current) return;
-      nativeWin.PlayOnNative?.installUpdate?.(targetDownloadUrl, latestVer);
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [
-    updateStatus,
-    hasAvailableUpdate,
-    installedClientInfo.hasNativeUpdateBridge,
-    installedClientInfo.nativePlatform,
-    installedClientVersion,
-  ]);
-
   const activeProfile =
     familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
   const userInitial = (
@@ -2271,7 +2052,9 @@ export default function App() {
                 title={
                   updateStatus?.hasUpdate
                     ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.101'} à jour`
+                    : updateStatus
+                      ? `PlayOn v${updateStatus.currentVersion || '1.1.101'} à jour`
+                      : 'Cliquer pour vérifier les mises à jour PlayOn'
                 }
                 className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
@@ -2289,6 +2072,7 @@ export default function App() {
               </button>
               {isAdmin && (
                 <a
+                  hidden
                   href="/api/downloads/windows-server"
                   download
                   className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0"
@@ -2299,6 +2083,7 @@ export default function App() {
               )}
               {isAdmin && (
                 <button
+                  hidden
                   type="button"
                   onClick={() => setUploadOpen(true)}
                   className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
@@ -2565,9 +2350,11 @@ export default function App() {
               title={
                 hasAvailableUpdate
                   ? `Nouvelle mise à jour disponible : v${updateStatus?.latestVersion || ''}`
-                  : installedClientVersion
-                    ? `PlayOn v${installedClientVersion} à jour`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.101'} à jour`
+                  : !updateStatus
+                    ? 'Cliquer pour vérifier les mises à jour PlayOn'
+                    : installedClientVersion
+                      ? `PlayOn v${installedClientVersion} à jour`
+                      : `PlayOn v${updateStatus.currentVersion || '1.1.101'} à jour`
               }
               className={`relative min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 hasAvailableUpdate

@@ -366,8 +366,6 @@ namespace PlayOnHostAdmin
         private static ToolStripMenuItem trayAutoStartItem;
         private static ToolStripMenuItem trayUpdateItem;
         private static System.Windows.Forms.Timer pollTimer;
-        private static System.Windows.Forms.Timer autoUpdateTimer;
-        private static string autoUpdatedVerFile;
         private static string releaseDownloadUrl = "https://github.com/Gavosta/PlayOn/releases";
         private static string hostSetupDownloadUrl = "";
         private static string latestHostVersion = "";
@@ -506,10 +504,6 @@ namespace PlayOnHostAdmin
             try { Directory.CreateDirectory(logsDir); } catch { }
             logFilePath = Path.Combine(logsDir, "host-server.log");
             try { File.WriteAllText(logFilePath, "=== PlayOn Host Admin v${RELEASE_VERSION} (" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + ") ===\\r\\n", Encoding.UTF8); } catch { }
-            string hostAppData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayOnHostAdmin");
-            try { Directory.CreateDirectory(hostAppData); } catch { }
-            autoUpdatedVerFile = Path.Combine(hostAppData, "auto_updated_ver.txt");
-
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
             mainForm = new Form();
             mainForm.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
@@ -543,7 +537,7 @@ namespace PlayOnHostAdmin
             title.AutoSize = true;
 
             updateLink = new LinkLabel();
-            updateLink.Text = "v${RELEASE_VERSION} · Verification M.A.J...";
+            updateLink.Text = "v${RELEASE_VERSION} · Cliquer pour verifier les M.A.J";
             updateLink.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             updateLink.LinkColor = Color.FromArgb(154, 163, 178);
             updateLink.Location = new Point(290, 26);
@@ -794,11 +788,6 @@ namespace PlayOnHostAdmin
             pollTimer.Interval = 1200;
             pollTimer.Tick += (s, e) => RefreshStatusAsync();
             pollTimer.Start();
-
-            autoUpdateTimer = new System.Windows.Forms.Timer();
-            autoUpdateTimer.Interval = 1800000;
-            autoUpdateTimer.Tick += (s, e) => CheckAndInstallHostUpdateAsync(true);
-            autoUpdateTimer.Start();
 
             mainForm.FormClosing += (s, e) => {
                 if (!forceExit && e.CloseReason == CloseReason.UserClosing)
@@ -1396,16 +1385,7 @@ namespace PlayOnHostAdmin
                         trayUpdateItem.Text = "Installer mise a jour v" + updLatest + " (donnees conservees)";
                         trayUpdateItem.Enabled = true;
                     }
-                    if (triggerInstallIfFound)
-                    {
-                        string lastAuto = "";
-                        try { if (!string.IsNullOrEmpty(autoUpdatedVerFile) && File.Exists(autoUpdatedVerFile)) lastAuto = File.ReadAllText(autoUpdatedVerFile).Trim(); } catch { }
-                        if (!string.Equals(lastAuto, updLatest, StringComparison.OrdinalIgnoreCase))
-                        {
-                            try { if (!string.IsNullOrEmpty(autoUpdatedVerFile)) File.WriteAllText(autoUpdatedVerFile, updLatest); } catch { }
-                            DownloadAndInstallHostUpdateAsync();
-                        }
-                    }
+                    if (triggerInstallIfFound) DownloadAndInstallHostUpdateAsync();
                 }
                 else if (fetchedUpdate && hasUpdate)
                 {
@@ -1523,16 +1503,10 @@ namespace PlayOnHostAdmin
                         string escInst = tmpExe.Replace("'", "''");
                         string escDir = appDir.Replace("'", "''");
                         string psBody =
-                            "param([switch]$Elevated)\\r\\n" +
                             "$ErrorActionPreference = 'SilentlyContinue'\\r\\n" +
                             "$Inst = '" + escInst + "'\\r\\n" +
                             "$AppDir = '" + escDir + "'\\r\\n" +
                             "$HostExe = Join-Path $AppDir 'PlayOn-Host-Admin.exe'\\r\\n" +
-                            "$IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)\\r\\n" +
-                            "if (-not $IsAdmin -and -not $Elevated) {\\r\\n" +
-                            "  Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-Elevated')\\r\\n" +
-                            "  exit 0\\r\\n" +
-                            "}\\r\\n" +
                             "Start-Sleep -Milliseconds 900\\r\\n" +
                             "Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
                             "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'PlayOn' -and $_.ProcessName -match '^(msedge|chrome|brave)$' } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }\\r\\n" +
@@ -1551,15 +1525,10 @@ namespace PlayOnHostAdmin
                         File.WriteAllText(helperPs1, psBody, Encoding.UTF8);
 
                         var psInfo = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
-                        psInfo.UseShellExecute = true;
-                        psInfo.Verb = "runas";
+                        psInfo.UseShellExecute = false;
+                        psInfo.CreateNoWindow = true;
                         psInfo.WindowStyle = ProcessWindowStyle.Hidden;
-                        try { Process.Start(psInfo); } catch {
-                            var psFallback = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
-                            psFallback.UseShellExecute = false;
-                            psFallback.CreateNoWindow = true;
-                            Process.Start(psFallback);
-                        }
+                        Process.Start(psInfo);
                         QuitCompletely();
                     }
                     catch (Exception ex)
@@ -1952,7 +1921,7 @@ SetupIconFile=playon.ico
 UninstallDisplayIcon={app}\\PlayOn-Host-Admin.exe
 Compression=lzma2
 SolidCompression=yes
-PrivilegesRequired=admin
+PrivilegesRequired=lowest
 DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -1964,7 +1933,7 @@ RestartApplications=no
 CloseApplicationsFilter=PlayOn-Host-Admin.exe,PlayOn-Player.exe,node.exe,cloudflared.exe,ffmpeg.exe,ffprobe.exe
 
 [Tasks]
-Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec Windows (en arriere-plan)"
+Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec Windows (en arriere-plan)"; Flags: unchecked
 
 [Files]
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -1985,6 +1954,7 @@ Type: files; Name: "{userprograms}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{autoprograms}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userprograms}\\LibreStream Host Admin\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userstartup}\\LibreStream-Host-Admin.lnk"
+Type: files; Name: "{userstartup}\\PlayOn-Host-Admin.lnk"
 
 [Icons]
 Name: "{group}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"
@@ -1995,9 +1965,14 @@ Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueTy
 
 [Run]
 Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--after-update"; Description: "Lancer PlayOn Host Admin"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--after-update"; Flags: nowait skipifnotsilent
 
 [Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssInstall) and (not WizardIsTaskSelected('autostart')) then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'PlayOnHostAdmin');
+end;
+
 procedure KillPlayOnHostProcesses();
 var
   ResultCode: Integer;
@@ -2041,22 +2016,13 @@ end;
 4. Dans PlayOn -> **Reseau**, choisissez **Optionnel : Reseau maille Tailscale**, collez l'URL \`https://....ts.net\`, cochez **Certificat TLS / HTTPS actif** et cliquez sur **Enregistrer**.
 `;
 
-      const preUpdatePs1 = `# PlayOn Windows Host — Script eleve (Admin) pre-mise a jour
+      const preUpdatePs1 = `# PlayOn Windows Host — Mise a jour a la demande dans le profil utilisateur
 param(
-  [string]$PackagePath = "",
-  [switch]$Elevated
+  [string]$PackagePath = ""
 )
 $ErrorActionPreference = "SilentlyContinue"
 $AppDir = $PSScriptRoot.TrimEnd('\\')
 $HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"
-
-$IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $IsAdmin -and -not $Elevated) {
-  $ArgsList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $PSCommandPath, "-Elevated")
-  if ($PackagePath) { $ArgsList += @("-PackagePath", $PackagePath) }
-  Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList $ArgsList
-  exit 0
-}
 
 Write-Host "[1/4] Fermeture de toutes les fenetres PlayOn..." -ForegroundColor Yellow
 Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match "PlayOn" -and $_.ProcessName -match "^(msedge|chrome|brave)$" } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
@@ -2071,7 +2037,7 @@ try {
 Start-Sleep -Milliseconds 900
 
 if ($PackagePath -and (Test-Path -LiteralPath $PackagePath)) {
-  Write-Host "[3/4] Lancement de la mise a jour en tant qu'Administrateur..." -ForegroundColor Cyan
+  Write-Host "[3/4] Application de la mise a jour dans le profil Windows..." -ForegroundColor Cyan
   Unblock-File -LiteralPath $PackagePath -ErrorAction SilentlyContinue
   if ($PackagePath.EndsWith(".exe")) {
     $ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\`"$AppDir\`""
@@ -2156,7 +2122,6 @@ namespace PlayOnPlayer
         private static ToolStripMenuItem trayUpdateItem;
         private static string urlFile;
         private static string verifiedFlagFile;
-        private static string autoUpdatedVerFile;
         private static string savedConfiguredUrl = "";
         private static bool forceExit = false;
         private static bool balloonShown = false;
@@ -2171,7 +2136,6 @@ namespace PlayOnPlayer
         private static int bridgeProgress = 0;
         private static string bridgeMessage = "";
         private static HttpListener bridgeListener;
-        private static System.Windows.Forms.Timer autoUpdateTimer;
         private static Mutex playerMutex;
         private static EventWaitHandle wakeShowEvent;
         private const string WakeEventName = @"Local\\PlayOnPlayerWakeEvent";
@@ -2235,7 +2199,6 @@ namespace PlayOnPlayer
             Directory.CreateDirectory(appData);
             urlFile = Path.Combine(appData, "server.txt");
             verifiedFlagFile = Path.Combine(appData, "server_verified.flag");
-            autoUpdatedVerFile = Path.Combine(appData, "auto_updated_ver.txt");
             bridgeToken = Guid.NewGuid().ToString("N");
             string defaultUrl = "${safeExternalUrl || safeLanUrl || safePrimaryUrl}";
             string fileSavedUrl = File.Exists(urlFile) ? File.ReadAllText(urlFile).Trim() : "";
@@ -2383,7 +2346,7 @@ namespace PlayOnPlayer
             bgNote.Size = new Size(455, 34);
 
             updateLink = new LinkLabel();
-            updateLink.Text = "Version v${RELEASE_VERSION} · Verification mises a jour...";
+            updateLink.Text = "Version v${RELEASE_VERSION} · Cliquer pour verifier les M.A.J";
             updateLink.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             updateLink.LinkColor = Color.FromArgb(154, 163, 178);
             updateLink.Location = new Point(24, 262);
@@ -2526,11 +2489,6 @@ namespace PlayOnPlayer
                         LaunchClientApp(BuildClientLaunchUrl(savedConfiguredUrl));
                     }
                 }
-                autoUpdateTimer = new System.Windows.Forms.Timer();
-                autoUpdateTimer.Interval = 1800000;
-                autoUpdateTimer.Tick += (ts, te) => { CheckAndInstallPlayerUpdateAsync(false); };
-                autoUpdateTimer.Start();
-                CheckAndInstallPlayerUpdateAsync(false);
             };
 
             mainForm.FormClosing += (s, e) => {
@@ -2547,7 +2505,6 @@ namespace PlayOnPlayer
                     return;
                 }
                 StopLoopbackBridge();
-                try { if (autoUpdateTimer != null) { autoUpdateTimer.Stop(); autoUpdateTimer.Dispose(); autoUpdateTimer = null; } } catch { }
                 try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
                 if (trayIcon != null) trayIcon.Visible = false;
             };
@@ -2875,20 +2832,7 @@ namespace PlayOnPlayer
                             trayUpdateItem.Text = "Installer M.A.J v" + latest + " (direct)";
                             trayUpdateItem.Enabled = true;
                         }
-                        if (triggerInstallIfFound)
-                        {
-                            DownloadAndInstallPlayerUpdateAsync(false);
-                        }
-                        else
-                        {
-                            string lastAuto = "";
-                            try { if (!string.IsNullOrEmpty(autoUpdatedVerFile) && File.Exists(autoUpdatedVerFile)) lastAuto = File.ReadAllText(autoUpdatedVerFile).Trim(); } catch { }
-                            if (!string.Equals(lastAuto, latest, StringComparison.OrdinalIgnoreCase))
-                            {
-                                try { if (!string.IsNullOrEmpty(autoUpdatedVerFile)) File.WriteAllText(autoUpdatedVerFile, latest); } catch { }
-                                DownloadAndInstallPlayerUpdateAsync(true);
-                            }
-                        }
+                        if (triggerInstallIfFound) DownloadAndInstallPlayerUpdateAsync(false);
                     }
                     else if (fetched && hasUpdate)
                     {
@@ -3996,6 +3940,7 @@ struct PlayOnWebContainer: UIViewRepresentable {
         webView.scrollView.bounces = false
         webView.scrollView.alwaysBounceVertical = false
         webView.scrollView.alwaysBounceHorizontal = false
+        webView.scrollView.showsVerticalScrollIndicator = false
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.minimumZoomScale = 1.0
         webView.scrollView.maximumZoomScale = 1.0
@@ -4256,7 +4201,6 @@ zipStorePath=wrapper/dists
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <application
         android:allowBackup="false"
@@ -4423,6 +4367,7 @@ class MainActivity : Activity() {
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#090B10"))
             overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
         }
         setupLayout = buildServerSetupView()
@@ -5017,7 +4962,7 @@ class MainActivity : Activity() {
                 dispatchUpdateEvent(
                     "permission",
                     0,
-                    "Autorisez PlayOn a installer les mises a jour (installation automatique au retour)."
+                    "Autorisez PlayOn a installer la mise a jour que vous avez demandee."
                 )
                 runOnUiThread {
                     try {
@@ -5556,7 +5501,6 @@ zipStorePath=wrapper/dists
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="true" />
@@ -5677,8 +5621,12 @@ class TvMainActivity : Activity() {
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.parseColor("#0B0D12"))
 
-        webView = WebView(this)
-        webView.setBackgroundColor(Color.parseColor("#0B0D12"))
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#0B0D12"))
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+        }
         setupLayout = buildTvSetupView()
         reconnectLayout = buildTvReconnectView()
         reconnectLayout.visibility = View.GONE
@@ -6208,7 +6156,7 @@ class TvMainActivity : Activity() {
                 dispatchUpdateEvent(
                     "permission",
                     0,
-                    "Autorisez PlayOn TV a installer les mises a jour (installation automatique au retour)."
+                    "Autorisez PlayOn TV a installer la mise a jour que vous avez demandee."
                 )
                 runOnUiThread {
                     try {

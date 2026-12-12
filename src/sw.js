@@ -3,10 +3,6 @@ import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
-});
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     void self.skipWaiting();
@@ -14,8 +10,8 @@ self.addEventListener('message', (event) => {
 });
 
 const COVER_CACHE_NAME = 'playon-covers-v2';
-const MAX_COVER_CACHE_BYTES = 128 * 1024 * 1024;
-const MAX_COVER_CACHE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_COVER_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_COVER_CACHE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_CACHED_COVER_BYTES = 1_500_000;
 
 async function pruneCoverCache(cache) {

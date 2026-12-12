@@ -1,5 +1,3 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import type { MediaCategory, MediaKind } from '../src/types/media.ts';
 import {
@@ -17,7 +15,6 @@ export interface ParsedFilenameInfo {
   detectedCategory?: MediaCategory;
   detectedGenre?: string;
 }
-
 export type MetadataSourceName =
   | 'TMDB'
   | 'IMDb'
@@ -1919,58 +1916,4 @@ export async function searchMetadataCandidates(opts: {
       return scoreItem(b) - scoreItem(a);
     })
     .slice(0, 10);
-}
-
-export async function cacheImageToCoversDir(
-  imageUrl: string,
-  prefixId: string,
-  coversDir: string
-): Promise<string> {
-  if (!imageUrl) return '';
-  if (imageUrl.startsWith('/api/covers/')) return imageUrl;
-  if (!imageUrl.startsWith('http://') && !imageUrl.startsWith('https://')) {
-    return imageUrl;
-  }
-
-  let fetchUrl = imageUrl;
-  if (/^https?:\/\/m\.media-amazon\.com\/images\/M\/.+\._V1_\.(jpg|jpeg|png)$/i.test(fetchUrl)) {
-    fetchUrl = fetchUrl.replace(/\._V1_\.(jpg|jpeg|png)$/i, '._V1_QL85_UX900_.jpg');
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const res = await fetch(fetchUrl, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 PlayOn/1.1',
-        Accept: 'image/*',
-      },
-    });
-    if (!res.ok) return imageUrl;
-
-    const ctype = (res.headers.get('content-type') || '').toLowerCase();
-    if (!ctype.startsWith('image/')) return imageUrl;
-
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length === 0 || buf.length > 10 * 1024 * 1024) return imageUrl;
-
-    const ext = ctype.includes('png')
-      ? '.png'
-      : ctype.includes('webp')
-        ? '.webp'
-        : '.jpg';
-    const safePrefix = prefixId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'cover';
-    const filename = `${safePrefix}-${crypto.randomBytes(4).toString('hex')}${ext}`;
-    const dest = path.resolve(coversDir, filename);
-    if (!dest.startsWith(path.resolve(coversDir) + path.sep)) return imageUrl;
-
-    fs.mkdirSync(coversDir, { recursive: true });
-    fs.writeFileSync(dest, buf);
-    return `/api/covers/${filename}`;
-  } catch {
-    return imageUrl;
-  } finally {
-    clearTimeout(timer);
-  }
 }

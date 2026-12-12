@@ -167,10 +167,6 @@ export function HostRemoteUpdateCard({
     [authToken]
   );
 
-  useEffect(() => {
-    void checkUpdates(false);
-  }, [checkUpdates]);
-
   const waitForHostRestart = useCallback(
     async (targetVersionLabel: string, mode: 'update' | 'restart' = 'update') => {
       if (!mountedRef.current) return;
@@ -674,6 +670,7 @@ export function HostRemoteUpdateCard({
           className="hidden"
         />
         <button
+          hidden
           type="button"
           disabled={isBusy}
           onClick={() => fileInputRef.current?.click()}

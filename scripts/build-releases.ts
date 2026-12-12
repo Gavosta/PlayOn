@@ -196,8 +196,8 @@ const detailedHighlights = [
   '- **Limites de débit transcodage (Admin → Transcodage)** : options à choix multiple appliquées à l’ensemble des comptes utilisateurs pour limiter les visionnements à haut débit.',
   '- **StreamBridge réservé aux administrateurs (`Admin → Apps`)** : la section StreamBridge a été retirée de l’onglet public **Apps** et déplacée dans le sous-onglet **Apps** de la console **Admin** afin que seuls les administrateurs y aient accès.',
   '- **Invitations simplifiées** : génération et gestion des codes d’invitation uniques intégrées directement dans la fenêtre *Inviter ou créer un compte relié au serveur* (suppression de l’onglet séparé *Invitations*).',
-  '- **Mise à jour Host Windows fiable & HTTPS auto-configuré** : fermeture automatique de l’icône dans la barre des tâches et des processus (`node.exe`, `cloudflared.exe`, `ffmpeg.exe`) avant installation, affichage prioritaire de l’adresse HTTPS, et pré-configuration automatique du lien serveur après installation sur Windows, Android, Fire TV, macOS et iOS.',
-  '- **Application Web / Internet (PWA)** : nettoyage automatique des anciens caches Service Worker et vérification automatique des mises à jour pour profiter immédiatement des dernières nouveautés.',
+  '- **Mise à jour Host Windows à la demande & HTTPS auto-configuré** : l’installation d’une mise à jour nécessite une action explicite; l’autodémarrage du Host est désactivé par défaut. L’adresse HTTPS est affichée en priorité et le lien serveur est pré-configuré après installation.',
+  '- **Application Web / Internet (PWA)** : les vérifications et installations de mises à jour sont lancées manuellement depuis l’écran « Mises à jour ».',
 ];
 
 const gitHistorySection =

@@ -22,8 +22,8 @@ const MAX_RAM_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_RAM_ENTRY = 512 * 1024;
 const SMALL_ORIGINAL_SKIP_RESIZE_BYTES = 42 * 1024;
 const MAX_CONCURRENT_THUMB_JOBS = 3;
-const MAX_DISK_CACHE_BYTES = 128 * 1024 * 1024;
-const MAX_DISK_CACHE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_DISK_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_DISK_CACHE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const STALE_CACHE_TEMP_AGE_MS = 60 * 60 * 1000;
 
 const ramCoverCache = new Map<string, CachedCoverEntry>();

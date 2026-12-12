@@ -6,8 +6,6 @@ import {
   ChevronUp,
   Copy,
   Download,
-  ExternalLink,
-  Globe,
   Laptop,
   Smartphone,
   Tablet,
@@ -18,10 +16,7 @@ import type {
   ClientTarget,
   NetworkStatus,
   ReleaseArtifactInfo,
-  UpdateAssetInfo,
-  UpdateStatus,
 } from '../types/media';
-import { formatBytes } from '../utils/format';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ServerConnectionQrPanel } from './QrCodeTools';
 
@@ -40,7 +35,6 @@ interface AppInstallSpec {
   summary: string;
   details: string[];
   commandHint: string;
-  assetMatcher: RegExp;
   icon: typeof Laptop;
 }
 
@@ -55,10 +49,9 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
       'Lecteur Windows léger pour un autre PC distant (sans serveur) via HTTPS sécurisé avec vos profils famille.',
     details: [
       'À installer sur vos PC clients distants (/?mode=client) — pour le PC serveur utilisez PlayOn Host Admin',
-      'Reprise de lecture, coffre hors-ligne chiffré et MÀJ auto',
+      'Reprise de lecture, coffre hors-ligne chiffré et mises à jour manuelles',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Windows-Client.ps1',
-    assetMatcher: /player-setup.*\.exe$/i,
     icon: Laptop,
   },
   {
@@ -74,7 +67,6 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
       'Clic droit → Ouvrir au premier lancement (ou script local Install-PlayOn-Mac.command)',
     ],
     commandHint: 'chmod +x ./Install-PlayOn-Mac.command && ./Install-PlayOn-Mac.command',
-    assetMatcher: /macos.*\.dmg$/i,
     icon: Apple,
   },
   {
@@ -90,7 +82,6 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
       'Le profil WebClip (.mobileconfig) est une alternative facultative et demande une confirmation dans Réglages',
     ],
     commandHint: 'Safari → Partager → Sur l’écran d’accueil → Ajouter',
-    assetMatcher: /^$/i,
     icon: Tablet,
   },
   {
@@ -106,7 +97,6 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
       'Bascule automatique entre réseau local Wi-Fi et tunnel HTTPS distant',
     ],
     commandHint: 'adb install -r PlayOn-Android-Mobile.apk',
-    assetMatcher: /android-mobile\.apk$/i,
     icon: Smartphone,
   },
   {
@@ -122,7 +112,6 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
       'Ouverture possible sans APK directement via Amazon Silk sur /?mode=tv',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Firestick-Windows.ps1',
-    assetMatcher: /firestick-tv\.apk$/i,
     icon: Tv,
   },
 ];
@@ -130,7 +119,6 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
 export function DownloadsView({ network, authToken = null }: DownloadsViewProps) {
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
-  const [githubStatus, setGithubStatus] = useState<UpdateStatus | null>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);
 
@@ -149,45 +137,22 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
     });
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
-    Promise.all([
-      fetch(`/api/releases?${params.toString()}`, { headers }).then((r) =>
-        r.ok ? r.json() : null
-      ),
-      fetch('/api/updates/check').then((r) => (r.ok ? r.json() : null)),
-    ])
-      .then(
-        ([relData, updData]: [
-          { version?: string; releases?: ReleaseArtifactInfo[] } | null,
-          UpdateStatus | null,
-        ]) => {
-          if (!active) return;
-          if (relData?.releases) {
-            const nextMap: Partial<Record<ClientTarget, ReleaseArtifactInfo>> = {};
-            for (const rel of relData.releases) {
-              nextMap[rel.target] = rel;
-            }
-            setReleaseMap(nextMap);
-          }
-          if (updData) {
-            setGithubStatus(updData);
-          }
+    fetch(`/api/releases?${params.toString()}`, { headers })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((relData: { releases?: ReleaseArtifactInfo[] } | null) => {
+        if (!active || !relData?.releases) return;
+        const nextMap: Partial<Record<ClientTarget, ReleaseArtifactInfo>> = {};
+        for (const rel of relData.releases) {
+          nextMap[rel.target] = rel;
         }
-      )
+        setReleaseMap(nextMap);
+      })
       .catch(() => {});
 
     return () => {
       active = false;
     };
   }, [endpointMode, network?.externalUrl, authToken]);
-
-  const findGithubAsset = (spec: AppInstallSpec): UpdateAssetInfo | null => {
-    const assets = githubStatus?.assets || [];
-    return (
-      assets.find((a) => /^PlayOn-/i.test(a.name) && spec.assetMatcher.test(a.name)) ||
-      assets.find((a) => spec.assetMatcher.test(a.name)) ||
-      null
-    );
-  };
 
   const buildLocalPackHref = (target: ClientTarget) => {
     const params = new URLSearchParams({
@@ -244,34 +209,13 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
       );
     }
 
-    const ghAsset = findGithubAsset(spec);
-    if (ghAsset) {
-      const extLabel = ghAsset.name.endsWith('.apk')
-        ? '.APK'
-        : ghAsset.name.endsWith('.dmg')
-          ? '.DMG'
-          : '.EXE';
-      return (
-        <a
-          href={`/api/updates/download-asset?name=${encodeURIComponent(ghAsset.name)}`}
-          download={ghAsset.name}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
-        >
-          <Download className="w-4 h-4" />
-          <span>
-            Télécharger {extLabel} ({formatBytes(ghAsset.size)})
-          </span>
-        </a>
-      );
-    }
-
     const releaseExtLabel =
       spec.target === 'apple-macos' ? 'Release GitHub (.dmg)' : 'Release GitHub (.exe / .apk)';
 
     return (
       <div className="flex flex-wrap items-center gap-2">
         <a
-          href={githubStatus?.githubReleaseUrl || 'https://github.com/Gavosta/PlayOn/releases'}
+          href="https://github.com/Gavosta/PlayOn/releases"
           target="_blank"
           rel="noreferrer"
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
@@ -302,73 +246,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
 
       <ServerConnectionQrPanel network={network} />
 
-      {/* Direct Web Browser Access Card */}
-      {(() => {
-        const cleanBase = selectedUrl.replace(/\/$/, '');
-        const browserUrl = `${cleanBase}/?mode=client`;
-        const lanUrl = (network?.lanUrls?.find((u) => Boolean(u) && !u.includes('://169.254.')) || '').replace(
-          /\/$/,
-          ''
-        );
-        const lanBrowserUrl = lanUrl ? `${lanUrl}/?mode=client` : '';
-        return (
-          <section className="bg-[#11151E] border border-[#FB923C]/25 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-1.5 min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <Globe className="w-4 h-4 text-[#FB923C] shrink-0" />
-                <span className="text-xs font-mono text-[#FDBA74]">
-                  Sans installation · Chrome, Edge, Safari, Firefox
-                </span>
-              </div>
-              <h2 className="text-base font-semibold text-[#F4F5F7]">
-                Accès direct via Navigateur Web
-              </h2>
-              <p className="text-xs text-[#9AA3B2] leading-relaxed">
-                Ouvrez ce lien dans n’importe quel navigateur (PC, Mac, téléphone ou tablette) pour accéder directement au serveur et regarder vos médias.
-              </p>
-              <code className="block text-xs font-mono text-[#FDBA74] truncate">
-                {browserUrl}
-              </code>
-              {lanBrowserUrl && lanBrowserUrl !== browserUrl && (
-                <p className="text-[11px] text-[#9AA3B2] font-mono truncate">
-                  Wi-Fi local : {lanBrowserUrl}
-                </p>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => copyText('browser-url', browserUrl)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] cursor-pointer"
-              >
-                {copiedKey === 'browser-url' ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                    <span>Lien copié</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copier le lien</span>
-                  </>
-                )}
-              </button>
-              <PWAInstallButton />
-              <a
-                href={browserUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Ouvrir dans le navigateur</span>
-              </a>
-            </div>
-          </section>
-        );
-      })()}
-
       {/* Client Player Apps */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -383,7 +260,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             const Icon = spec.icon;
             const isExpanded = expandedTarget === spec.target;
             const rel = releaseMap[spec.target];
-            const ghAsset = findGithubAsset(spec);
             const firestickTvUrl = `${selectedUrl}/?mode=tv`;
 
             return (
@@ -408,7 +284,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
                   <p className="text-xs text-[#9AA3B2] leading-relaxed">{spec.summary}</p>
 
                   <p className="text-[11px] font-mono text-[#D1D5DB] truncate">
-                    {ghAsset?.name || spec.installerName}
+                    {spec.installerName}
                   </p>
 
                   {spec.target === 'firestick' && (
@@ -444,15 +320,13 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
                           {spec.commandHint}
                         </code>
                       </div>
-                      {ghAsset && (
-                        <a
-                          href={buildLocalPackHref(spec.target)}
-                          download
-                          className="inline-block text-[11px] text-[#9AA3B2] hover:text-[#FDBA74] underline"
-                        >
-                          Assistant script local / projet source
-                        </a>
-                      )}
+                      <a
+                        href={buildLocalPackHref(spec.target)}
+                        download
+                        className="inline-block text-[11px] text-[#9AA3B2] hover:text-[#FDBA74] underline"
+                      >
+                        Assistant script local / projet source
+                      </a>
                     </div>
                   )}
                 </div>

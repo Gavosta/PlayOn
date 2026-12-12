@@ -32,15 +32,6 @@
     scroll-behavior: smooth;
   }
 
-  * {
-    scrollbar-width: none;
-    -ms-overflow-style: none;
-  }
-
-  ::-webkit-scrollbar {
-    display: none;
-  }
-
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
   }
@@ -53,6 +44,19 @@
     outline: 2px solid #FB923C;
     outline-offset: 2px;
   }
+}
+
+html, body, *, *::before, *::after {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
 }
 
 .tabular-nums {
