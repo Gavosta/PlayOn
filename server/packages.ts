@@ -411,6 +411,12 @@ namespace PlayOnHostAdmin
         private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         [STAThread]
@@ -448,39 +454,15 @@ namespace PlayOnHostAdmin
             catch { createdNew = true; }
             if (!createdNew)
             {
-                if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
-                {
-                    OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
-                    return;
-                }
-                if (ProbeHealthSync())
-                {
-                    OpenAdminBrowser("http://127.0.0.1:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
-                    return;
-                }
-                bool wokeExisting = false;
                 try
                 {
                     using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
                     {
                         ev.Set();
-                        wokeExisting = true;
+                        return;
                     }
                 }
                 catch { }
-                if (wokeExisting)
-                {
-                    for (int i = 0; i < 10; i++)
-                    {
-                        Thread.Sleep(350);
-                        if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
-                        {
-                            OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
-                            return;
-                        }
-                    }
-                    return;
-                }
                 // Stale or hung host process without a live WakeEvent: clean up and restart cleanly
                 try
                 {
@@ -739,7 +721,7 @@ namespace PlayOnHostAdmin
                                 if (forceExit) break;
                                 if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
                                 {
-                                    mainForm.BeginInvoke((Action)(() => OpenApplicationFromTray()));
+                                    mainForm.BeginInvoke((Action)(() => ShowMainWindow()));
                                 }
                             }
                         }
@@ -819,6 +801,12 @@ namespace PlayOnHostAdmin
                 mainForm.WindowState = FormWindowState.Normal;
             }
             mainForm.Activate();
+            try
+            {
+                BringWindowToTop(mainForm.Handle);
+                SetForegroundWindow(mainForm.Handle);
+            }
+            catch { }
         }
 
         static void HideToTray()
@@ -2161,6 +2149,12 @@ namespace PlayOnPlayer
         private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         [STAThread]
@@ -2220,51 +2214,15 @@ namespace PlayOnPlayer
             catch { createdNew = true; }
             if (!createdNew)
             {
-                if (forceSetup)
-                {
-                    try
-                    {
-                        using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
-                        {
-                            ev.Set();
-                            return;
-                        }
-                    }
-                    catch { }
-                }
-                string[] probeCandidates = new string[] { currentUrl, defaultUrl, "${safeLanUrl}", "http://localhost:3000" };
-                string reachableUrl = "";
-                foreach (var c in probeCandidates)
-                {
-                    if (!string.IsNullOrEmpty(c) &&
-                        (c.StartsWith("http://") || c.StartsWith("https://")) &&
-                        ProbeUrlSync(c + "/api/health"))
-                    {
-                        reachableUrl = c;
-                        break;
-                    }
-                }
-                if (!string.IsNullOrEmpty(reachableUrl))
-                {
-                    LaunchClientApp(BuildClientLaunchUrl(reachableUrl));
-                    return;
-                }
-                bool woke = false;
                 try
                 {
                     using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
                     {
                         ev.Set();
-                        woke = true;
+                        return;
                     }
                 }
                 catch { }
-                if (woke) return;
-                if (currentUrl.StartsWith("http://") || currentUrl.StartsWith("https://"))
-                {
-                    LaunchClientApp(BuildClientLaunchUrl(currentUrl));
-                    return;
-                }
             }
 
             startHiddenInTray = startMinimized || (hasVerifiedUrl && !forceSetup);
@@ -2718,6 +2676,12 @@ namespace PlayOnPlayer
                 mainForm.WindowState = FormWindowState.Normal;
             }
             mainForm.Activate();
+            try
+            {
+                BringWindowToTop(mainForm.Handle);
+                SetForegroundWindow(mainForm.Handle);
+            }
+            catch { }
         }
 
         static void OpenConfiguredClient()
