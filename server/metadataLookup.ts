@@ -330,6 +330,13 @@ export function parseMediaFromPath(
 
   const resolvedFallbackCategory =
     tempContext.categoryFromPath || fallbackCategory;
+  const directoryYear = deepestDir ? extractTitleAndYear(deepestDir).year : undefined;
+  const isLikelyMovieInSeriesLibrary =
+    mediaKind === 'video' &&
+    resolvedFallbackCategory === 'Séries' &&
+    seasonNumber === undefined &&
+    episodeNumber === undefined &&
+    Boolean(parsedFile.year || directoryYear);
 
   const isExplicitNonSeriesCategory =
     !tempContext.categoryFromPath &&
@@ -339,20 +346,23 @@ export function parseMediaFromPath(
       fallbackCategory === 'Personnel');
 
   const isSeries =
-    parsedFile.detectedCategory === 'Séries' ||
-    resolvedFallbackCategory === 'Séries' ||
-    seasonNumber !== undefined ||
-    episodeNumber !== undefined;
+    !isLikelyMovieInSeriesLibrary &&
+    (parsedFile.detectedCategory === 'Séries' ||
+      resolvedFallbackCategory === 'Séries' ||
+      seasonNumber !== undefined ||
+      episodeNumber !== undefined);
 
   if (!deepestDir) {
     return {
       ...parsedFile,
       seasonNumber,
       detectedCategory:
-        isSeries && !isExplicitNonSeriesCategory
-          ? 'Séries'
-          : tempContext.categoryFromPath ||
-            (isExplicitNonSeriesCategory ? fallbackCategory : parsedFile.detectedCategory),
+        isLikelyMovieInSeriesLibrary
+          ? 'Film'
+          : isSeries && !isExplicitNonSeriesCategory
+            ? 'Séries'
+            : tempContext.categoryFromPath ||
+              (isExplicitNonSeriesCategory ? fallbackCategory : parsedFile.detectedCategory),
       detectedGenre: tempContext.genre,
     };
   }
@@ -433,7 +443,9 @@ export function parseMediaFromPath(
     seriesName: parsedFile.seriesName,
     seasonNumber,
     episodeNumber,
-    detectedCategory: tempContext.categoryFromPath || parsedFile.detectedCategory || fallbackCategory,
+    detectedCategory: isLikelyMovieInSeriesLibrary
+      ? 'Film'
+      : tempContext.categoryFromPath || parsedFile.detectedCategory || fallbackCategory,
     detectedGenre: finalContext.genre,
   };
 }

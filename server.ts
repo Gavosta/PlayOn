@@ -2173,6 +2173,17 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
       if (!fullFilePath.startsWith(prefix)) continue;
       folderTotalPresent += 1;
 
+      const siblingCount = dirMediaCounts.get(path.dirname(fullFilePath)) || 1;
+      const filename = path.basename(fullFilePath);
+      const ext = path.extname(filename).toLowerCase();
+      const mediaKind: MediaKind = AUDIO_EXTS.has(ext) ? 'audio' : 'video';
+      const parsed = parseMediaFromPath(
+        fullFilePath,
+        resolvedDir,
+        folder.defaultCategory,
+        mediaKind,
+        siblingCount
+      );
       const existingMatch = catalog.find(
         (c) => c.sourcePath && path.resolve(c.sourcePath) === fullFilePath
       );
@@ -2183,6 +2194,37 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
           existingMatch.sourceLabel = folder.label;
           existingMatch.originType = 'host-folder';
           itemUpdated = true;
+        }
+        if (
+          existingMatch.mediaKind === 'video' &&
+          existingMatch.metadataSource !== 'Manuel' &&
+          existingMatch.metadataSource !== 'Upload local'
+        ) {
+          const nextCategory = parsed.detectedCategory || existingMatch.category;
+          const nextSeriesName =
+            parsed.seriesName || (nextCategory === 'Film' ? undefined : existingMatch.seriesName);
+          const nextSeasonNumber =
+            parsed.seasonNumber ??
+            (nextCategory === 'Film' ? undefined : existingMatch.seasonNumber);
+          const nextEpisodeNumber =
+            parsed.episodeNumber ??
+            (nextCategory === 'Film' ? undefined : existingMatch.episodeNumber);
+          if (existingMatch.category !== nextCategory) {
+            existingMatch.category = nextCategory;
+            itemUpdated = true;
+          }
+          if (existingMatch.seriesName !== nextSeriesName) {
+            existingMatch.seriesName = nextSeriesName;
+            itemUpdated = true;
+          }
+          if (existingMatch.seasonNumber !== nextSeasonNumber) {
+            existingMatch.seasonNumber = nextSeasonNumber;
+            itemUpdated = true;
+          }
+          if (existingMatch.episodeNumber !== nextEpisodeNumber) {
+            existingMatch.episodeNumber = nextEpisodeNumber;
+            itemUpdated = true;
+          }
         }
         const dirCtx = extractDirectoryMediaContext({
           sourcePath: fullFilePath,
@@ -2195,37 +2237,11 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
           existingMatch.genre = dirCtx.genre;
           itemUpdated = true;
         }
-        if (existingMatch.mediaKind === 'video') {
-          const isEpisode =
-            Boolean(existingMatch.seriesName) ||
-            existingMatch.seasonNumber !== undefined ||
-            existingMatch.episodeNumber !== undefined;
-          const nextCategory = isEpisode
-            ? existingMatch.category === 'Animation' ||
-                existingMatch.category === 'Documentaire' ||
-                existingMatch.category === 'Podcast' ||
-                existingMatch.category === 'Personnel'
-              ? existingMatch.category
-              : dirCtx.categoryFromPath === 'Animation' ||
-                  dirCtx.categoryFromPath === 'Documentaire' ||
-                  dirCtx.categoryFromPath === 'Podcast' ||
-                  dirCtx.categoryFromPath === 'Personnel'
-                ? dirCtx.categoryFromPath
-                : 'Séries'
-            : dirCtx.categoryFromPath || existingMatch.category;
-          if (existingMatch.category !== nextCategory) {
-            existingMatch.category = nextCategory;
-            itemUpdated = true;
-          }
-        }
         if (itemUpdated) updatedCount += 1;
         continue;
       }
       if (existingSourcePaths.has(fullFilePath)) continue;
 
-      const filename = path.basename(fullFilePath);
-      const ext = path.extname(filename).toLowerCase();
-      const mediaKind: MediaKind = AUDIO_EXTS.has(ext) ? 'audio' : 'video';
       let stat: fs.Stats;
       try {
         stat = fs.statSync(fullFilePath);
@@ -2233,14 +2249,6 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         continue;
       }
 
-      const siblingCount = dirMediaCounts.get(path.dirname(fullFilePath)) || 1;
-      const parsed = parseMediaFromPath(
-        fullFilePath,
-        resolvedDir,
-        folder.defaultCategory,
-        mediaKind,
-        siblingCount
-      );
       const probed = probeMediaFile(fullFilePath);
 
       const item: MediaItem = {

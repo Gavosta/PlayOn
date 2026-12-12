@@ -45,6 +45,7 @@ import {
   buildLibraryShelves,
   getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
+  isSeriesCatalogEntry,
   RECENT_SHELF_LIMIT,
   seededShuffleArray,
   type DisplayMediaGroup,
@@ -610,7 +611,9 @@ export function MediaShelvesView({
         if (seriesKey) {
           if (seenKeys.has(`series:${seriesKey}`)) continue;
           const episodes = catalog.filter(
-            (m) => normalizeSeriesLookupKey(m.seriesName) === seriesKey
+            (m) =>
+              isSeriesCatalogEntry(m) &&
+              normalizeSeriesLookupKey(m.seriesName) === seriesKey
           );
           if (episodes.length === 0) continue;
           seenKeys.add(`series:${seriesKey}`);

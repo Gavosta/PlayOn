@@ -7,6 +7,7 @@ import type {
   WatchlistEntry,
 } from '../types/media';
 import { getAndroidDeviceName } from './device';
+import { isSeriesCatalogEntry } from './mediaOrganization';
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 Mo';
@@ -220,7 +221,9 @@ export function getSeriesEpisodesForItem(catalog: MediaItem[], item: MediaItem):
   const targetKey = normalizeSeriesLookupKey(item.seriesName);
   if (!targetKey) return [item];
   const matched = catalog.filter(
-    (candidate) => normalizeSeriesLookupKey(candidate.seriesName) === targetKey
+    (candidate) =>
+      isSeriesCatalogEntry(candidate) &&
+      normalizeSeriesLookupKey(candidate.seriesName) === targetKey
   );
   return matched.length > 0 ? matched : [item];
 }
@@ -277,7 +280,9 @@ export function removeWatchedFromWatchlist(
   const seriesFullyWatched = (() => {
     if (!targetSeriesKey) return false;
     const episodes = catalog.filter(
-      (c) => normalizeSeriesLookupKey(c.seriesName) === targetSeriesKey
+      (c) =>
+        isSeriesCatalogEntry(c) &&
+        normalizeSeriesLookupKey(c.seriesName) === targetSeriesKey
     );
     if (episodes.length === 0) return false;
     return episodes.every((ep) => isWatchEntryCompleted(progressMap[ep.id], ep.durationSec));

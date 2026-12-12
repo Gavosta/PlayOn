@@ -549,7 +549,9 @@ export function TvReceiverScreen({
       if (seriesKey) {
         if (seenKeys.has(`series:${seriesKey}`)) continue;
         const episodes = catalog.filter(
-          (m) => normalizeSeriesLookupKey(m.seriesName) === seriesKey
+          (m) =>
+            isSeriesMediaItem(m) &&
+            normalizeSeriesLookupKey(m.seriesName) === seriesKey
         );
         if (episodes.length === 0) continue;
         seenKeys.add(`series:${seriesKey}`);
