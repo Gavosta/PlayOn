@@ -1330,6 +1330,7 @@ export function VideoPlayerModal({
         : 16 / 9;
     setMiniRect((prev) => clampMiniRect(prev, aspect));
     setMiniControlsVisible(true);
+    isMiniModeRef.current = true;
     setIsMiniMode(true);
   }, [clearHideTimer, isNativeWebView, media]);
 
@@ -1410,6 +1411,11 @@ export function VideoPlayerModal({
         : 'Le Picture-in-Picture système n’est pas disponible sur cet appareil.'
     );
   }, [isNativeWebView, media]);
+
+  const enterFloatingMode = useCallback(() => {
+    enterMiniMode();
+    void enterSystemPip();
+  }, [enterMiniMode, enterSystemPip]);
 
   const exitMiniMode = useCallback(() => {
     const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
@@ -4881,9 +4887,9 @@ export function VideoPlayerModal({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={enterMiniMode}
-                  title="Lecteur en fenêtre flottante"
-                  aria-label="Lecteur en fenêtre flottante"
+                  onClick={enterFloatingMode}
+                  title="Ouvrir la vidéo dans une fenêtre flottante hors de PlayOn"
+                  aria-label="Ouvrir la vidéo dans une fenêtre flottante hors de PlayOn"
                   className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#FB923C] hover:bg-white/15 cursor-pointer"
                 >
                   <PictureInPicture2 className="w-4 h-4" />
