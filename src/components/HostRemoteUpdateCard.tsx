@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   CheckCircle2,
+  Download,
+  ExternalLink,
   Loader2,
   Power,
   RefreshCw,
@@ -50,6 +52,7 @@ export function HostRemoteUpdateCard({
   const [message, setMessage] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const didInitCheckRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -82,7 +85,10 @@ export function HostRemoteUpdateCard({
 
   const readHealthBaseline = useCallback(async (): Promise<HealthBaseline> => {
     try {
-      const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
+      const res = await fetch(`/api/health?ts=${Date.now()}`, {
+        cache: 'no-store',
+        credentials: 'include',
+      });
       if (!res.ok) return {};
       const data = (await res.json().catch(() => ({}))) as HealthBaseline;
       return {
@@ -103,6 +109,7 @@ export function HostRemoteUpdateCard({
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const res = await fetch(`/api/updates/check${force ? '?force=1' : ''}`, {
           headers,
+          credentials: 'include',
           cache: 'no-store',
         });
         const raw = await res.text();
@@ -115,9 +122,10 @@ export function HostRemoteUpdateCard({
         }
 
         // Fallback to /api/health so the installed Host version is always displayed if reachable
-        const healthRes = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' }).catch(
-          () => null
-        );
+        const healthRes = await fetch(`/api/health?ts=${Date.now()}`, {
+          cache: 'no-store',
+          credentials: 'include',
+        }).catch(() => null);
         const healthJson = healthRes?.ok
           ? ((await healthRes.json().catch(() => null)) as { version?: string; hostOs?: string } | null)
           : null;
@@ -151,9 +159,10 @@ export function HostRemoteUpdateCard({
           }
         }
       } catch {
-        const healthRes = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' }).catch(
-          () => null
-        );
+        const healthRes = await fetch(`/api/health?ts=${Date.now()}`, {
+          cache: 'no-store',
+          credentials: 'include',
+        }).catch(() => null);
         const healthJson = healthRes?.ok
           ? ((await healthRes.json().catch(() => null)) as { version?: string; hostOs?: string } | null)
           : null;
@@ -189,6 +198,14 @@ export function HostRemoteUpdateCard({
     [authToken]
   );
 
+  useEffect(() => {
+    if (didInitCheckRef.current) return;
+    didInitCheckRef.current = true;
+    if (!initialUpdateStatus) {
+      void checkUpdates(false);
+    }
+  }, [checkUpdates, initialUpdateStatus]);
+
   const waitForHostRestart = useCallback(
     async (
       targetVersionLabel: string,
@@ -213,6 +230,7 @@ export function HostRemoteUpdateCard({
       const startedAt = Date.now();
       let sawOffline = false;
       let stillSameInstance = false;
+      let oldBootStreak = 0;
 
       if (leadMs > 0) {
         const countdownEnd = startedAt + leadMs;
@@ -237,6 +255,7 @@ export function HostRemoteUpdateCard({
           try {
             const res = await fetch(`/api/health?ts=${Date.now()}`, {
               cache: 'no-store',
+              credentials: 'include',
               signal: probeCtrl.signal,
             });
             if (res.ok) {
@@ -282,21 +301,33 @@ export function HostRemoteUpdateCard({
                 return;
               }
 
-              // Fail early ONLY if a brand-new server process booted yet still reports the old version,
+              if (
+                mode === 'update' &&
+                cleanTargetVer &&
+                health.version &&
+                health.version !== cleanTargetVer &&
+                hasNewBoot
+              ) {
+                oldBootStreak += 1;
+              } else {
+                oldBootStreak = 0;
+              }
+
+              // Fail early ONLY if a brand-new server process booted repeatedly yet still reports the old version,
               // or after waiting a generous window for Windows Inno Setup (/VERYSILENT) to complete.
               const rebootedIntoOldVersion =
                 mode === 'update' &&
                 cleanTargetVer &&
                 health.version &&
                 health.version !== cleanTargetVer &&
-                hasNewBoot &&
-                elapsed > 15_000;
+                ((sawOffline && oldBootStreak >= 3 && elapsed > 30_000) ||
+                  (oldBootStreak >= 5 && elapsed > 45_000));
               const timedOutOnOldVersion =
                 mode === 'update' &&
                 cleanTargetVer &&
                 health.version &&
                 health.version !== cleanTargetVer &&
-                elapsed > 95_000;
+                elapsed > 110_000;
 
               if (rebootedIntoOldVersion || timedOutOnOldVersion) {
                 let errorDetail = '';
@@ -305,6 +336,7 @@ export function HostRemoteUpdateCard({
                   if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
                   const stRes = await fetch('/api/updates/apply/status', {
                     headers: stHeaders,
+                    credentials: 'include',
                     cache: 'no-store',
                   });
                   if (stRes.ok) {
@@ -333,6 +365,7 @@ export function HostRemoteUpdateCard({
         } catch {
           sawOffline = true;
           stillSameInstance = false;
+          oldBootStreak = 0;
         }
         await new Promise((resolve) => setTimeout(resolve, 1400));
       }
@@ -376,6 +409,7 @@ export function HostRemoteUpdateCard({
       const res = await fetch('/api/host/restart', {
         method: 'POST',
         headers,
+        credentials: 'include',
         cache: 'no-store',
         body: JSON.stringify({}),
       });
@@ -433,6 +467,7 @@ export function HostRemoteUpdateCard({
         res = await fetch('/api/updates/apply', {
           method: 'POST',
           headers,
+          credentials: 'include',
           cache: 'no-store',
           signal: applyCtrl.signal,
           body: JSON.stringify({
@@ -447,6 +482,7 @@ export function HostRemoteUpdateCard({
         if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
         const stProbe = await fetch('/api/updates/apply/status', {
           headers: stHeaders,
+          credentials: 'include',
           cache: 'no-store',
         }).catch(() => null);
         if (stProbe?.ok) {
@@ -518,6 +554,7 @@ export function HostRemoteUpdateCard({
           if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
           const stRes = await fetch('/api/updates/apply/status', {
             headers: stHeaders,
+            credentials: 'include',
             cache: 'no-store',
             signal: pollCtrl.signal,
           });
@@ -614,6 +651,7 @@ export function HostRemoteUpdateCard({
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/updates/apply-upload?filename=${encodeURIComponent(file.name)}`);
+    xhr.withCredentials = true;
     if (authToken) {
       xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
     }
@@ -668,6 +706,20 @@ export function HostRemoteUpdateCard({
   const hasUpdate = Boolean(status?.hasUpdate);
   const currentVersionLabel = status?.currentVersion ? `v${status.currentVersion}` : 'v—';
   const latestVersionLabel = status?.latestVersion ? `v${status.latestVersion}` : 'v—';
+  const hostAsset = status?.assets?.find(
+    (a) => /host-admin-setup.*\.exe$/i.test(a.name) || (/host/i.test(a.name) && /\.exe$/i.test(a.name))
+  );
+  const hostPlatformLabel =
+    status?.hostPlatform === 'win32'
+      ? 'Windows'
+      : status?.hostPlatform === 'darwin'
+        ? 'macOS'
+        : status?.hostPlatform === 'linux'
+          ? 'Linux'
+          : status?.hostPlatform || 'Host';
+  const isNonWindowsHost = Boolean(
+    status?.hostPlatform && status.hostPlatform !== 'win32' && !status.canRemoteApply
+  );
   const latestStatusSuffix = !status
     ? checking
       ? ' · Vérification...'
@@ -725,7 +777,9 @@ export function HostRemoteUpdateCard({
         </div>
 
         <div className="rounded-xl bg-[#090B10] border border-white/[0.06] px-3.5 py-2.5">
-          <p className="text-[11px] text-[#9AA3B2]">Dossier cible (écrasement sur place)</p>
+          <p className="text-[11px] text-[#9AA3B2]">
+            Dossier cible · {hostPlatformLabel}
+          </p>
           <p className="text-xs font-mono text-[#FDBA74] truncate mt-0.5" title={status?.hostAppDir || ''}>
             {status?.hostAppDir || 'Dossier courant du serveur Host'}
           </p>
@@ -766,25 +820,65 @@ export function HostRemoteUpdateCard({
               />
             </div>
           )}
+          {phase === 'manual' && (hostAsset || status?.githubReleaseUrl) && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {hostAsset && (
+                <a
+                  href={`/api/updates/download-asset?name=${encodeURIComponent(hostAsset.name)}`}
+                  download={hostAsset.name}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-lg playon-btn-primary text-xs font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Télécharger {hostAsset.name}</span>
+                </a>
+              )}
+              {status?.githubReleaseUrl && (
+                <a
+                  href={status.githubReleaseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/60"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-[#FB923C]" />
+                  <span>Ouvrir la release GitHub</span>
+                </a>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          disabled={isBusy}
-          onClick={() => void handleApplyRemoteRelease(!hasUpdate)}
-          className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
-        >
-          <span className="p-1 rounded-lg bg-[#090B10] inline-flex items-center justify-center shrink-0">
-            <PlayOnUpdateIcon className="w-4 h-4" highlighted={hasUpdate} />
-          </span>
-          <span>
-            {hasUpdate
-              ? `Mettre à jour et redémarrer (v${status?.latestVersion})`
-              : `Réappliquer / Écraser la version (${status?.latestVersion || status?.currentVersion ? `v${status?.latestVersion || status?.currentVersion}` : 'dernière'})`}
-          </span>
-        </button>
+        {isNonWindowsHost && hostAsset ? (
+          <a
+            href={`/api/updates/download-asset?name=${encodeURIComponent(hostAsset.name)}`}
+            download={hostAsset.name}
+            className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold"
+          >
+            <span className="p-1 rounded-lg bg-[#090B10] inline-flex items-center justify-center shrink-0">
+              <Download className="w-3.5 h-3.5 text-[#FB923C]" />
+            </span>
+            <span>
+              Télécharger l’installateur Windows ({status?.latestVersion ? `v${status.latestVersion}` : hostAsset.name})
+            </span>
+          </a>
+        ) : (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleApplyRemoteRelease(!hasUpdate)}
+            className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+          >
+            <span className="p-1 rounded-lg bg-[#090B10] inline-flex items-center justify-center shrink-0">
+              <PlayOnUpdateIcon className="w-4 h-4" highlighted={hasUpdate} />
+            </span>
+            <span>
+              {hasUpdate
+                ? `Mettre à jour et redémarrer (v${status?.latestVersion})`
+                : `Réappliquer / Écraser la version (${status?.latestVersion || status?.currentVersion ? `v${status?.latestVersion || status?.currentVersion}` : 'dernière'})`}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"

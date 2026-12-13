@@ -23,19 +23,23 @@ describe('server hostLifecycle scripts', () => {
     assert.ok(script.includes('/LOG='));
     assert.ok(script.includes('-Verb RunAs'));
     assert.ok(script.includes('$NodeExec'));
+    assert.ok(!script.includes('CloseMainWindow'));
+    assert.ok(script.indexOf('PlayOn-Host-Admin') < script.indexOf('$ServerPid -gt 0'));
   });
 
-  it('restart script waits for port release and falls back to Node if Host exe/ps1 are absent', () => {
+  it('restart script waits for port release, supports readyPath, and falls back to Node if Host exe/ps1 are absent', () => {
     const lines = buildWindowsHostRestartLines({
       appRoot: 'C:\\PlayOn',
       serverPid: 9876,
       port: 3000,
       execPath: 'C:\\nodejs\\node.exe',
       relaunchArgs: ['server.ts'],
+      readyPath: 'C:\\Temp\\restart-ready.txt',
     });
     const text = lines.join('\n');
 
     assert.ok(text.includes('$ErrorActionPreference = "Continue"'));
+    assert.ok(text.includes('$ReadyFile'));
     assert.ok(text.includes('Get-NetTCPConnection -LocalPort $ListenPort -State Listen'));
     assert.ok(text.includes('Start-Process -FilePath $NodeExec'));
   });

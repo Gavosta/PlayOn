@@ -190,12 +190,27 @@ function writePowerShellScript(filePath: string, lines: string[]): void {
   fs.writeFileSync(filePath, `\uFEFF${body}`, 'utf8');
 }
 
-function signalWindowsHostManagerForUpdate(): void {
-  const signalPath = path.join(os.tmpdir(), 'PlayOn-Host-Remote-Update.request');
+function signalWindowsHostManager(fileName = 'PlayOn-Host-Remote-Update.request'): void {
+  const signalPath = path.join(os.tmpdir(), fileName);
   fs.writeFileSync(signalPath, `${process.pid}\n${Date.now()}`, 'utf8');
 }
 
-async function launchWindowsHostUpdateHelper(helperPath: string, readyPath: string): Promise<void> {
+function clearWindowsHostManagerSignals(): void {
+  for (const name of ['PlayOn-Host-Remote-Update.request', 'PlayOn-Host-Remote-Restart.request']) {
+    try {
+      const p = path.join(os.tmpdir(), name);
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {
+      // Ignore cleanup error
+    }
+  }
+}
+
+async function launchWindowsHostUpdateHelper(
+  helperPath: string,
+  readyPath: string,
+  signalFileName = 'PlayOn-Host-Remote-Update.request'
+): Promise<void> {
   const errorLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Error.log');
   const logFilePath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Log.txt');
   try {
@@ -207,6 +222,11 @@ async function launchWindowsHostUpdateHelper(helperPath: string, readyPath: stri
     if (fs.existsSync(errorLogPath)) fs.unlinkSync(errorLogPath);
   } catch {
     // Ignore cleanup error
+  }
+  try {
+    signalWindowsHostManager(signalFileName);
+  } catch {
+    // Ignore signal write error
   }
 
   const bootstrapScript = [
@@ -230,7 +250,7 @@ async function launchWindowsHostUpdateHelper(helperPath: string, readyPath: stri
     '    Start-Sleep -Milliseconds 150',
     '  }',
     '  if (-not (Test-Path -LiteralPath $ReadyFile)) { throw "Le script d installation n a pas confirme son demarrage." }',
-    '  "[$(Get-Date -Format o)] Script d installation detache lance (PID $($WorkerProcess.Id))." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '  "[$(Get-Date -Format o)] Script detache lance (PID $($WorkerProcess.Id))." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
     '} catch {',
     '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
     '  [Console]::Error.WriteLine($_)',
@@ -289,7 +309,7 @@ async function launchWindowsHostUpdateHelper(helperPath: string, readyPath: stri
     const detail = readFailureDetail();
     throw new Error(detail || 'Le script d’installation Windows n’a pas confirmé son démarrage.');
   }
-  signalWindowsHostManagerForUpdate();
+  signalWindowsHostManager(signalFileName);
   try {
     fs.unlinkSync(readyPath);
   } catch {
@@ -371,6 +391,7 @@ function cleanupStalePlayOnInstallers(): void {
   }
 }
 
+clearWindowsHostManagerSignals();
 cleanupStalePlayOnInstallers();
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
@@ -9880,10 +9901,18 @@ async function startServer() {
     }
 
     if (process.platform !== 'win32') {
+      const platformLabel =
+        process.platform === 'darwin'
+          ? 'macOS'
+          : process.platform === 'linux'
+            ? 'Linux'
+            : process.platform;
       updateApplyState = {
         state: 'manual',
         progress: 100,
-        message: `Mise à jour v${status.latestVersion} disponible. Téléchargez le paquet adapté ci-dessous ou mettez à jour le dépôt serveur.`,
+        message: status.hasUpdate
+          ? `Serveur actif sous ${platformLabel} (v${RELEASE_VERSION}). L’écrasement automatique (.exe) s’exécute uniquement sur un PC hôte Windows (PlayOn-Host-Admin.exe). Téléchargez l’installateur Windows v${status.latestVersion} ci-dessous.`
+          : `Serveur déjà en v${RELEASE_VERSION} sous ${platformLabel}. L’écrasement automatique sur place (.exe) fonctionne uniquement sur un PC hôte Windows (PlayOn-Host-Admin.exe). Vous pouvez télécharger l’installateur Windows v${status.latestVersion} ci-dessous.`,
         version: status.latestVersion,
       };
       res.json(updateApplyState);
@@ -10024,12 +10053,12 @@ async function startServer() {
         });
         fs.writeFileSync(psHelperPath, `\uFEFF${psHelperScript}`, 'utf8');
 
-        await launchWindowsHostUpdateHelper(psHelperPath, readyPath);
+        await launchWindowsHostUpdateHelper(psHelperPath, readyPath, 'PlayOn-Host-Remote-Update.request');
         setTimeout(() => {
           void releaseServerResourcesForExit().finally(() => {
             process.exit(0);
           });
-        }, 1000);
+        }, 1800);
       } catch (err) {
         updateApplyState = {
           state: 'error',
@@ -10185,7 +10214,7 @@ async function startServer() {
             ];
 
       writePowerShellScript(psHelperPath, psLines);
-      await launchWindowsHostUpdateHelper(psHelperPath, readyPath);
+      await launchWindowsHostUpdateHelper(psHelperPath, readyPath, 'PlayOn-Host-Remote-Update.request');
 
       res.status(202).json({
         ok: true,
@@ -10195,7 +10224,7 @@ async function startServer() {
         void releaseServerResourcesForExit().finally(() => {
           process.exit(0);
         });
-      }, 1000);
+      }, 1800);
     } catch (err) {
       try {
         if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
@@ -10213,38 +10242,67 @@ async function startServer() {
   function triggerHostRestart(): void {
     void (async () => {
       await new Promise((resolve) => setTimeout(resolve, 250));
-      await releaseServerResourcesForExit();
 
       const relaunchArgs = [...process.execArgv, ...process.argv.slice(1)];
       if (process.platform === 'win32') {
         const psRestartPath = path.join(os.tmpdir(), 'PlayOn-Restart-Host.ps1');
+        const readyPath = path.join(os.tmpdir(), `PlayOn-Host-Restart-Ready-${process.pid}.txt`);
         const psRestartLines = buildWindowsHostRestartLines({
           appRoot: APP_ROOT,
           serverPid: process.pid,
           port: PORT,
           execPath: process.execPath,
           relaunchArgs,
+          readyPath,
         });
         try {
           writePowerShellScript(psRestartPath, psRestartLines);
-          const child = spawn(
-            getWindowsPowerShellExe(),
-            ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psRestartPath],
-            { detached: true, stdio: 'ignore', windowsHide: true }
+          await launchWindowsHostUpdateHelper(
+            psRestartPath,
+            readyPath,
+            'PlayOn-Host-Remote-Restart.request'
           );
-          child.unref();
+          await new Promise((resolve) => setTimeout(resolve, 1200));
         } catch {
-          // Fall through to exit
+          try {
+            const child = spawn(
+              getWindowsPowerShellExe(),
+              ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psRestartPath],
+              { detached: true, stdio: 'ignore', windowsHide: true }
+            );
+            child.unref();
+          } catch {
+            // Fall through to exit
+          }
         }
+        await releaseServerResourcesForExit();
       } else {
+        await releaseServerResourcesForExit();
         try {
-          const child = spawn(process.execPath, relaunchArgs, {
-            cwd: process.cwd(),
-            detached: true,
-            stdio: 'ignore',
-            env: process.env,
-          });
-          child.unref();
+          const relaunchScript =
+            'const { spawn } = require("node:child_process");' +
+            'setTimeout(() => {' +
+            '  try {' +
+            '    const child = spawn(process.execPath, JSON.parse(process.argv[1]), {' +
+            '      cwd: process.argv[2],' +
+            '      detached: true,' +
+            '      stdio: "ignore",' +
+            '      env: process.env,' +
+            '    });' +
+            '    child.unref();' +
+            '  } catch {}' +
+            '}, 600);';
+          const launcher = spawn(
+            process.execPath,
+            ['-e', relaunchScript, JSON.stringify(relaunchArgs), APP_ROOT],
+            {
+              cwd: APP_ROOT,
+              detached: true,
+              stdio: 'ignore',
+              env: process.env,
+            }
+          );
+          launcher.unref();
         } catch {
           // Fall through to exit
         }
@@ -10252,7 +10310,7 @@ async function startServer() {
 
       setTimeout(() => {
         process.exit(0);
-      }, 150);
+      }, 100);
     })();
   }
 

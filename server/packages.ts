@@ -1462,12 +1462,63 @@ namespace PlayOnHostAdmin
             return "";
         }
 
+        static bool HasPendingRemoteSignal(string fileName, int maxAgeSeconds)
+        {
+            try
+            {
+                string signalPath = Path.Combine(Path.GetTempPath(), fileName);
+                if (!File.Exists(signalPath)) return false;
+                var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(signalPath);
+                return age.TotalSeconds >= -5 && age.TotalSeconds <= maxAgeSeconds;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         static void RefreshStatusAsync()
         {
             if (Interlocked.Exchange(ref checkInFlight, 1) == 1) return;
             ThreadPool.QueueUserWorkItem(_ => {
                 try
                 {
+                    if (!isUpdating && HasPendingRemoteSignal("PlayOn-Host-Remote-Update.request", 180))
+                    {
+                        isUpdating = true;
+                        isStopping = true;
+                        AppendLog("[Remote-Update] Signal de mise a jour detecte -> arret propre du gestionnaire Host...");
+                        if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                        {
+                            mainForm.BeginInvoke((Action)(() => {
+                                if (pollTimer != null) pollTimer.Stop();
+                                QuitCompletely();
+                            }));
+                        }
+                        else
+                        {
+                            QuitCompletely();
+                        }
+                        return;
+                    }
+                    if (!isRestarting && HasPendingRemoteSignal("PlayOn-Host-Remote-Restart.request", 90))
+                    {
+                        isRestarting = true;
+                        AppendLog("[Remote-Restart] Signal de redemarrage distant detecte -> attente de relance...");
+                        if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                        {
+                            mainForm.BeginInvoke((Action)(() => {
+                                if (pollTimer != null) pollTimer.Stop();
+                                QuitCompletely();
+                            }));
+                        }
+                        else
+                        {
+                            QuitCompletely();
+                        }
+                        return;
+                    }
+
                 if (!isUpdating && !isStopping && !isRestarting && !serverReady && (serverProc == null || serverProc.HasExited))
                     {
                         int exitCode = serverProc != null ? serverProc.ExitCode : -1;
