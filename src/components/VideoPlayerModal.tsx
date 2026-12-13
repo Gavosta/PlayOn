@@ -31,7 +31,6 @@ import {
   Users,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import type {
   AudioTrackInfo,
@@ -3922,19 +3921,6 @@ export function VideoPlayerModal({
                   >
                     <Maximize2 className="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleClosePlayer(false);
-                    }}
-                    title="Fermer la lecture"
-                    aria-label="Fermer la lecture"
-                    className="w-7 h-7 rounded-full bg-black/75 border border-white/20 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444] flex items-center justify-center cursor-pointer transition-colors"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
                 </div>
               </div>
 
@@ -4026,31 +4012,6 @@ export function VideoPlayerModal({
           </>
         ) : (
           <>
-            {/* Corner close button stays clear of native video controls — auto-hides after 10s. */}
-            {(() => {
-              const closeButtonVisible = controlsVisible || !isPlaying || Boolean(playbackError);
-              return (
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleClosePlayer(false);
-                  }}
-                  aria-label="Fermer le lecteur"
-                  title="Fermer la lecture (Échap)"
-                  className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[70] min-w-[44px] min-h-[44px] px-4 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all duration-300 cursor-pointer ${
-                    closeButtonVisible
-                      ? 'opacity-100 pointer-events-auto bg-black/90 border-white/40 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
-                      : 'opacity-0 pointer-events-none bg-black/75 border-white/25 text-[#F4F5F7]'
-                  }`}
-                >
-                  <X className="w-5 h-5" />
-                  <span className="text-xs font-semibold sm:hidden">Fermer</span>
-                </button>
-              );
-            })()}
-
             {(ticketLoading || showBufferingIndicator) && !playbackError && (
               <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">
                 {ticketLoading ? 'Ouverture du flux...' : 'Chargement du flux progressif...'}
