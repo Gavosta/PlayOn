@@ -86,8 +86,11 @@ describe('Windows Host Admin package', () => {
     // Inno Setup & pre-update scripts wait for port release and clear signal files
     assert.match(issSource, /StartsWith\(\$appDir/);
     assert.match(issSource, /PlayOn-Host-Remote-Update\.request/);
+    assert.match(issSource, /function InitializeSetup\(\): Boolean;\s*\nbegin\s*\n\s*KillPlayOnHostProcesses\(False\);/);
+    assert.match(issSource, /function PrepareToInstall\(var NeedsRestart: Boolean\): String;\s*\nbegin\s*\n\s*Result := '';\s*\n\s*KillPlayOnHostProcesses\(True\);/);
     assert.match(preUpdateSource, /PlayOn-InnoSetup-PreUpdate\.log/);
     assert.match(startPs1, /Length -gt 1024/);
   });
 });
+
 

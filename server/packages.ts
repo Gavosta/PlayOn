@@ -2641,7 +2641,7 @@ Name: "{autodesktop}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.ex
 Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnHostAdmin"; ValueData: """{app}\\PlayOn-Host-Admin.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--after-update"; Description: "Lancer PlayOn Host Admin"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--after-update"; Description: "Lancer PlayOn Host Admin"; Flags: nowait skipifsilent
 
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -2650,18 +2650,23 @@ begin
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'PlayOnHostAdmin');
 end;
 
-procedure KillPlayOnHostProcesses();
+procedure KillPlayOnHostProcesses(UseAppConstant: Boolean);
 var
   ResultCode: Integer;
   PsCmd: String;
   AppDir: String;
 begin
-  AppDir := ExpandConstant('{app}');
-  StringChangeEx(AppDir, '''', '''''', True);
+  AppDir := '';
+  if UseAppConstant then
+  begin
+    AppDir := ExpandConstant('{app}');
+    StringChangeEx(AppDir, '''', '''''', True);
+  end;
   Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   PsCmd := '-NoProfile -WindowStyle Hidden -Command "' +
     '$appDir = ''' + AppDir + '''; ' +
+    'if ([string]::IsNullOrWhiteSpace($appDir)) { $appDir = Join-Path ([Environment]::GetFolderPath(''LocalApplicationData'')) ''PlayOnHostAdmin'' }; ' +
     '$escapedDir = [regex]::Escape($appDir); ' +
     '$deadline = (Get-Date).AddSeconds(9); ' +
     'while ((Get-Date) -lt $deadline) { ' +
@@ -2682,14 +2687,14 @@ end;
 
 function InitializeSetup(): Boolean;
 begin
-  KillPlayOnHostProcesses();
+  KillPlayOnHostProcesses(False);
   Result := True;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  KillPlayOnHostProcesses();
+  KillPlayOnHostProcesses(True);
 end;
 `;
 
