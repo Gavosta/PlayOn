@@ -148,7 +148,7 @@ export interface PendingServerRestart {
 }
 
 export interface TunnelStatus {
-  engine: 'cloudflared';
+  engine: 'tailscale' | 'cloudflared';
   installed: boolean;
   running: boolean;
   publicUrl: string;

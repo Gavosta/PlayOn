@@ -8,11 +8,8 @@ import {
   Link2,
   Lock,
   MessageSquareShare,
-  Play,
   ShieldCheck,
-  Square,
   Terminal,
-  Trash2,
   X,
 } from 'lucide-react';
 import type { NetworkStatus, TunnelStatus } from '../types/media';
@@ -30,18 +27,14 @@ export function UsersAndTunnelPanel({
   onTunnelUpdated,
 }: UsersAndTunnelPanelProps) {
   const [tunnel, setTunnel] = useState<TunnelStatus | null>(null);
-  const [tunnelBusy, setTunnelBusy] = useState(false);
   const [tailscaleBusy, setTailscaleBusy] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [copiedClientMsg, setCopiedClientMsg] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
-  const [tunnelTokenInput, setTunnelTokenInput] = useState('');
-  const [fixedUrlInput, setFixedUrlInput] = useState('');
   const [wizardUrlInput, setWizardUrlInput] = useState('');
   const [savingWizardUrl, setSavingWizardUrl] = useState(false);
   const [showFixedGuide, setShowFixedGuide] = useState(false);
   const [visualGuideOpen, setVisualGuideOpen] = useState(false);
-  const [guideTab, setGuideTab] = useState<'tailscale' | 'cloudflare'>('tailscale');
   const [feedback, setFeedback] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [consentUrl, setConsentUrl] = useState('');
@@ -64,65 +57,9 @@ export function UsersAndTunnelPanel({
 
   useEffect(() => {
     if (network?.externalUrl && !network.externalUrl.includes('trycloudflare.com')) {
-      setFixedUrlInput((prev) => prev || network.externalUrl);
       setWizardUrlInput((prev) => prev || network.externalUrl);
     }
   }, [network?.externalUrl]);
-
-  const handleStartTunnel = async (opts?: { clearToken?: boolean }) => {
-    setTunnelBusy(true);
-    setFeedback('');
-    setErrorMsg('');
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch('/api/tunnel/start', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(
-          opts?.clearToken
-            ? { clearToken: true }
-            : {
-                token: tunnelTokenInput.trim() || undefined,
-                publicUrl: fixedUrlInput.trim() || undefined,
-              }
-        ),
-      });
-      const data = (await res.json()) as TunnelStatus & { error?: string };
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Impossible de démarrer le tunnel HTTPS.');
-        return;
-      }
-      setTunnel(data);
-      if (opts?.clearToken) {
-        setTunnelTokenInput('');
-        setFeedback('Token supprimé. Retour au lien temporaire automatique.');
-      } else if (tunnelTokenInput.trim()) {
-        setTunnelTokenInput('');
-        setFeedback('Token Cloudflare sauvegardé sur le serveur et tunnel démarré.');
-      }
-      await onTunnelUpdated();
-      await refreshStatus();
-    } finally {
-      setTunnelBusy(false);
-    }
-  };
-
-  const handleStopTunnel = async () => {
-    setTunnelBusy(true);
-    setFeedback('');
-    setErrorMsg('');
-    try {
-      const headers: Record<string, string> = {};
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch('/api/tunnel/stop', { method: 'POST', headers });
-      if (res.ok) {
-        setTunnel((await res.json()) as TunnelStatus);
-      }
-    } finally {
-      setTunnelBusy(false);
-    }
-  };
 
   const handleEnableTailscaleFunnel = async () => {
     setTailscaleBusy(true);
@@ -197,15 +134,12 @@ export function UsersAndTunnelPanel({
     network?.lanUrls?.find((u) => Boolean(u) && !u.includes('://169.254.')) || '';
 
   const hasStaticTailscaleSaved =
-    network?.externalMode === 'tailscale' &&
-    Boolean(network?.externalUrl) &&
-    !network!.externalUrl.includes('trycloudflare.com');
+    Boolean(network?.externalUrl) && !network!.externalUrl.includes('trycloudflare.com');
 
   const externalBase =
     tunnel?.tailscaleFunnelUrl ||
     (hasStaticTailscaleSaved ? network!.externalUrl : '') ||
-    tunnel?.publicUrl ||
-    network?.externalUrl ||
+    (tunnel?.publicUrl && !tunnel.publicUrl.includes('trycloudflare.com') ? tunnel.publicUrl : '') ||
     '';
 
   const shareUrl = externalBase || validLanUrl || getPlayOnServerOrigin();
@@ -214,10 +148,7 @@ export function UsersAndTunnelPanel({
   const tvModeUrl = `${shareUrl.replace(/\/$/, '')}/?mode=tv`;
   const lanBrowserUrl = validLanUrl ? `${validLanUrl.replace(/\/$/, '')}/?mode=client` : '';
 
-  const isFixedUrl =
-    Boolean(tunnel?.hasToken) ||
-    Boolean(tunnel?.tailscaleFunnelUrl) ||
-    hasStaticTailscaleSaved;
+  const isFixedUrl = Boolean(tunnel?.tailscaleFunnelUrl) || hasStaticTailscaleSaved;
 
   const copyShareLink = () => {
     navigator.clipboard?.writeText(browserClientUrl).catch(() => {});
@@ -252,7 +183,7 @@ export function UsersAndTunnelPanel({
           <div className="flex flex-wrap items-center gap-2.5">
             <Globe className="w-5 h-5 text-[#FB923C]" />
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
-              Tunnel HTTPS Distant (Sans VPN / Sans ouverture de port)
+              Accès HTTPS Fixe (Tailscale Funnel · Sans ouverture de port)
             </h2>
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-medium border ${
@@ -267,27 +198,23 @@ export function UsersAndTunnelPanel({
                   URL fixe permanente
                 </>
               ) : (
-                <>URL temporaire (change au redémarrage)</>
+                <>Tailscale Funnel requis</>
               )}
             </span>
           </div>
           <p className="text-xs text-[#9AA3B2] leading-relaxed max-w-3xl">
-            Donne un accès sécurisé TLS 1.3 aux lecteurs Windows (.exe), Android (.apk) et navigateurs web (Chrome, Safari, Edge) hors du réseau local.
+            Utilise votre adresse HTTPS fixe Tailscale Funnel (<code className="font-mono text-[#FDBA74]">https://....ts.net</code>) par défaut pour les lecteurs Windows (.exe), Android (.apk) et navigateurs web sans changement après redémarrage.
           </p>
         </div>
 
         <span
           className={`text-xs font-medium whitespace-nowrap shrink-0 ${
-            tunnel?.running || tunnel?.tailscaleFunnelUrl || isFixedUrl
-              ? 'text-[#22C55E]'
-              : 'text-[#9AA3B2]'
+            tunnel?.tailscaleFunnelUrl || isFixedUrl ? 'text-[#22C55E]' : 'text-[#9AA3B2]'
           }`}
         >
-          {tunnel?.tailscaleFunnelUrl || (isFixedUrl && network?.externalMode === 'tailscale')
+          {tunnel?.tailscaleFunnelUrl || isFixedUrl
             ? '● URL fixe Tailscale active'
-            : tunnel?.running
-              ? '● Tunnel TLS 1.3 actif'
-              : '○ En veille'}
+            : '○ En attente de Tailscale Funnel'}
         </span>
       </div>
 
@@ -387,37 +314,21 @@ export function UsersAndTunnelPanel({
         </div>
 
         <div className="lg:col-span-5 flex flex-wrap items-center lg:justify-end gap-2.5">
-          {tunnel?.running ? (
-            <button
-              type="button"
-              disabled={tunnelBusy}
-              onClick={handleStopTunnel}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-[#EF4444]/30 text-xs font-semibold text-[#EF4444] hover:bg-[#EF4444]/10 cursor-pointer whitespace-nowrap"
-            >
-              <Square className="w-3.5 h-3.5" />
-              <span>Arrêter le tunnel</span>
-            </button>
-          ) : isFixedUrl && !tunnel?.hasToken ? (
-            <button
-              type="button"
-              disabled={tailscaleBusy}
-              onClick={handleEnableTailscaleFunnel}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50 whitespace-nowrap"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{tailscaleBusy ? 'Vérification...' : 'Vérifier Tailscale Funnel'}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={tunnelBusy}
-              onClick={() => handleStartTunnel()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50 whitespace-nowrap"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>{tunnelBusy ? 'Démarrage...' : 'Démarrer le tunnel HTTPS'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={tailscaleBusy}
+            onClick={handleEnableTailscaleFunnel}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50 whitespace-nowrap"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>
+              {tailscaleBusy
+                ? 'Vérification...'
+                : isFixedUrl
+                  ? 'Vérifier Tailscale Funnel'
+                  : 'Activer Tailscale Funnel'}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -441,185 +352,100 @@ export function UsersAndTunnelPanel({
 
       {showFixedGuide && (
         <div className="pt-4 border-t border-white/[0.06] space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setGuideTab('tailscale')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                guideTab === 'tailscale'
-                  ? 'bg-[#FB923C]/20 text-[#FDBA74] border border-[#FB923C]/40'
-                  : 'bg-[#090B10] text-[#9AA3B2] border border-white/10 hover:text-[#F4F5F7]'
-              }`}
-            >
-              Option 1 : Gratuit sans domaine (Tailscale Funnel)
-            </button>
-            <button
-              type="button"
-              onClick={() => setGuideTab('cloudflare')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                guideTab === 'cloudflare'
-                  ? 'bg-[#FB923C]/20 text-[#FDBA74] border border-[#FB923C]/40'
-                  : 'bg-[#090B10] text-[#9AA3B2] border border-white/10 hover:text-[#F4F5F7]'
-              }`}
-            >
-              Option 2 : Avec nom de domaine (Token Cloudflare)
-            </button>
-          </div>
-
-          {guideTab === 'tailscale' ? (
-            <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <p className="text-xs font-semibold text-[#F4F5F7]">
-                    Obtenir une adresse HTTPS fixe gratuitement (sans acheter de nom de domaine)
-                  </p>
-                  <p className="text-xs text-[#9AA3B2] leading-relaxed">
-                    Tailscale Funnel donne à votre PC une adresse fixe du type{' '}
-                    <code className="font-mono text-[#FDBA74]">https://server.tailxxxx.ts.net</code>{' '}
-                    qui ne change jamais quand vous redémarrez. Vos clients n’ont rien à installer.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setVisualGuideOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/40 cursor-pointer shrink-0"
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Ouvrir le guide en images</span>
-                </button>
-              </div>
-
-              <ol className="text-xs text-[#D1D5DB] space-y-1.5 list-decimal list-inside">
-                <li>
-                  Sur ce PC hôte uniquement, installez Tailscale depuis{' '}
-                  <span className="font-mono text-[#FDBA74]">tailscale.com/download</span> et connectez-vous.
-                </li>
-                <li>
-                  Sur <span className="font-mono text-[#FDBA74]">login.tailscale.com/admin/dns</span>, descendez tout en bas et cliquez sur <strong>Enable HTTPS</strong> (avec MagicDNS actif).
-                </li>
-                <li>
-                  Cliquez sur le bouton ci-dessous ou lancez <code className="font-mono text-[#FDBA74]">tailscale funnel --bg 3000</code> dans PowerShell.
-                </li>
-              </ol>
-
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  disabled={tailscaleBusy}
-                  onClick={handleEnableTailscaleFunnel}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                  <span>
-                    {tailscaleBusy ? 'Activation...' : 'Activer l’URL fixe Tailscale maintenant'}
-                  </span>
-                </button>
-                <span className="text-[11px] text-[#9AA3B2]">
-                  {tunnel?.tailscaleInstalled
-                    ? '✓ Tailscale détecté sur ce serveur'
-                    : 'Tailscale non encore détecté sur ce serveur'}
-                </span>
-              </div>
-
-              {consentUrl && (
-                <p className="text-xs text-[#FDBA74] break-all">
-                  Autorisation requise une seule fois : ouvrez{' '}
-                  <a
-                    href={consentUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline font-mono"
-                  >
-                    {consentUrl}
-                  </a>{' '}
-                  puis cliquez de nouveau sur « Activer l’URL fixe Tailscale ».
-                </p>
-              )}
-            </div>
-          ) : (
-            <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
                 <p className="text-xs font-semibold text-[#F4F5F7]">
-                  Token Cloudflare Tunnel nommé (sauvegardé pour les redémarrages)
+                  Configuration par défaut : Tailscale Funnel (URL HTTPS fixe permanente)
                 </p>
-                {tunnel?.hasToken && (
-                  <span className="text-[11px] text-[#4ADE80] font-medium">
-                    ✓ Token sauvegardé sur le serveur
-                  </span>
-                )}
+                <p className="text-xs text-[#9AA3B2] leading-relaxed">
+                  Tailscale Funnel donne à votre serveur une adresse fixe du type{' '}
+                  <code className="font-mono text-[#FDBA74]">https://server.tailxxxx.ts.net</code>{' '}
+                  qui ne change jamais quand vous redémarrez. Vos clients n’ont rien à installer.
+                </p>
               </div>
+              <button
+                type="button"
+                onClick={() => setVisualGuideOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/40 cursor-pointer shrink-0"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Ouvrir le guide en images</span>
+              </button>
+            </div>
 
-              <ol className="text-xs text-[#9AA3B2] space-y-1 list-decimal list-inside">
-                <li>
-                  Connectez votre nom de domaine sur <span className="font-mono text-[#FDBA74]">dash.cloudflare.com</span> (gratuit).
-                </li>
-                <li>
-                  Allez dans <strong>Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared</strong>, copiez le token et ajoutez un <em>Public Hostname</em> vers <code className="font-mono text-[#FDBA74]">http://localhost:3000</code>.
-                </li>
-                <li>
-                  Collez le token et votre URL fixe ci-dessous : PlayOn les mémorise définitivement.
-                </li>
-              </ol>
+            <ol className="text-xs text-[#D1D5DB] space-y-1.5 list-decimal list-inside">
+              <li>
+                Sur ce PC hôte uniquement, installez Tailscale depuis{' '}
+                <span className="font-mono text-[#FDBA74]">tailscale.com/download</span> et connectez-vous.
+              </li>
+              <li>
+                Sur <span className="font-mono text-[#FDBA74]">login.tailscale.com/admin/dns</span>, descendez tout en bas et cliquez sur <strong>Enable HTTPS</strong> (avec MagicDNS actif).
+              </li>
+              <li>
+                Cliquez sur le bouton ci-dessous ou lancez <code className="font-mono text-[#FDBA74]">tailscale funnel --bg 3000</code> dans PowerShell.
+              </li>
+            </ol>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label htmlFor="tunnel-token" className="block text-[11px] text-[#9AA3B2]">
-                    Token Cloudflare Tunnel
-                  </label>
-                  <input
-                    id="tunnel-token"
-                    type="password"
-                    value={tunnelTokenInput}
-                    onChange={(e) => setTunnelTokenInput(e.target.value)}
-                    placeholder={
-                      tunnel?.hasToken
-                        ? 'Token déjà sauvegardé (laisser vide pour conserver)'
-                        : 'eyJhIjoi...'
-                    }
-                    className="w-full px-3.5 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                  />
-                </div>
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                disabled={tailscaleBusy}
+                onClick={handleEnableTailscaleFunnel}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>
+                  {tailscaleBusy ? 'Activation...' : 'Activer / détecter l’URL fixe Tailscale'}
+                </span>
+              </button>
+              <span className="text-[11px] text-[#9AA3B2]">
+                {tunnel?.tailscaleInstalled
+                  ? '✓ Tailscale détecté sur ce serveur'
+                  : 'Tailscale non encore détecté sur ce serveur'}
+              </span>
+            </div>
 
-                <div className="space-y-1">
-                  <label htmlFor="tunnel-fixed-url" className="block text-[11px] text-[#9AA3B2]">
-                    Votre URL HTTPS fixe (ex. https://playon.mondomaine.com)
-                  </label>
-                  <input
-                    id="tunnel-fixed-url"
-                    type="url"
-                    value={fixedUrlInput}
-                    onChange={(e) => setFixedUrlInput(e.target.value)}
-                    placeholder="https://playon.mondomaine.com"
-                    className="w-full px-3.5 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
+            <div className="pt-3 border-t border-white/[0.06] space-y-2">
+              <label htmlFor="tailscale-fixed-url" className="block text-[11px] text-[#9AA3B2]">
+                Ou enregistrez manuellement votre URL fixe Tailscale (ex. https://server.tailxxxx.ts.net)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="tailscale-fixed-url"
+                  type="url"
+                  value={wizardUrlInput}
+                  onChange={(e) => setWizardUrlInput(e.target.value)}
+                  placeholder="https://server.tailxxxx.ts.net"
+                  className="flex-1 px-3.5 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                />
                 <button
                   type="button"
-                  disabled={tunnelBusy || (!tunnelTokenInput.trim() && !fixedUrlInput.trim())}
-                  onClick={() => handleStartTunnel()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                  disabled={savingWizardUrl || !wizardUrlInput.trim()}
+                  onClick={handleApplyTailscaleUrl}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50 shrink-0"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>Enregistrer et démarrer avec l’URL fixe</span>
+                  <span>{savingWizardUrl ? 'Enregistrement...' : 'Enregistrer l’URL fixe'}</span>
                 </button>
-
-                {tunnel?.hasToken && (
-                  <button
-                    type="button"
-                    disabled={tunnelBusy}
-                    onClick={() => handleStartTunnel({ clearToken: true })}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Supprimer le token</span>
-                  </button>
-                )}
               </div>
             </div>
-          )}
+
+            {consentUrl && (
+              <p className="text-xs text-[#FDBA74] break-all">
+                Autorisation requise une seule fois : ouvrez{' '}
+                <a
+                  href={consentUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline font-mono"
+                >
+                  {consentUrl}
+                </a>{' '}
+                puis cliquez de nouveau sur « Activer / détecter l’URL fixe Tailscale ».
+              </p>
+            )}
+          </div>
         </div>
       )}
 
@@ -773,7 +599,7 @@ export function UsersAndTunnelPanel({
                 <div className="space-y-3">
                   <ol className="text-xs text-[#D1D5DB] space-y-1.5 list-decimal list-inside">
                     <li>
-                      Mode d’accès externe : <strong>Optionnel : Réseau maillé Tailscale</strong>
+                      Mode d’accès externe : <strong>Tailscale Funnel HTTPS fixe (Par défaut)</strong>
                     </li>
                     <li>
                       Collez votre lien <code className="font-mono text-[#FDBA74]">https://....ts.net</code>

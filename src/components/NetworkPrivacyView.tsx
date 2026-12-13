@@ -132,9 +132,11 @@ export function NetworkPrivacyView({
   );
   const [externalUrl, setExternalUrl] = useState(network?.externalUrl || '');
   const [externalMode, setExternalMode] = useState<NetworkStatus['externalMode']>(
-    network?.externalMode && network.externalMode !== 'reverse_proxy'
+    network?.externalMode &&
+      network.externalMode !== 'reverse_proxy' &&
+      network.externalMode !== 'auto_tunnel'
       ? network.externalMode
-      : 'auto_tunnel'
+      : 'tailscale'
   );
   const [tlsEnabled, setTlsEnabled] = useState(Boolean(network?.tlsEnabled));
   const [savingNet, setSavingNet] = useState(false);
@@ -179,9 +181,11 @@ export function NetworkPrivacyView({
     setServerName(network.serverName || 'PlayOn Windows Host');
     setExternalUrl(network.externalUrl || '');
     setExternalMode(
-      network.externalMode && network.externalMode !== 'reverse_proxy'
+      network.externalMode &&
+        network.externalMode !== 'reverse_proxy' &&
+        network.externalMode !== 'auto_tunnel'
         ? network.externalMode
-        : 'auto_tunnel'
+        : 'tailscale'
     );
     setTlsEnabled(Boolean(network.tlsEnabled));
   }, [network]);
@@ -945,7 +949,7 @@ export function NetworkPrivacyView({
 
       {isAdmin &&
         !confirmedHttpsUrl &&
-        (liveTunnel?.running || network?.externalMode === 'auto_tunnel') && (
+        liveTunnel?.running && (
           <div className="rounded-2xl px-4 py-3 bg-[#11151E] border border-[#FB923C]/35 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0 text-xs">
               <Loader2 className="w-4 h-4 text-[#FB923C] animate-spin shrink-0" />
@@ -1465,12 +1469,11 @@ export function NetworkPrivacyView({
                     }
                     className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   >
-                    <option value="auto_tunnel">
-                      Tunnel HTTPS Automatique (Sans Tailscale / Sans WireGuard)
+                    <option value="tailscale">
+                      Tailscale Funnel HTTPS fixe (Par défaut)
                     </option>
                     <option value="none">Réseau local uniquement</option>
                     <option value="wireguard">Optionnel : VPN WireGuard manuel</option>
-                    <option value="tailscale">Optionnel : Réseau maillé Tailscale</option>
                   </select>
                 </div>
 
@@ -1484,12 +1487,11 @@ export function NetworkPrivacyView({
                     pattern="https://.*"
                     value={externalUrl}
                     onChange={(e) => setExternalUrl(e.target.value)}
-                    placeholder="https://stream.exemple.org"
+                    placeholder="https://server.tailxxxx.ts.net"
                     className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
                   <p className="text-[11px] text-[#9AA3B2]">
-                    Entrez votre domaine HTTPS public (Cloudflare, Tailscale ou proxy inverse) pour
-                    accéder à PlayOn et connecter StreamBridge.
+                    Adresse Tailscale Funnel détectée automatiquement (<code className="font-mono">https://....ts.net</code>) ou votre domaine HTTPS personnalisé pour accéder à PlayOn et connecter StreamBridge.
                   </p>
                 </div>
 

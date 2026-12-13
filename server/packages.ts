@@ -1497,7 +1497,7 @@ namespace PlayOnHostAdmin
                 psi.EnvironmentVariables["NODE_ENV"] = "production";
                 psi.EnvironmentVariables["PORT"] = "3000";
                 psi.EnvironmentVariables["PLAYON_HOST_OS"] = "windows";
-                psi.EnvironmentVariables["PLAYON_AUTO_TUNNEL"] = "true";
+                psi.EnvironmentVariables["PLAYON_AUTO_TUNNEL"] = "false";
                 psi.EnvironmentVariables["PLAYON_HOST_APP_DIR"] = baseDir.TrimEnd('\\\\');
                 serverProc = new Process();
                 serverProc.StartInfo = psi;
@@ -1563,7 +1563,7 @@ namespace PlayOnHostAdmin
                 psi.EnvironmentVariables["NODE_ENV"] = "production";
                 psi.EnvironmentVariables["PORT"] = "3000";
                 psi.EnvironmentVariables["PLAYON_HOST_OS"] = "windows";
-                psi.EnvironmentVariables["PLAYON_AUTO_TUNNEL"] = "true";
+                psi.EnvironmentVariables["PLAYON_AUTO_TUNNEL"] = "false";
                 psi.EnvironmentVariables["PLAYON_HOST_APP_DIR"] = baseDir.TrimEnd('\\\\');
 
                 serverProc = new Process();
@@ -1779,7 +1779,7 @@ namespace PlayOnHostAdmin
                             }
                             else
                             {
-                                SetServerReadyState("Serveur Hote v${RELEASE_VERSION} actif · Activation du tunnel HTTPS...");
+                                SetServerReadyState("Serveur Hote v${RELEASE_VERSION} actif · Detection Tailscale Funnel HTTPS...");
                             }
                             if (shouldAutoOpen)
                             {
@@ -2459,7 +2459,7 @@ Write-Host "=== PlayOn Serveur Hote Windows v${RELEASE_VERSION} ===" -Foreground
 $env:NODE_ENV = "production"
 $env:PORT = "3000"
 $env:PLAYON_HOST_OS = "windows"
-$env:PLAYON_AUTO_TUNNEL = "true"
+$env:PLAYON_AUTO_TUNNEL = "false"
 $env:PLAYON_HOST_APP_DIR = $PSScriptRoot
 
 # Recherche fiable de Node.js (embarque -> PATH -> emplacements standards -> telechargement portable)
@@ -2703,9 +2703,9 @@ end;
 ## Application 1 : Serveur Hote & Administration Uniquement
 - Executable Windows dedie (\`PlayOn-Host-Admin.exe\` / \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`)
 - Interface Admin \`/?mode=host\` : gestion des dossiers Windows, transcodage CPU/GPU (H.265, H.264, MKV, AVI, Lossless FLAC, AAC, AC3), comptes utilisateurs
-- Tunnel HTTPS securise automatique (TLS 1.3 via \`cloudflared\`) sans Tailscale, sans WireGuard et sans ouvrir de port routeur
+- Acces HTTPS fixe par defaut via **Tailscale Funnel** (\`https://....ts.net\`) sans ouverture de port routeur
 
-## Garder une URL HTTPS fixe a vie (option recommandee via Tailscale Funnel gratuit)
+## Configuration Tailscale Funnel sur Windows Hote (actif par defaut)
 1. Installez Tailscale sur le PC hote (\`tailscale.com/download\`), connectez-vous puis allez sur \`https://login.tailscale.com/admin/dns\`.
 2. Descendez tout en bas de la page DNS et cliquez sur **Enable HTTPS** (verifiez que **MagicDNS** est actif).
 3. Ouvrez **Windows PowerShell** et executez :
@@ -2713,7 +2713,7 @@ end;
    (Si un lien \`https://login.tailscale.com/...\` s'affiche la premiere fois, ouvrez-le pour autoriser Funnel puis relancez la commande.)
    - Verifier l'URL plus tard : \`tailscale funnel status\`
    - Desactiver si besoin : \`tailscale funnel --https=443 off\`
-4. Dans PlayOn -> **Reseau**, choisissez **Optionnel : Reseau maille Tailscale**, collez l'URL \`https://....ts.net\`, cochez **Certificat TLS / HTTPS actif** et cliquez sur **Enregistrer**.
+4. PlayOn detecte automatiquement votre URL fixe \`https://....ts.net\` au demarrage (ou collez-la dans **Reseau -> Tailscale Funnel HTTPS fixe (Par defaut)**).
 `;
 
       const preUpdatePs1 = `# PlayOn Windows Host — Mise a jour a la demande dans le profil utilisateur
@@ -5915,7 +5915,7 @@ class MainActivity : Activity() {
         }
 
         urlInput = EditText(this).apply {
-            hint = "https://mon-tunnel.trycloudflare.com"
+            hint = "https://mon-pc.tailxxxx.ts.net"
             setText(getSharedPreferences("playon_prefs", MODE_PRIVATE).getString("server_url", "") ?: "")
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(Color.parseColor("#F4F5F7"))
@@ -6457,7 +6457,7 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
 
 ## Compatibilite verifiee
 - Android 7.0 a Android 15 (API 24–35, ARM64 / ARMv7 / x86_64)
-- Compatible LAN HTTP (192.168.x.x) et HTTPS externe (tunnel cloudflared) avec bascule automatique
+- Compatible LAN HTTP (192.168.x.x) et HTTPS fixe (Tailscale Funnel) avec bascule automatique
 - Coffre hors-ligne chiffre Web Crypto / IndexedDB, upload de medias et mode plein ecran materiel
 - Projet Gradle complet + workflow GitHub Actions pour produire \`PlayOn-v${RELEASE_VERSION}-Android.apk\`
 
@@ -8039,7 +8039,7 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
       compatibilityNotes: [
         'App 1 Hote Admin uniquement (/?mode=host) : dossiers, comptes, transcodage',
         'Transcodage CPU/GPU (H.265, H.264, MKV, AVI, FLAC Lossless, AAC, AC3)',
-        'Tunnel HTTPS TLS 1.3 automatique sans Tailscale ni WireGuard',
+        'Acces HTTPS fixe par defaut via Tailscale Funnel sans ouverture de port',
       ],
     },
     {
@@ -8048,7 +8048,7 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
       installFormat: 'PlayOn-Player.exe + Setup .EXE (.iss)',
       compatibilityNotes: [
         'App 2 Lecteur Distant (/?mode=client) : Series, Films & Musique a distance',
-        'Connexion HTTPS directe sans Tailscale / WireGuard + choix qualite 720p-4K',
+        'Connexion HTTPS fixe via Tailscale Funnel + choix qualite 720p-4K',
         'Coffre hors-ligne chiffre AES-256-GCM integre',
         'Mini-lecteur Picture-in-Picture systeme deplacable hors de PlayOn',
       ],
