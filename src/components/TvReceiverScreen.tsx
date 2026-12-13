@@ -1429,7 +1429,7 @@ export function TvReceiverScreen({
                       ? `MÀJ v${updateStatus?.latestVersion || ''}`
                       : tvClientVer
                         ? `v${tvClientVer}`
-                        : `v${updateStatus?.currentVersion || '1.1.121'}`}
+                        : `v${updateStatus?.currentVersion || '1.1.122'}`}
                   </span>
                 </button>
               );
