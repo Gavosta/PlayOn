@@ -196,8 +196,14 @@ export function UsersAndTunnelPanel({
   const validLanUrl =
     network?.lanUrls?.find((u) => Boolean(u) && !u.includes('://169.254.')) || '';
 
+  const hasStaticTailscaleSaved =
+    network?.externalMode === 'tailscale' &&
+    Boolean(network?.externalUrl) &&
+    !network!.externalUrl.includes('trycloudflare.com');
+
   const externalBase =
     tunnel?.tailscaleFunnelUrl ||
+    (hasStaticTailscaleSaved ? network!.externalUrl : '') ||
     tunnel?.publicUrl ||
     network?.externalUrl ||
     '';
@@ -205,14 +211,13 @@ export function UsersAndTunnelPanel({
   const shareUrl = externalBase || validLanUrl || getPlayOnServerOrigin();
 
   const browserClientUrl = `${shareUrl.replace(/\/$/, '')}/?mode=client`;
+  const tvModeUrl = `${shareUrl.replace(/\/$/, '')}/?mode=tv`;
   const lanBrowserUrl = validLanUrl ? `${validLanUrl.replace(/\/$/, '')}/?mode=client` : '';
 
   const isFixedUrl =
     Boolean(tunnel?.hasToken) ||
     Boolean(tunnel?.tailscaleFunnelUrl) ||
-    (Boolean(network?.externalUrl) &&
-      !network!.externalUrl.includes('trycloudflare.com') &&
-      network?.externalMode === 'tailscale');
+    hasStaticTailscaleSaved;
 
   const copyShareLink = () => {
     navigator.clipboard?.writeText(browserClientUrl).catch(() => {});
@@ -364,6 +369,21 @@ export function UsersAndTunnelPanel({
               </a>
             </div>
           )}
+
+          <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-[#9AA3B2] truncate">
+              Smart TV / Samsung (Mode TV) :{' '}
+              <code className="font-mono text-[#FDBA74]">{tvModeUrl}</code>
+            </span>
+            <button
+              type="button"
+              onClick={() => navigator.clipboard?.writeText(tvModeUrl).catch(() => {})}
+              className="inline-flex items-center gap-1 text-[#FDBA74] hover:underline shrink-0 cursor-pointer"
+            >
+              <Copy className="w-3 h-3" />
+              <span>Copier TV</span>
+            </button>
+          </div>
         </div>
 
         <div className="lg:col-span-5 flex flex-wrap items-center lg:justify-end gap-2.5">
@@ -376,6 +396,16 @@ export function UsersAndTunnelPanel({
             >
               <Square className="w-3.5 h-3.5" />
               <span>Arrêter le tunnel</span>
+            </button>
+          ) : isFixedUrl && !tunnel?.hasToken ? (
+            <button
+              type="button"
+              disabled={tailscaleBusy}
+              onClick={handleEnableTailscaleFunnel}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{tailscaleBusy ? 'Vérification...' : 'Vérifier Tailscale Funnel'}</span>
             </button>
           ) : (
             <button

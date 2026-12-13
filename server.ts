@@ -2752,12 +2752,36 @@ function detectTailscaleInfo(): { installed: boolean; funnelUrl: string } {
     if (!rawDns || parsed.BackendState !== 'Running') {
       return { installed: true, funnelUrl: '' };
     }
+    const funnelJsonRes = spawnSync(bin, ['funnel', 'status', '--json'], {
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    if (funnelJsonRes.status === 0 && funnelJsonRes.stdout?.trim()) {
+      try {
+        const funnelObj = JSON.parse(funnelJsonRes.stdout) as {
+          AllowFunnel?: Record<string, boolean>;
+          Web?: Record<string, unknown>;
+        };
+        const allowMap = funnelObj.AllowFunnel || {};
+        const hasFunnelAllow = Object.values(allowMap).some((v) => v === true);
+        if (hasFunnelAllow) {
+          return { installed: true, funnelUrl: `https://${rawDns}` };
+        }
+      } catch {
+        // Fall back to text status output below
+      }
+    }
     const funnelRes = spawnSync(bin, ['funnel', 'status'], {
       encoding: 'utf8',
       timeout: 1500,
     });
     const funnelText = `${funnelRes.stdout || ''}\n${funnelRes.stderr || ''}`;
-    if (funnelRes.status === 0 && (funnelText.includes('Funnel on') || funnelText.includes(`:${PORT}`))) {
+    if (
+      funnelRes.status === 0 &&
+      (/Funnel on/i.test(funnelText) ||
+        funnelText.includes(`:${PORT}`) ||
+        funnelText.includes(rawDns))
+    ) {
       return { installed: true, funnelUrl: `https://${rawDns}` };
     }
     return { installed: true, funnelUrl: '' };
@@ -2852,8 +2876,23 @@ function startAutoTunnel(customToken?: string, customPublicUrl?: string): Promis
       if (!validToken) {
         const match = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i.exec(text);
         if (match) {
-          tunnelState.publicUrl = match[0];
           const settings = readSettings();
+          const hasFixedNonCloudflare =
+            (settings.externalMode === 'tailscale' ||
+              settings.externalMode === 'reverse_proxy' ||
+              settings.externalMode === 'wireguard') &&
+            Boolean(settings.externalUrl) &&
+            !settings.externalUrl.includes('trycloudflare.com');
+          if (hasFixedNonCloudflare || settings.externalMode === 'tailscale') {
+            stopAutoTunnel();
+            if (!resolved) {
+              resolved = true;
+              clearTimeout(timeout);
+              resolve({ ...tunnelState });
+            }
+            return;
+          }
+          tunnelState.publicUrl = match[0];
           settings.externalUrl = match[0];
           settings.externalMode = 'auto_tunnel';
           settings.tlsEnabled = true;
@@ -8497,14 +8536,39 @@ async function startServer() {
 
   // Automatic External HTTPS Tunnel (cloudflared) & Tailscale Funnel
   app.get('/api/tunnel/status', (_req, res) => {
+    const settings = readSettings();
+    const tsInfo = detectTailscaleInfo();
+    if (
+      tsInfo.funnelUrl &&
+      !getEffectiveTunnelToken() &&
+      settings.externalMode !== 'reverse_proxy' &&
+      (!settings.externalUrl ||
+        settings.externalUrl.includes('trycloudflare.com') ||
+        settings.externalMode === 'tailscale')
+    ) {
+      if (tunnelProcess && tunnelState.running) {
+        stopAutoTunnel();
+      }
+      if (
+        settings.externalUrl !== tsInfo.funnelUrl ||
+        settings.externalMode !== 'tailscale' ||
+        !settings.tlsEnabled
+      ) {
+        settings.externalUrl = tsInfo.funnelUrl;
+        settings.externalMode = 'tailscale';
+        settings.tlsEnabled = true;
+        writeSettings(settings);
+      }
+    }
     tunnelState.installed = Boolean(findCloudflaredBinary());
     const hasToken = Boolean(getEffectiveTunnelToken());
     tunnelState.hasToken = hasToken;
     tunnelState.mode = hasToken ? 'named' : 'quick';
-    if (hasToken && !tunnelState.publicUrl) {
-      tunnelState.publicUrl = readSettings().externalUrl;
+    if (settings.externalMode === 'tailscale' && (tsInfo.funnelUrl || settings.externalUrl)) {
+      tunnelState.publicUrl = tsInfo.funnelUrl || settings.externalUrl;
+    } else if (hasToken && !tunnelState.publicUrl) {
+      tunnelState.publicUrl = settings.externalUrl;
     }
-    const tsInfo = detectTailscaleInfo();
     res.json({
       ...tunnelState,
       tailscaleInstalled: tsInfo.installed,
@@ -8879,6 +8943,28 @@ async function startServer() {
   app.get('/api/network', (req, res) => {
     setNoStoreAuthHeaders(res);
     const settings = readSettings();
+    const tsInfo =
+      !getEffectiveTunnelToken() &&
+      (settings.externalMode === 'tailscale' ||
+        !settings.externalUrl ||
+        settings.externalUrl.includes('trycloudflare.com'))
+        ? detectTailscaleInfo()
+        : { installed: false, funnelUrl: '' };
+    if (tsInfo.funnelUrl && settings.externalMode !== 'reverse_proxy') {
+      if (
+        settings.externalUrl !== tsInfo.funnelUrl ||
+        settings.externalMode !== 'tailscale' ||
+        !settings.tlsEnabled
+      ) {
+        settings.externalUrl = tsInfo.funnelUrl;
+        settings.externalMode = 'tailscale';
+        settings.tlsEnabled = true;
+        writeSettings(settings);
+      }
+      if (tunnelProcess && tunnelState.running) {
+        stopAutoTunnel();
+      }
+    }
     const user = getAuthenticatedUser(req);
     const isAdminUser = user?.role === 'admin';
     const status: NetworkStatus = {
@@ -8924,6 +9010,20 @@ async function startServer() {
     }
     if (typeof body.tlsEnabled === 'boolean') {
       settings.tlsEnabled = body.tlsEnabled;
+    }
+
+    if (
+      settings.externalMode === 'tailscale' ||
+      settings.externalMode === 'reverse_proxy' ||
+      settings.externalMode === 'wireguard' ||
+      settings.externalMode === 'none'
+    ) {
+      if (tunnelProcess && tunnelState.running) {
+        stopAutoTunnel();
+      }
+      if (settings.externalMode === 'tailscale' && settings.externalUrl) {
+        tunnelState.publicUrl = settings.externalUrl;
+      }
     }
 
     writeSettings(settings);
@@ -10707,17 +10807,35 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
   const onListening = () => {
     console.log(`PlayOn Windows Host Server active on http://0.0.0.0:${PORT}`);
     const bootSettings = readSettings();
+    const hasCloudflareToken = Boolean(getEffectiveTunnelToken());
+    const tsInfo =
+      !hasCloudflareToken && bootSettings.externalMode !== 'reverse_proxy'
+        ? detectTailscaleInfo()
+        : { installed: false, funnelUrl: '' };
+    if (tsInfo.funnelUrl) {
+      if (
+        bootSettings.externalUrl !== tsInfo.funnelUrl ||
+        bootSettings.externalMode !== 'tailscale' ||
+        !bootSettings.tlsEnabled
+      ) {
+        bootSettings.externalUrl = tsInfo.funnelUrl;
+        bootSettings.externalMode = 'tailscale';
+        bootSettings.tlsEnabled = true;
+        writeSettings(bootSettings);
+      }
+    }
     const usingFixedOtherMode =
-      (bootSettings.externalMode === 'tailscale' ||
-        bootSettings.externalMode === 'reverse_proxy' ||
+      Boolean(tsInfo.funnelUrl) ||
+      bootSettings.externalMode === 'tailscale' ||
+      ((bootSettings.externalMode === 'reverse_proxy' ||
         bootSettings.externalMode === 'wireguard') &&
-      Boolean(bootSettings.externalUrl) &&
-      !bootSettings.externalUrl.includes('trycloudflare.com');
+        Boolean(bootSettings.externalUrl) &&
+        !bootSettings.externalUrl.includes('trycloudflare.com'));
     const wantsAutoTunnel =
       (process.env.PLAYON_AUTO_TUNNEL || process.env.LIBRESTREAM_AUTO_TUNNEL) === 'true' ||
       (process.platform === 'win32' &&
         (bootSettings.externalMode === 'auto_tunnel' || Boolean(findCloudflaredBinary())));
-    if (wantsAutoTunnel && (!usingFixedOtherMode || Boolean(getEffectiveTunnelToken()))) {
+    if (wantsAutoTunnel && (!usingFixedOtherMode || hasCloudflareToken)) {
       startAutoTunnel().catch(() => {});
     }
     scheduleCoverCacheWarmup(COVERS_DIR, readCatalog());

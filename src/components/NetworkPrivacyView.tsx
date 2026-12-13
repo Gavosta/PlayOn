@@ -1294,6 +1294,11 @@ export function NetworkPrivacyView({
                         ]
                       : []),
                     {
+                      label: 'Lien Smart TV / Samsung / Fire TV (Mode TV)',
+                      sub: 'À ouvrir dans le navigateur Internet de la TV ou ajouter en favori fixe',
+                      url: `${bestBase}/?mode=tv`,
+                    },
+                    {
                       label: 'Lien Navigateur Wi-Fi local (Maison)',
                       sub: 'Accès direct navigateur sur votre réseau local',
                       url: `${primaryLan.replace(/\/$/, '')}/?mode=client`,
