@@ -351,6 +351,7 @@ jobs:
           set -euo pipefail
           npm install
           npx tsx scripts/bump-version.ts --set "${{ needs.prepare-release-sources.outputs.version }}" >/dev/null
+          npm run build
           npx tsx scripts/build-releases.ts --extract-sources --no-zips
 
       - name: Build Universal macOS Player (.dmg)
