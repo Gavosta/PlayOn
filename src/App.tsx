@@ -2505,6 +2505,8 @@ export default function App() {
                   onToggleWatched={handleToggleWatched}
                   onToggleWatchlist={handleToggleWatchlist}
                   onToggleFavorite={handleToggleFavorite}
+                  followedContentKeys={followedContentKeys}
+                  onToggleFollow={handleToggleContentFollow}
                   onOpenCast={
                     clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
                   }

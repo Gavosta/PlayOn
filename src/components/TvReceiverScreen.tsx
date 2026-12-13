@@ -187,6 +187,38 @@ export function TvReceiverScreen({
     return duration > 0 ? duration : 0;
   }, [duration, knownDuration, transcodeStartSec]);
 
+  const attemptTvPlayback = async (el: HTMLVideoElement) => {
+    try {
+      await el.play();
+      setNeedsPlaybackGesture(false);
+      setAutoplayMutedNotice(false);
+    } catch (error) {
+      const errorName =
+        error && typeof error === 'object' && 'name' in error
+          ? String((error as { name?: string }).name || '')
+          : '';
+      if (errorName !== 'NotAllowedError' || el.muted) {
+        setNeedsPlaybackGesture(errorName === 'NotAllowedError');
+        return;
+      }
+
+      el.muted = true;
+      el.volume = 1;
+      try {
+        await el.play();
+        setAutoplayMutedNotice(true);
+        setNeedsPlaybackGesture(false);
+      } catch (mutedError) {
+        setAutoplayMutedNotice(false);
+        const mutedErrorName =
+          mutedError && typeof mutedError === 'object' && 'name' in mutedError
+            ? String((mutedError as { name?: string }).name || '')
+            : '';
+        setNeedsPlaybackGesture(mutedErrorName === 'NotAllowedError');
+      }
+    }
+  };
+
   useEffect(() => {
     setFallbackLevel(0);
     setPlaybackError('');
@@ -836,11 +868,7 @@ export function TvReceiverScreen({
               if (el.paused) {
                 el.muted = false;
                 el.volume = 1;
-                el.play().catch(() => {
-                  el.muted = true;
-                  setAutoplayMutedNotice(true);
-                  el.play().catch(() => {});
-                });
+                void attemptTvPlayback(el);
               } else {
                 el.pause();
               }
@@ -869,11 +897,7 @@ export function TvReceiverScreen({
                   ? nativeDur
                   : knownDuration;
               setDuration(resolvedDur);
-              el.play().catch(() => {
-                el.muted = true;
-                setAutoplayMutedNotice(true);
-                el.play().catch(() => {});
-              });
+              void attemptTvPlayback(el);
             }}
             onDurationChange={() => {
               const el = videoRef.current;

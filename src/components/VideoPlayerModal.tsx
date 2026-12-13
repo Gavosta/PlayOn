@@ -695,6 +695,8 @@ export function VideoPlayerModal({
   const [showBufferingIndicator, setShowBufferingIndicator] = useState(false);
   const [fallbackStep, setFallbackStep] = useState(0);
   const [playbackError, setPlaybackError] = useState('');
+  const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
+  const [needsPlaybackGesture, setNeedsPlaybackGesture] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(
@@ -1535,6 +1537,8 @@ export function VideoPlayerModal({
     setStreamNotice('');
     setFallbackStep(0);
     setPlaybackError('');
+    setAutoplayMutedNotice(false);
+    setNeedsPlaybackGesture(false);
     setDrawerTab('none');
     setControlsVisible(true);
     setIsExternalPipActive(false);
@@ -1887,6 +1891,7 @@ export function VideoPlayerModal({
     if (!el) return;
     if (userPausedRef.current || isClosedOrUnmountedRef.current) return;
     if (!el.getAttribute('src')) return;
+    setNeedsPlaybackGesture(false);
     const attemptToken = ++playAttemptTokenRef.current;
     const desiredMuted = mutedRef.current;
     const desiredVol = desiredMuted ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
@@ -1895,48 +1900,76 @@ export function VideoPlayerModal({
     if (el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
       el.load();
     }
-    const playPromise = el.play();
-    if (playPromise && typeof playPromise.then === 'function') {
-      playPromise
-        .then(() => {
-          if (
-            attemptToken !== playAttemptTokenRef.current ||
-            userPausedRef.current ||
-            isClosedOrUnmountedRef.current
-          ) {
-            try {
-              el.pause();
-            } catch {
-              // Ignore
-            }
-            setIsBuffering(false);
-            setIsPlaying(false);
-            return;
-          }
-          el.muted = mutedRef.current;
-          el.volume = mutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
-          setIsBuffering(false);
-          setIsPlaying(true);
-        })
-        .catch((err: unknown) => {
-          if (
-            attemptToken !== playAttemptTokenRef.current ||
-            userPausedRef.current ||
-            isClosedOrUnmountedRef.current
-          ) {
-            setIsBuffering(false);
-            setIsPlaying(false);
-            return;
-          }
-          const errName =
-            err && typeof err === 'object' && 'name' in err
-              ? String((err as { name?: string }).name || '')
-              : '';
-          if (errName === 'AbortError') return;
+    const isCurrentAttempt = () =>
+      attemptToken === playAttemptTokenRef.current &&
+      !userPausedRef.current &&
+      !isClosedOrUnmountedRef.current;
+    const finishPlayback = (startedMuted: boolean) => {
+      if (!isCurrentAttempt()) {
+        try {
+          el.pause();
+        } catch {
+          // Ignore
+        }
+        setIsBuffering(false);
+        setIsPlaying(false);
+        return;
+      }
+      if (startedMuted) {
+        el.muted = true;
+        el.volume = 0;
+        mutedRef.current = true;
+        setMuted(true);
+        setAutoplayMutedNotice(true);
+      } else {
+        el.muted = mutedRef.current;
+        el.volume = mutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
+        setAutoplayMutedNotice(false);
+      }
+      setNeedsPlaybackGesture(false);
+      setIsBuffering(false);
+      setIsPlaying(true);
+    };
+    const getErrorName = (error: unknown) =>
+      error && typeof error === 'object' && 'name' in error
+        ? String((error as { name?: string }).name || '')
+        : '';
+
+    void (async () => {
+      try {
+        await el.play();
+        finishPlayback(false);
+      } catch (error) {
+        if (!isCurrentAttempt()) {
           setIsBuffering(false);
           setIsPlaying(false);
-        });
-    }
+          return;
+        }
+        if (getErrorName(error) === 'AbortError') return;
+        if (getErrorName(error) === 'NotAllowedError' && !desiredMuted) {
+          el.muted = true;
+          el.volume = 0;
+          mutedRef.current = true;
+          try {
+            await el.play();
+            finishPlayback(true);
+          } catch (mutedError) {
+            if (isCurrentAttempt()) {
+              el.muted = desiredMuted;
+              el.volume = desiredVol;
+              mutedRef.current = desiredMuted;
+              setNeedsPlaybackGesture(getErrorName(mutedError) === 'NotAllowedError');
+              setIsBuffering(false);
+              setIsPlaying(false);
+            }
+          }
+          return;
+        }
+        setNeedsPlaybackGesture(getErrorName(error) === 'NotAllowedError');
+        setIsBuffering(false);
+        setIsPlaying(false);
+      }
+    })();
   }, []);
 
   const togglePlay = useCallback(() => {
@@ -3016,6 +3049,7 @@ export function VideoPlayerModal({
     mutedRef.current = clamped === 0;
     setVolume(clamped);
     setMuted(clamped === 0);
+    setAutoplayMutedNotice(false);
     onUpdatePlayerPreferences?.({ volume: clamped, muted: clamped === 0 }, false);
     revealControls();
   };
@@ -3033,6 +3067,7 @@ export function VideoPlayerModal({
       setVolume(1);
     }
     setMuted(nextMuted);
+    setAutoplayMutedNotice(false);
     onUpdatePlayerPreferences?.({ muted: nextMuted }, true);
     revealControls();
   };
@@ -4014,6 +4049,23 @@ export function VideoPlayerModal({
             {streamNotice && !playbackError && (
               <div className="pointer-events-none absolute top-36 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-[#11151E]/95 border border-[#FB923C]/45 text-xs text-[#FDBA74] whitespace-nowrap shadow-lg">
                 {streamNotice}
+              </div>
+            )}
+
+            {autoplayMutedNotice && !playbackError && (
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="absolute top-48 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold shadow-2xl cursor-pointer"
+              >
+                <VolumeX className="w-4 h-4" />
+                <span>Lecture démarrée sans son — activer l’audio</span>
+              </button>
+            )}
+
+            {needsPlaybackGesture && !playbackError && (
+              <div className="pointer-events-none absolute top-56 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-lg bg-black/85 border border-white/20 text-xs text-[#F4F5F7] shadow-lg">
+                Appuyez sur Lecture pour autoriser le démarrage du média.
               </div>
             )}
 

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  BellRing,
   Bookmark,
   Cast,
   Check,
@@ -35,6 +37,7 @@ import {
   isSeriesCatalogEntry,
   type MediaCollectionGroup,
 } from '../utils/mediaOrganization';
+import { getContentFollowKey } from '../utils/contentFollow';
 
 export function isSeriesMediaItem(item: MediaItem): boolean {
   return isSeriesCatalogEntry(item);
@@ -66,6 +69,8 @@ interface MediaDetailViewProps {
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
+  followedContentKeys?: Set<string>;
+  onToggleFollow?: (item: MediaItem) => void;
 }
 
 export function MediaDetailView({
@@ -94,6 +99,8 @@ export function MediaDetailView({
   onToggleWatched,
   onToggleWatchlist,
   onToggleFavorite,
+  followedContentKeys = new Set(),
+  onToggleFollow,
 }: MediaDetailViewProps) {
   const isSeries = isSeriesMediaItem(media);
 
@@ -190,6 +197,8 @@ export function MediaDetailView({
     : isPrimaryWatched;
   const isInWatchlist = isMediaInWatchlist(watchlist, media, isSeries);
   const isInFavorites = isMediaInFavorites(favorites, media, isSeries);
+  const contentFollowKey = getContentFollowKey(media);
+  const isFollowing = Boolean(contentFollowKey && followedContentKeys.has(contentFollowKey));
   const hasResume = savedSec > 2 && !isPrimaryWatched;
 
   const inVault = vaultIdSet.has(primaryItem.id);
@@ -220,16 +229,6 @@ export function MediaDetailView({
           <span>Retour au catalogue</span>
         </button>
 
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => onEditMedia(primaryItem)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#FB923C] transition-colors cursor-pointer"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            <span>Modifier la fiche</span>
-          </button>
-        )}
       </div>
 
       {/* Hero Detail Card */}
@@ -347,6 +346,32 @@ export function MediaDetailView({
                   <FavoriteHeartIcon active={isInFavorites} className="w-4 h-4" />
                 </button>
               )}
+
+              {onToggleFollow && contentFollowKey && (
+                <button
+                  type="button"
+                  onClick={() => onToggleFollow(media)}
+                  aria-label={
+                    isFollowing
+                      ? `Ne plus suivre ${displayTitle}`
+                      : `Suivre ${displayTitle} et recevoir les nouveautés`
+                  }
+                  title={
+                    isFollowing ? 'Notifications activées' : 'Suivre et recevoir les nouveautés'
+                  }
+                  className={`absolute bottom-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
+                    isFollowing
+                      ? 'bg-[#FB923C] border-[#FDBA74] text-[#090B10] shadow-md'
+                      : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FDBA74]'
+                  }`}
+                >
+                  {isFollowing ? (
+                    <BellRing className="w-3.5 h-3.5" />
+                  ) : (
+                    <Bell className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
             </div>
 
             {/* Metadata & Actions */}
@@ -442,6 +467,17 @@ export function MediaDetailView({
                           : 'Lire maintenant'}
                   </span>
                 </button>
+
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => onEditMedia(primaryItem)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-[#FB923C]/45 text-xs sm:text-sm font-medium text-[#FDBA74] hover:bg-[#FB923C]/10 hover:border-[#FB923C]/70 transition-colors cursor-pointer min-h-[44px]"
+                  >
+                    <Pencil className="w-4 h-4" />
+                    <span>Modifier</span>
+                  </button>
+                )}
 
                 {hasResume && (
                   <button

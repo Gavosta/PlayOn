@@ -1389,10 +1389,6 @@ namespace PlayOnHostAdmin
                     updateLink.Text = "v${RELEASE_VERSION} · A jour";
                     updateLink.LinkColor = Color.FromArgb(34, 197, 94);
                     if (trayUpdateItem != null) trayUpdateItem.Text = "PlayOn v${RELEASE_VERSION} a jour (re-verifier)";
-                    if (triggerInstallIfFound)
-                    {
-                        MessageBox.Show("PlayOn Host Admin v${RELEASE_VERSION} est deja a jour (derniere version GitHub : v" + updLatest + ").", "PlayOn Host Admin");
-                    }
                 }
                 else
                 {
