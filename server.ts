@@ -37,6 +37,7 @@ import {
   type SourceMetadataUpdate,
 } from './server/sourceMediaMetadata.ts';
 import { getHostRamStats, getHostStorageDisks } from './server/hostMetrics.ts';
+import { isAllowedSysNestRequest as isAllowedSysNestRoute } from './server/sysNestPermissions.ts';
 import { getContentFollowKey } from './src/utils/contentFollow.ts';
 import {
   buildAppleMobileConfig,
@@ -1759,23 +1760,8 @@ function isSysNestIntegrationRequest(req: Request): boolean {
   );
 }
 
-function isAllowedSysNestLibraryRequest(req: Request): boolean {
-  const { method, path: requestPath } = req;
-  if (method === 'GET') {
-    return requestPath === '/api/admin/file-directories' ||
-      requestPath === '/api/admin/directories/list';
-  }
-  if (
-    (method === 'POST' || method === 'PATCH' || method === 'DELETE') &&
-    requestPath === '/api/admin/directories'
-  ) {
-    return true;
-  }
-  if (method === 'POST' && requestPath === '/api/media/upload') return true;
-  return (
-    (method === 'PATCH' || method === 'DELETE') &&
-    /^\/api\/media\/[a-zA-Z0-9_-]{1,64}$/.test(requestPath)
-  );
+function isAllowedSysNestRequest(req: Request): boolean {
+  return isAllowedSysNestRoute(req.method, req.path);
 }
 
 function getAuthenticatedSession(req: Request): {
@@ -1852,11 +1838,13 @@ function hasAnyAdminConfigured(settings: StoredSettings): boolean {
 
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   if (isSysNestIntegrationRequest(req)) {
-    if (isAllowedSysNestLibraryRequest(req)) {
+    if (isAllowedSysNestRequest(req)) {
       next();
       return;
     }
-    res.status(403).json({ error: 'Cette clé est limitée à la bibliothèque PlayOn.' });
+    res.status(403).json({
+      error: 'Cette clé est limitée aux opérations approuvées de bibliothèque et à la télémétrie en lecture seule.',
+    });
     return;
   }
   const users = readUsers();
@@ -4066,7 +4054,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
+  async function buildAdminDashboardStats(): Promise<AdminDashboardStats> {
     const nowMs = Date.now();
     const uptimeSeconds = Math.max(0, Math.floor((nowMs - SERVER_STARTED_AT) / 1000));
     const uptimeHours = Number(((nowMs - SERVER_STARTED_AT) / 3_600_000).toFixed(2));
@@ -4151,7 +4139,7 @@ async function startServer() {
       }),
     ]);
 
-    const payload: AdminDashboardStats = {
+    return {
       startedAt: SERVER_STARTED_AT,
       startedAtIso: SERVER_STARTED_ISO,
       uptimeSeconds,
@@ -4170,8 +4158,79 @@ async function startServer() {
       ram,
       storageDisks,
     };
+  }
 
-    res.json(payload);
+  app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
+    res.json(await buildAdminDashboardStats());
+  });
+
+  let cachedSysNestUpdateStatus: {
+    status: Awaited<ReturnType<typeof fetchLatestUpdateStatus>>;
+    fetchedAt: number;
+  } | null = null;
+
+  async function getSysNestUpdateStatus(): Promise<Awaited<ReturnType<typeof fetchLatestUpdateStatus>>> {
+    const now = Date.now();
+    if (cachedSysNestUpdateStatus && now - cachedSysNestUpdateStatus.fetchedAt < 5 * 60 * 1000) {
+      return cachedSysNestUpdateStatus.status;
+    }
+    const status = await fetchLatestUpdateStatus(false);
+    cachedSysNestUpdateStatus = { status, fetchedAt: now };
+    return status;
+  }
+
+  app.get('/api/integrations/sysnest/monitoring', requireAdmin, async (_req, res) => {
+    try {
+      const [dashboard, update] = await Promise.all([
+        buildAdminDashboardStats(),
+        getSysNestUpdateStatus(),
+      ]);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        serverName: readSettings().serverName,
+        currentVersion: RELEASE_VERSION,
+        latestVersion: update.latestVersion,
+        hasUpdate: update.hasUpdate,
+        updateCheckedAt: update.checkedAt,
+        updateSource: update.source,
+        releaseUrl: update.githubReleaseUrl,
+        startedAt: dashboard.startedAt,
+        startedAtIso: dashboard.startedAtIso,
+        uptimeSeconds: dashboard.uptimeSeconds,
+        downloadBytesPerSec: dashboard.downloadBytesPerSec,
+        uploadBytesPerSec: dashboard.uploadBytesPerSec,
+        totalDownloadBytes: dashboard.totalDownloadBytes,
+        totalUploadBytes: dashboard.totalUploadBytes,
+        connectedUsers: dashboard.connectedUsers.map((user) => ({
+          displayName: user.displayName,
+          deviceName: user.deviceName,
+          deviceType: user.deviceType,
+          lastSeenAt: user.lastSeenAt,
+          isPlaying: user.isPlaying,
+          currentMediaTitle: user.currentMediaTitle,
+        })),
+        activeStreams: dashboard.activeStreams,
+        ram: dashboard.ram
+          ? {
+              totalBytes: dashboard.ram.totalBytes,
+              usedBytes: dashboard.ram.usedBytes,
+              freeBytes: dashboard.ram.freeBytes,
+              usedPercent: dashboard.ram.usedPercent,
+            }
+          : undefined,
+        storageDisks: dashboard.storageDisks?.map((disk) => ({
+          id: disk.id,
+          mountLabel: disk.mountLabel,
+          totalBytes: disk.totalBytes,
+          usedBytes: disk.usedBytes,
+          freeBytes: disk.freeBytes,
+          usedPercent: disk.usedPercent,
+        })),
+      });
+    } catch (error) {
+      console.error('[sysnest-monitoring] Impossible de lire les métriques PlayOn:', error);
+      res.status(500).json({ error: 'Impossible de lire les métriques du serveur PlayOn.' });
+    }
   });
 
   app.get('/api/admin/diagnostics', requireAdmin, (_req, res) => {

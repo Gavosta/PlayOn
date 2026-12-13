@@ -7,6 +7,7 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
+    "test:sysnest": "tsx --test server/sysNestPermissions.test.ts",
     "release:build": "tsx scripts/build-releases.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
