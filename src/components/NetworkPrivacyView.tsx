@@ -29,6 +29,7 @@ import { HostRemoteUpdateCard } from './HostRemoteUpdateCard';
 import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
 import { MediaEditPanel } from './MediaEditPanel';
 import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
+import { SysNestIntegrationPanel } from './SysNestIntegrationPanel';
 import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
 import type {
@@ -970,12 +971,20 @@ export function NetworkPrivacyView({
       )}
 
       {hostTab === 'apps' && (
-        <section className="space-y-3">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
-            StreamBridge
-          </h2>
-          <StreamBridgeIntegrationPanel authToken={authToken} />
-        </section>
+        <div className="space-y-6">
+          <section className="space-y-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
+              StreamBridge
+            </h2>
+            <StreamBridgeIntegrationPanel authToken={authToken} />
+          </section>
+          <section className="space-y-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
+              SysNest
+            </h2>
+            <SysNestIntegrationPanel authToken={authToken} />
+          </section>
+        </div>
       )}
 
       {hostTab === 'network' && (

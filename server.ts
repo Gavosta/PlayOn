@@ -396,6 +396,7 @@ const NOTIFICATIONS_PATH = path.resolve(STORAGE_ROOT, 'notifications.json');
 const ANNOUNCEMENTS_PATH = path.resolve(STORAGE_ROOT, 'announcements.json');
 const STREAMBRIDGE_CONFIG_PATH = path.resolve(STORAGE_ROOT, 'streambridge-integration.json');
 const STREAMBRIDGE_PLAYLISTS_PATH = path.resolve(STORAGE_ROOT, 'streambridge-playlists.json');
+const SYSNEST_CONFIG_PATH = path.resolve(STORAGE_ROOT, 'sysnest-integration.json');
 const DIAGNOSTICS_PATH = path.resolve(STORAGE_ROOT, 'diagnostics.json');
 
 function cleanupStalePlayOnInstallers(): void {
@@ -1720,6 +1721,63 @@ function isStreamBridgeIntegrationRequest(req: Request): boolean {
   );
 }
 
+interface SysNestIntegrationConfig {
+  tokenHash: string;
+  ownerUserId: string;
+  createdAt: number;
+}
+
+function getSysNestIntegrationConfig(): SysNestIntegrationConfig | null {
+  const config = readJsonStore<SysNestIntegrationConfig | null>(SYSNEST_CONFIG_PATH, null);
+  if (
+    !config ||
+    typeof config.tokenHash !== 'string' ||
+    typeof config.ownerUserId !== 'string' ||
+    !Number.isFinite(config.createdAt)
+  ) {
+    return null;
+  }
+  const owner = readUsers().find(
+    (user) =>
+      user.id === config.ownerUserId &&
+      user.role === 'admin' &&
+      user.status === 'active' &&
+      !isUserAccessExpired(user)
+  );
+  return owner ? config : null;
+}
+
+function isSysNestIntegrationRequest(req: Request): boolean {
+  const token = extractBearerToken(req);
+  const config = getSysNestIntegrationConfig();
+  if (!token || !config) return false;
+  const suppliedHash = crypto.createHash('sha256').update(token).digest();
+  const expectedHash = Buffer.from(config.tokenHash, 'hex');
+  return (
+    suppliedHash.length === expectedHash.length &&
+    crypto.timingSafeEqual(suppliedHash, expectedHash)
+  );
+}
+
+function isAllowedSysNestLibraryRequest(req: Request): boolean {
+  const { method, path: requestPath } = req;
+  if (method === 'GET') {
+    return requestPath === '/api/admin/file-directories' ||
+      requestPath === '/api/admin/directories/list';
+  }
+  if (
+    (method === 'POST' || method === 'PATCH' || method === 'DELETE') &&
+    requestPath === '/api/admin/directories'
+  ) {
+    return true;
+  }
+  if (method === 'POST' && requestPath === '/api/media/upload') return true;
+  return (
+    (method === 'PATCH' || method === 'DELETE') &&
+    /^\/api\/media\/[a-zA-Z0-9_-]{1,64}$/.test(requestPath)
+  );
+}
+
 function getAuthenticatedSession(req: Request): {
   user: PublicUser;
   claims: TokenClaims;
@@ -1793,6 +1851,14 @@ function hasAnyAdminConfigured(settings: StoredSettings): boolean {
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  if (isSysNestIntegrationRequest(req)) {
+    if (isAllowedSysNestLibraryRequest(req)) {
+      next();
+      return;
+    }
+    res.status(403).json({ error: 'Cette clé est limitée à la bibliothèque PlayOn.' });
+    return;
+  }
   const users = readUsers();
   const hasAdminAccount = users.some((u) => u.role === 'admin' && u.status === 'active');
   if (!hasAdminAccount) {
@@ -5702,8 +5768,27 @@ async function startServer() {
 
         const id = `media-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
         const safeDiskName = `${id}${ext}`;
-        const destPath = path.resolve(UPLOADS_DIR, safeDiskName);
-        if (!destPath.startsWith(UPLOADS_DIR + path.sep)) {
+        const folders = readHostFolders();
+        let targetDirectory = UPLOADS_DIR;
+        const requestedTarget = req.headers['x-media-target-directory'];
+        if (isSysNestIntegrationRequest(req) && typeof requestedTarget === 'string') {
+          try {
+            targetDirectory = path.resolve(decodeURIComponent(requestedTarget));
+          } catch {
+            res.status(400).json({ error: 'Dossier de destination invalide.' });
+            return;
+          }
+        }
+        if (
+          !isAllowedMediaDirPath(targetDirectory, folders) ||
+          !fs.existsSync(targetDirectory) ||
+          !fs.statSync(targetDirectory).isDirectory()
+        ) {
+          res.status(403).json({ error: 'Le dossier cible doit être une bibliothèque PlayOn autorisée.' });
+          return;
+        }
+        const destPath = path.resolve(targetDirectory, safeDiskName);
+        if (!isPathInsideDir(destPath, targetDirectory) || destPath === targetDirectory) {
           res.status(400).json({ error: 'Chemin de destination invalide.' });
           return;
         }
@@ -5738,9 +5823,17 @@ async function startServer() {
           bitrateKbps: probed?.bitrateKbps,
           isLosslessAudio: probed?.isLosslessAudio,
           sizeBytes: body.length,
-          filename: safeDiskName,
-          sourceLabel: 'Import manuel',
-          originType: 'upload',
+          filename: isPathInsideDir(destPath, UPLOADS_DIR)
+            ? path.relative(UPLOADS_DIR, destPath)
+            : path.basename(destPath),
+          sourcePath: targetDirectory === UPLOADS_DIR && path.dirname(destPath) === UPLOADS_DIR
+            ? undefined
+            : destPath,
+          sourceFolderId: folders.find((folder) => isPathInsideDir(destPath, folder.path))?.id,
+          sourceLabel: folders.find((folder) => isPathInsideDir(destPath, folder.path))?.label || 'Import manuel',
+          originType: folders.some((folder) => isPathInsideDir(destPath, folder.path))
+            ? 'host-folder'
+            : 'upload',
           posterUrl: '',
           createdAt: new Date().toISOString(),
           isSample: false,
@@ -6412,6 +6505,10 @@ async function startServer() {
           ? req.query.dir.trim()
           : '';
     const deleteContents = req.body?.deleteContents === true || req.query.deleteContents === '1';
+    if (isSysNestIntegrationRequest(req) && deleteContents) {
+      res.status(403).json({ error: 'La clé SysNest ne peut supprimer que les dossiers vides. Supprimez les médias séparément.' });
+      return;
+    }
 
     if (!rawDir) {
       res.status(400).json({ error: 'Chemin du répertoire requis.' });
@@ -6503,6 +6600,13 @@ async function startServer() {
 
     const current = catalog[index];
     const folders = readHostFolders();
+    if (isSysNestIntegrationRequest(req)) {
+      const currentPath = resolveMediaFilePath(current, folders);
+      if (!currentPath || !isAllowedMediaDirPath(currentPath, folders)) {
+        res.status(403).json({ error: 'SysNest peut modifier uniquement les fichiers des bibliothèques PlayOn autorisées.' });
+        return;
+      }
+    }
     const body = req.body || {};
 
     const requestedFilename =
@@ -7139,6 +7243,16 @@ async function startServer() {
       req.query.deleteFile === '1' || req.body?.deleteFile === true;
     const folders = readHostFolders();
     const filePath = resolveMediaFilePath(target, folders);
+    if (isSysNestIntegrationRequest(req)) {
+      if (!filePath || !isAllowedMediaDirPath(filePath, folders)) {
+        res.status(403).json({ error: 'SysNest peut supprimer uniquement les fichiers des bibliothèques PlayOn autorisées.' });
+        return;
+      }
+      if (!deleteFileRequested) {
+        res.status(400).json({ error: 'Confirmez la suppression du fichier associé.' });
+        return;
+      }
+    }
     let fileDeleted = false;
 
     if (filePath && fs.existsSync(filePath)) {
@@ -7964,6 +8078,42 @@ async function startServer() {
         []
       ).length,
     });
+  });
+
+  app.get('/api/admin/integrations/sysnest', requireAdmin, (_req, res) => {
+    const config = getSysNestIntegrationConfig();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured: Boolean(config),
+      createdAt: config?.createdAt || null,
+      allowedLibraryRootCount: readHostFolders().length + 1,
+    });
+  });
+
+  app.post('/api/admin/integrations/sysnest/key', requireAdmin, (req, res) => {
+    const admin = getAuthenticatedUser(req);
+    if (!admin || admin.role !== 'admin' || admin.id === 'pin-admin') {
+      res.status(403).json({ error: 'Compte administrateur requis pour connecter SysNest.' });
+      return;
+    }
+    const token = crypto.randomBytes(32).toString('base64url');
+    const config: SysNestIntegrationConfig = {
+      tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
+      ownerUserId: admin.id,
+      createdAt: Date.now(),
+    };
+    fs.writeFileSync(SYSNEST_CONFIG_PATH, JSON.stringify(config), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    res.status(201).json({ token, createdAt: config.createdAt });
+  });
+
+  app.delete('/api/admin/integrations/sysnest/key', requireAdmin, (_req, res) => {
+    if (fs.existsSync(SYSNEST_CONFIG_PATH)) {
+      fs.unlinkSync(SYSNEST_CONFIG_PATH);
+    }
+    res.json({ revoked: true });
   });
 
   app.post('/api/admin/integrations/streambridge/key', requireAdmin, (req, res) => {
