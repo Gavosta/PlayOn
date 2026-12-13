@@ -4026,7 +4026,7 @@ export function VideoPlayerModal({
           </>
         ) : (
           <>
-            {/* Top-center floating close button (X Fermer) — auto-hides after 10s, single tap anywhere reveals it */}
+            {/* Corner close button stays clear of native video controls — auto-hides after 10s. */}
             {(() => {
               const closeButtonVisible = controlsVisible || !isPlaying || Boolean(playbackError);
               return (
@@ -4039,7 +4039,7 @@ export function VideoPlayerModal({
                   }}
                   aria-label="Fermer le lecteur"
                   title="Fermer la lecture (Échap)"
-                  className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[70] min-w-[44px] min-h-[44px] px-4 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all duration-300 cursor-pointer ${
+                  className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[70] min-w-[44px] min-h-[44px] px-4 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all duration-300 cursor-pointer ${
                     closeButtonVisible
                       ? 'opacity-100 pointer-events-auto bg-black/90 border-white/40 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
                       : 'opacity-0 pointer-events-none bg-black/75 border-white/25 text-[#F4F5F7]'
