@@ -1094,10 +1094,13 @@ export function VideoPlayerModal({
             mediaId: media.id,
             positionSec: Math.floor(safePos),
             durationSec: Math.floor(safeDur),
+            clientUpdatedAt: entry?.updatedAt || now,
             ...(typeof watchedOverride === 'boolean'
               ? { watched: watchedOverride }
               : reachedCredits
                 ? { watched: true }
+                : entry?.watched === false
+                  ? { watched: false }
                 : {}),
           }),
         }).catch(() => {});
@@ -2033,9 +2036,6 @@ export function VideoPlayerModal({
 
   const handleFullscreen = useCallback(async () => {
     const target = containerRef.current;
-    const videoEl = mediaElRef.current as
-      | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
-      | null;
     if (!target) return;
     revealControls();
 
@@ -2057,19 +2057,16 @@ export function VideoPlayerModal({
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
+      } else if (isNativeFullscreen) {
+        setIsNativeFullscreen(false);
       } else if (target.requestFullscreen) {
         await target.requestFullscreen();
-      } else if (videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
-        videoEl.webkitEnterFullscreen();
+      } else {
+        setIsNativeFullscreen(true);
       }
     } catch {
-      if (videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
-        try {
-          videoEl.webkitEnterFullscreen();
-        } catch {
-          // Fallback already covers 100vw x 100vh viewport
-        }
-      }
+      // The fixed PlayOn player already fills the viewport without native video controls.
+      setIsNativeFullscreen(true);
     }
   }, [isNativeFullscreen, isNativeWebView, revealControls]);
 
@@ -3768,7 +3765,9 @@ export function VideoPlayerModal({
             muted={muted}
             preload="auto"
             playsInline
-            x-webkit-airplay="allow"
+            x-webkit-airplay={clientCaps.isAppleWebKit ? 'allow' : undefined}
+            disableRemotePlayback={!clientCaps.isAppleWebKit}
+            disablePictureInPicture={isNativeWebView && !clientCaps.isAppleWebKit}
             controlsList="nodownload noplaybackrate"
             onContextMenu={(e) => e.preventDefault()}
             onClick={!isInAppFloating && !isOsPipActive ? handleSurfaceClick : undefined}

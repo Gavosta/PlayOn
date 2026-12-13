@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MediaItem } from '../types/media';
-import { getSeriesEpisodesForItem } from './format';
+import { getSavedProgress, getSeriesEpisodesForItem, saveWatchProgress } from './format';
 
 function mediaItem(id: string, category: MediaItem['category'], seriesName: string): MediaItem {
   return {
@@ -30,4 +30,50 @@ test('series episode lookup does not include films with the same series name', (
   const film = mediaItem('film', 'Film', 'Example');
 
   assert.deepEqual(getSeriesEpisodesForItem([episode, film], episode), [episode]);
+});
+
+test('completed playback is not resumed from a stale partial position', () => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const values = new Map<string, string>([
+    [
+      'playon_watch_progress_v3_test-account__default',
+      JSON.stringify({
+        movie: {
+          mediaId: 'movie',
+          positionSec: 1800,
+          durationSec: 3600,
+          updatedAt: 100,
+          watched: true,
+        },
+      }),
+    ],
+  ]);
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    },
+  });
+
+  try {
+    assert.equal(getSavedProgress('movie', 'default', 'test-account'), 0);
+    const replayProgress = saveWatchProgress(
+      'movie',
+      10,
+      false,
+      3600,
+      'default',
+      undefined,
+      'test-account'
+    );
+    assert.equal(replayProgress?.watched, false);
+    assert.equal(getSavedProgress('movie', 'default', 'test-account'), 10);
+  } finally {
+    if (originalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    } else {
+      Reflect.deleteProperty(globalThis, 'localStorage');
+    }
+  }
 });

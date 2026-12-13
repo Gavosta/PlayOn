@@ -457,7 +457,9 @@ export function getSavedProgress(
   accountId = getActiveProgressAccountId()
 ): number {
   const map = getProgressMap(profileId, accountId);
-  return map[mediaId]?.positionSec || 0;
+  const entry = map[mediaId];
+  if (isWatchEntryCompleted(entry, entry?.durationSec)) return 0;
+  return entry?.positionSec || 0;
 }
 
 export function saveWatchProgress(
@@ -485,6 +487,8 @@ export function saveWatchProgress(
         ? watchedOverride
         : reachedCredits
           ? true
+          : prev?.watched === true && safePos < prev.positionSec - 15
+            ? false
           : prev?.watched;
     const entry: WatchProgressEntry = {
       ...prev,

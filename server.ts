@@ -17,6 +17,7 @@ import {
   type VapidKeys,
 } from 'web-push';
 import { parseByteRangeHeader } from './server/byteRange.ts';
+import { isStaleProgressUpdate, resolveWatchedState } from './server/progressSync.ts';
 import {
   isExistingDirectory,
   isPathInsideDir,
@@ -4938,12 +4939,25 @@ async function startServer() {
     const bucketKey = `${ownerUserId}:${profileId}`;
     const store = readProgressStore();
     if (!store[bucketKey]) store[bucketKey] = {};
+    const previous = store[bucketKey][mediaId];
+    const requestedClientUpdatedAt = Number(req.body?.clientUpdatedAt);
+    const clientUpdatedAt =
+      Number.isFinite(requestedClientUpdatedAt) && requestedClientUpdatedAt > 0
+        ? Math.floor(requestedClientUpdatedAt)
+        : Date.now();
+    if (isStaleProgressUpdate(previous, clientUpdatedAt)) {
+      res.json({ saved: true, entry: previous, stale: true });
+      return;
+    }
+
+    const watched = resolveWatchedState(previous, req.body?.watched);
     const baseEntry: WatchProgressEntry = {
       mediaId,
       positionSec: Math.max(0, Math.floor(positionSec)),
       durationSec: Math.max(0, Math.floor(Number.isFinite(durationSec) ? durationSec : 0)),
       updatedAt: Date.now(),
-      ...(typeof req.body?.watched === 'boolean' ? { watched: req.body.watched } : {}),
+      clientUpdatedAt,
+      ...(typeof watched === 'boolean' ? { watched } : {}),
     };
     store[bucketKey][mediaId] = enrichProgressEntry(baseEntry, mediaItem);
     writeProgressStore(store);
