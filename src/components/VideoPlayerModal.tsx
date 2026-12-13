@@ -641,8 +641,6 @@ export function VideoPlayerModal({
   volumeRef.current = volume;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
-  const justUnmutedViaGestureRef = useRef(false);
-  const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [streamNotice, setStreamNotice] = useState('');
 
   const [trailerMode, setTrailerMode] = useState(initialTrailerMode);
@@ -1534,7 +1532,6 @@ export function VideoPlayerModal({
     setRetryNonce(0);
     setIsBuffering(false);
     setIsPlaying(false);
-    setAutoplayMutedNotice(false);
     setStreamNotice('');
     setFallbackStep(0);
     setPlaybackError('');
@@ -1936,40 +1933,6 @@ export function VideoPlayerModal({
               ? String((err as { name?: string }).name || '')
               : '';
           if (errName === 'AbortError') return;
-          // Autoplay with audio blocked on mobile / app / Safari -> start muted & show instant unmute button
-          if (!el.muted) {
-            el.muted = true;
-            mutedRef.current = true;
-            setMuted(true);
-            setAutoplayMutedNotice(true);
-            const mutedPromise = el.play();
-            if (mutedPromise && typeof mutedPromise.then === 'function') {
-              mutedPromise
-                .then(() => {
-                  if (
-                    attemptToken !== playAttemptTokenRef.current ||
-                    userPausedRef.current ||
-                    isClosedOrUnmountedRef.current
-                  ) {
-                    try {
-                      el.pause();
-                    } catch {
-                      // Ignore
-                    }
-                    setIsBuffering(false);
-                    setIsPlaying(false);
-                    return;
-                  }
-                  setIsBuffering(false);
-                  setIsPlaying(true);
-                })
-                .catch(() => {
-                  setIsBuffering(false);
-                  setIsPlaying(false);
-                });
-            }
-            return;
-          }
           setIsBuffering(false);
           setIsPlaying(false);
         });
@@ -1985,26 +1948,9 @@ export function VideoPlayerModal({
       setMiniControlsVisible(true);
     }
     const pos = getActualCurrentTime();
-    if (autoplayMutedNotice && !el.paused) {
-      const targetVol = volumeRef.current > 0 ? volumeRef.current : 1;
-      el.muted = false;
-      el.volume = targetVol;
-      mutedRef.current = false;
-      setMuted(false);
-      setAutoplayMutedNotice(false);
-      return;
-    }
     if (el.paused) {
       userPausedRef.current = false;
       recentLocalPauseUntilRef.current = 0;
-      if (autoplayMutedNotice) {
-        const targetVol = volumeRef.current > 0 ? volumeRef.current : 1;
-        el.muted = false;
-        el.volume = targetVol;
-        mutedRef.current = false;
-        setMuted(false);
-        setAutoplayMutedNotice(false);
-      }
       if (el.error || el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
         el.load();
       }
@@ -2021,7 +1967,7 @@ export function VideoPlayerModal({
       sendPlaybackHeartbeat('paused', pos);
       emitPartySync({ status: 'paused', positionSec: pos });
     }
-  }, [attemptPlay, autoplayMutedNotice, emitPartySync, getActualCurrentTime, revealControls, sendPlaybackHeartbeat]);
+  }, [attemptPlay, emitPartySync, getActualCurrentTime, revealControls, sendPlaybackHeartbeat]);
 
   const handleSkipBy = useCallback(
     (deltaSec: number) => {
@@ -3070,7 +3016,6 @@ export function VideoPlayerModal({
     mutedRef.current = clamped === 0;
     setVolume(clamped);
     setMuted(clamped === 0);
-    if (clamped > 0) setAutoplayMutedNotice(false);
     onUpdatePlayerPreferences?.({ volume: clamped, muted: clamped === 0 }, false);
     revealControls();
   };
@@ -3088,7 +3033,6 @@ export function VideoPlayerModal({
       setVolume(1);
     }
     setMuted(nextMuted);
-    if (!nextMuted) setAutoplayMutedNotice(false);
     onUpdatePlayerPreferences?.({ muted: nextMuted }, true);
     revealControls();
   };
@@ -3352,11 +3296,6 @@ export function VideoPlayerModal({
   };
 
   const handleSurfaceClick = () => {
-    if (justUnmutedViaGestureRef.current) {
-      justUnmutedViaGestureRef.current = false;
-      revealControls();
-      return;
-    }
     if (controlsWereHiddenOnTouchRef.current) {
       controlsWereHiddenOnTouchRef.current = false;
       revealControls();
@@ -3524,20 +3463,6 @@ export function VideoPlayerModal({
       ref={containerRef}
       data-playon-pip-root="true"
       onMouseMove={!isInAppFloating && !isOsPipActive ? revealControls : undefined}
-      onPointerDownCapture={() => {
-        if (autoplayMutedNotice) {
-          const el = mediaElRef.current;
-          const targetVol = volumeRef.current > 0 ? volumeRef.current : 1;
-          if (el) {
-            el.muted = false;
-            el.volume = targetVol;
-          }
-          mutedRef.current = false;
-          justUnmutedViaGestureRef.current = true;
-          setMuted(false);
-          setAutoplayMutedNotice(false);
-        }
-      }}
       onTouchStart={
         !isInAppFloating && !isOsPipActive
           ? () => {
@@ -4091,28 +4016,6 @@ export function VideoPlayerModal({
                 {streamNotice}
               </div>
             )}
-
-        {autoplayMutedNotice && !playbackError && (
-          <button
-            type="button"
-            onClick={() => {
-              const el = mediaElRef.current;
-              const targetVol = volumeRef.current > 0 ? volumeRef.current : 1;
-              if (el) {
-                el.muted = false;
-                el.volume = targetVol;
-              }
-              mutedRef.current = false;
-              setMuted(false);
-              setAutoplayMutedNotice(false);
-              revealControls();
-            }}
-            className="absolute top-24 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold shadow-2xl cursor-pointer"
-          >
-            <VolumeX className="w-4 h-4" />
-            <span>Son coupé par l’appareil — Appuyez pour activer l’audio</span>
-          </button>
-        )}
 
         {playbackError && !dlnaPlaybackActive && (
           <div className="absolute inset-0 m-auto max-w-md h-fit p-6 mx-4 sm:mx-auto rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-[60] shadow-2xl">

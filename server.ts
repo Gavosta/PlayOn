@@ -107,6 +107,7 @@ import type {
   TranscodeQuality,
   TranscodeSettings,
   TranscodeVideoCodec,
+  VideoTranscodeQuality,
   TunnelStatus,
   UpdateAssetInfo,
   UpdateStatus,
@@ -7475,9 +7476,34 @@ async function startServer() {
       body.maxQuality === '4k' ||
       body.maxQuality === '2k' ||
       body.maxQuality === '1080p' ||
-      body.maxQuality === '720p'
+      body.maxQuality === '720p' ||
+      body.maxQuality === '480p' ||
+      body.maxQuality === '328p'
     ) {
       settings.transcode.maxQuality = body.maxQuality;
+    }
+    if (Array.isArray(body.allowedVideoQualities)) {
+      const requestedQualities = new Set(
+        body.allowedVideoQualities.filter(
+          (quality: unknown): quality is VideoTranscodeQuality =>
+            typeof quality === 'string' &&
+            ALL_VIDEO_QUALITY_IDS.includes(quality as VideoTranscodeQuality)
+        )
+      );
+      const allowedVideoQualities = ALL_VIDEO_QUALITY_IDS.filter((quality) =>
+        requestedQualities.has(quality)
+      );
+      if (allowedVideoQualities.length > 0) {
+        settings.transcode.allowedVideoQualities = allowedVideoQualities;
+      }
+    }
+    if (
+      body.defaultClientQuality === 'auto' ||
+      (typeof body.defaultClientQuality === 'string' &&
+        ALL_VIDEO_QUALITY_IDS.includes(body.defaultClientQuality as VideoTranscodeQuality))
+    ) {
+      settings.transcode.defaultClientQuality =
+        body.defaultClientQuality as TranscodeSettings['defaultClientQuality'];
     }
     if (typeof body.enableAutoTranscodeForIncompatible === 'boolean') {
       settings.transcode.enableAutoTranscodeForIncompatible =

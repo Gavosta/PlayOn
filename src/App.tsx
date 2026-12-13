@@ -47,6 +47,7 @@ import type {
   PrivacyConfig,
   PublicUser,
   UpdateStatus,
+  UserPlayerPreferences,
   WatchlistEntry,
   WatchPartyState,
   WatchProgressEntry,
@@ -60,6 +61,7 @@ import {
   getClientDeviceMeta,
   getFastCoverUrl,
   getFavorites,
+  getPlayerPreferences,
   getProgressMap,
   getSeriesEpisodesForItem,
   getWatchlist,
@@ -70,7 +72,9 @@ import {
   mergeServerProgressMap,
   removeWatchedFromWatchlist,
   removeWatchProgress,
+  resetPlayerPreferencesLocal,
   saveFavorites,
+  savePlayerPreferences,
   saveWatchlist,
   saveWatchProgress,
   setActiveProfileId as storeActiveProfileId,
@@ -452,6 +456,13 @@ export default function App() {
   const [activeProfileId, setActiveProfileIdState] = useState<string>(() =>
     getActiveProfileId(initialAccountScope)
   );
+  const playerPreferencesAccountId = authState.user?.id || 'household';
+  const [playerPreferences, setPlayerPreferences] = useState<UserPlayerPreferences | null>(() =>
+    getPlayerPreferences(getActiveProfileId(initialAccountScope), initialAccountScope)
+  );
+  useEffect(() => {
+    setPlayerPreferences(getPlayerPreferences(activeProfileId, playerPreferencesAccountId));
+  }, [activeProfileId, playerPreferencesAccountId]);
   const [progressMap, setProgressMap] = useState<Record<string, WatchProgressEntry>>(() =>
     getProgressMap(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
@@ -3203,6 +3214,16 @@ export default function App() {
             ticketLoading={playingTicketLoading}
             activeAccountId={authState.user?.id}
             activeProfileId={activeProfileId}
+            playerPreferences={playerPreferences}
+            onUpdatePlayerPreferences={(patch) => {
+              setPlayerPreferences(
+                savePlayerPreferences(patch, activeProfileId, playerPreferencesAccountId)
+              );
+            }}
+            onResetPlayerPreferences={() => {
+              resetPlayerPreferencesLocal(activeProfileId, playerPreferencesAccountId);
+              setPlayerPreferences(null);
+            }}
             onProgressUpdated={(entry) => {
               const nextMap = { ...progressMap, [entry.mediaId]: entry };
               setProgressMap(nextMap);
