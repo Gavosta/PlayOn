@@ -17,6 +17,7 @@ import type {
   NetworkStatus,
   ReleaseArtifactInfo,
 } from '../types/media';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ServerConnectionQrPanel } from './QrCodeTools';
 
@@ -125,7 +126,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const endpointMode: 'external' | 'lan' = network?.externalUrl ? 'external' : 'lan';
   const selectedUrl =
     network?.externalUrl ||
-    (typeof window !== 'undefined' ? window.location.origin : '') ||
+    (typeof window !== 'undefined' ? getPlayOnServerOrigin() : '') ||
     network?.lanUrls[0] ||
     '';
 
@@ -133,7 +134,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
     let active = true;
     const params = new URLSearchParams({
       endpoint: endpointMode,
-      origin: window.location.origin,
+      origin: getPlayOnServerOrigin(),
     });
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -157,7 +158,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const buildLocalPackHref = (target: ClientTarget) => {
     const params = new URLSearchParams({
       endpoint: endpointMode,
-      origin: window.location.origin,
+      origin: getPlayOnServerOrigin(),
     });
     return `/api/downloads/${target}?${params.toString()}`;
   };
@@ -165,7 +166,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const buildIosMobileConfigHref = () => {
     const params = new URLSearchParams({
       endpoint: endpointMode,
-      origin: window.location.origin,
+      origin: getPlayOnServerOrigin(),
     });
     return `/api/downloads/apple-ios/mobileconfig?${params.toString()}`;
   };

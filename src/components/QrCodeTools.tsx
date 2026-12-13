@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { NetworkStatus } from '../types/media';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
 
 export interface ParsedPlayOnQr {
   serverUrl: string;
@@ -368,7 +369,7 @@ export function ServerConnectionQrPanel({
 
   const { autoOsQrUrl, browserQrUrl } = useMemo(() => {
     const windowOrigin =
-      typeof window !== 'undefined' ? sanitizeHttpOrigin(window.location.origin) : '';
+      typeof window !== 'undefined' ? sanitizeHttpOrigin(getPlayOnServerOrigin()) : '';
     const isLoopback = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(windowOrigin);
 
     const validLanOrigins = (network?.lanUrls || [])

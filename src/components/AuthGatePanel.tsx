@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { NetworkStatus, PublicUser } from '../types/media';
 import { getClientDeviceMeta } from '../utils/format';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
 import {
   ServerConnectionQrPanel,
   type ParsedPlayOnQr,
@@ -115,7 +116,7 @@ export function AuthGatePanel({
       if (hasAdmin) setMode('register');
     }
     const currentOrigin =
-      typeof window !== 'undefined' ? window.location.origin.replace(/\/$/, '') : '';
+      typeof window !== 'undefined' ? getPlayOnServerOrigin().replace(/\/$/, '') : '';
     const targetOrigin = parsed.serverUrl.replace(/\/$/, '');
 
     if (currentOrigin && targetOrigin.toLowerCase() === currentOrigin.toLowerCase()) {

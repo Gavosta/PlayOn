@@ -26,6 +26,7 @@ import type {
   WatchPartyState,
 } from '../types/media';
 import { formatDuration, formatSeriesEpisodeLabel } from '../utils/format';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
 import { isIOSDevice } from '../utils/device';
 import { isSeriesMediaItem } from './MediaDetailView';
 
@@ -138,7 +139,7 @@ export function CastView({
   const [partyError, setPartyError] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
 
-  const tvUrl = `${network?.lanUrls[0] || window.location.origin}/?mode=tv`;
+  const tvUrl = `${network?.lanUrls[0] || getPlayOnServerOrigin()}/?mode=tv`;
   const isIOSClient =
     typeof navigator !== 'undefined' &&
     isIOSDevice(navigator.userAgent || '', navigator.platform || '', navigator.maxTouchPoints);

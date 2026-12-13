@@ -58,6 +58,266 @@ function appendReleaseChecksums(
   ];
 }
 
+function buildPlayOnWebBundleUpdaterKotlin(packageName: string): string {
+  return `package ${packageName}
+
+import android.content.Context
+import android.net.Uri
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+
+data class PlayOnWebBundleUpdate(
+    val version: String,
+    val downloadUrl: String,
+    val checksumsUrl: String,
+    val notes: String,
+)
+
+class PlayOnWebBundleUpdater(private val context: Context) {
+    val webRoot = File(context.filesDir, "playon-web-current")
+
+    fun ensureInstalled() {
+        if (File(webRoot, "index.html").isFile) return
+        val stage = File(context.filesDir, "playon-web-initial")
+        stage.deleteRecursively()
+        copyAssetDirectory("playon-web", stage)
+        if (!File(stage, "index.html").isFile || !stage.renameTo(webRoot)) {
+            stage.deleteRecursively()
+            throw IllegalStateException("Le bundle Web PlayOn intégré est incomplet.")
+        }
+    }
+
+    fun currentVersion(): String {
+        val manifest = File(webRoot, "web-version.json")
+        if (!manifest.isFile) return "0.0.0"
+        return JSONObject(manifest.readText()).optString("version", "0.0.0")
+    }
+
+    fun isCompatible(serverVersion: String): Boolean =
+        normalizeVersion(serverVersion) == normalizeVersion(currentVersion())
+
+    fun checkCompatibleUpdate(serverUrl: String): Pair<String, PlayOnWebBundleUpdate?> {
+        val parsedServerUrl = Uri.parse(serverUrl)
+        val serverOrigin = parsedServerUrl.scheme + "://" + parsedServerUrl.authority
+        val serverVersion = JSONObject(
+            readText(serverOrigin + "/api/updates/check?force=1")
+        ).optString("currentVersion")
+        if (serverVersion.isBlank()) {
+            throw IllegalStateException("Le serveur PlayOn n’a pas fourni sa version.")
+        }
+
+        val localVersion = currentVersion()
+        if (normalizeVersion(serverVersion) == normalizeVersion(localVersion)) {
+            return Pair(serverVersion, null)
+        }
+
+        val release = JSONObject(readText("https://api.github.com/repos/Gavosta/PlayOn/releases/latest"))
+        val tag = release.optString("tag_name")
+        if (normalizeVersion(serverVersion) != normalizeVersion(tag) || !isNewer(tag, localVersion)) {
+            return Pair(serverVersion, null)
+        }
+
+        val assets = release.optJSONArray("assets") ?: return Pair(serverVersion, null)
+        var bundleUrl: String? = null
+        var checksumsUrl: String? = null
+        for (index in 0 until assets.length()) {
+            val asset = assets.getJSONObject(index)
+            when (asset.optString("name")) {
+                "playon-web-bundle.zip" -> bundleUrl = asset.optString("browser_download_url")
+                "SHA256SUMS.txt" -> checksumsUrl = asset.optString("browser_download_url")
+            }
+        }
+        if (bundleUrl.isNullOrBlank() || checksumsUrl.isNullOrBlank()) {
+            return Pair(serverVersion, null)
+        }
+        return Pair(
+            serverVersion,
+            PlayOnWebBundleUpdate(tag, bundleUrl, checksumsUrl, release.optString("body")),
+        )
+    }
+
+    fun install(update: PlayOnWebBundleUpdate) {
+        val archive = File(context.cacheDir, "playon-web-bundle.zip")
+        val stage = File(context.filesDir, "playon-web-stage")
+        val backup = File(context.filesDir, "playon-web-backup")
+        try {
+            download(update.downloadUrl, archive)
+            val expected = readText(update.checksumsUrl).lineSequence()
+                .mapNotNull { line ->
+                    val parts = line.trim().split(Regex("\\\\s+"), limit = 2)
+                    if (parts.size == 2 && parts[1].trimStart('*') == archive.name) {
+                        parts[0].lowercase()
+                    } else null
+                }
+                .firstOrNull()
+                ?: throw IllegalStateException("Le SHA-256 du bundle PlayOn manque dans la release.")
+            if (sha256(archive) != expected) {
+                throw IllegalStateException("Le contrôle SHA-256 du bundle PlayOn a échoué.")
+            }
+
+            stage.deleteRecursively()
+            extractSafely(archive, stage)
+            if (!File(stage, "index.html").isFile) {
+                throw IllegalStateException("Le bundle OTA PlayOn ne contient pas index.html.")
+            }
+            val version = JSONObject(File(stage, "web-version.json").readText()).optString("version")
+            if (normalizeVersion(version) != normalizeVersion(update.version)) {
+                throw IllegalStateException("La version du bundle OTA ne correspond pas à la release.")
+            }
+
+            backup.deleteRecursively()
+            if (webRoot.exists() && !webRoot.renameTo(backup)) {
+                throw IllegalStateException("Impossible de sauvegarder le bundle PlayOn actuel.")
+            }
+            if (!stage.renameTo(webRoot)) {
+                if (backup.exists()) backup.renameTo(webRoot)
+                throw IllegalStateException("Impossible d’activer le nouveau bundle PlayOn.")
+            }
+            backup.deleteRecursively()
+        } finally {
+            archive.delete()
+            stage.deleteRecursively()
+        }
+    }
+
+    private fun readText(url: String): String {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 12000
+            readTimeout = 30000
+            setRequestProperty("User-Agent", "PlayOnAndroid")
+            setRequestProperty("Accept", "application/vnd.github+json")
+        }
+        try {
+            if (connection.responseCode !in 200..299) {
+                throw IllegalStateException("Échec de vérification OTA PlayOn (HTTP " + connection.responseCode + ").")
+            }
+            return connection.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun download(url: String, destination: File) {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 60000
+            setRequestProperty("User-Agent", "PlayOnAndroid")
+        }
+        try {
+            if (connection.responseCode !in 200..299) {
+                throw IllegalStateException("Téléchargement OTA PlayOn refusé (HTTP " + connection.responseCode + ").")
+            }
+            val maxBytes = 250L * 1024L * 1024L
+            if (connection.contentLengthLong > maxBytes) {
+                throw IllegalStateException("Le bundle OTA PlayOn dépasse la taille maximale autorisée.")
+            }
+            connection.inputStream.use { input ->
+                FileOutputStream(destination).use { output ->
+                    val buffer = ByteArray(16384)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > maxBytes) {
+                            throw IllegalStateException("Le bundle OTA PlayOn dépasse la taille maximale autorisée.")
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun extractSafely(archive: File, destination: File) {
+        destination.mkdirs()
+        val root = destination.canonicalPath + File.separator
+        var totalBytes = 0L
+        var entryCount = 0
+        ZipInputStream(archive.inputStream().buffered()).use { input ->
+            while (true) {
+                val entry = input.nextEntry ?: break
+                entryCount++
+                if (entryCount > 10000) throw IllegalStateException("Le bundle OTA contient trop de fichiers.")
+                val output = File(destination, entry.name).canonicalFile
+                if (!output.path.startsWith(root)) {
+                    throw IllegalStateException("Le bundle OTA contient un chemin de fichier invalide.")
+                }
+                if (entry.isDirectory) {
+                    output.mkdirs()
+                } else {
+                    output.parentFile?.mkdirs()
+                    FileOutputStream(output).use { stream ->
+                        val buffer = ByteArray(16384)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            totalBytes += count
+                            if (totalBytes > 500L * 1024L * 1024L) {
+                                throw IllegalStateException("Le bundle OTA PlayOn est trop volumineux une fois extrait.")
+                            }
+                            stream.write(buffer, 0, count)
+                        }
+                    }
+                }
+                input.closeEntry()
+            }
+        }
+    }
+
+    private fun copyAssetDirectory(assetPath: String, destination: File) {
+        val children = context.assets.list(assetPath).orEmpty()
+        if (children.isEmpty()) {
+            destination.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                FileOutputStream(destination).use { output -> input.copyTo(output) }
+            }
+            return
+        }
+        destination.mkdirs()
+        for (child in children) {
+            copyAssetDirectory(assetPath + "/" + child, File(destination, child))
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(16384)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun normalizeVersion(value: String): String =
+        value.trim().removePrefix("v").removePrefix("V")
+
+    private fun isNewer(candidate: String, current: String): Boolean {
+        val candidateParts = normalizeVersion(candidate).split('.').map { it.toIntOrNull() ?: return false }
+        val currentParts = normalizeVersion(current).split('.').map { it.toIntOrNull() ?: return false }
+        if (candidateParts.size != 3 || currentParts.size != 3) return false
+        for (index in 0..2) {
+            if (candidateParts[index] != currentParts[index]) {
+                return candidateParts[index] > currentParts[index]
+            }
+        }
+        return false
+    }
+}
+`;
+}
+
 export function buildCastReceiverHtml(serverName: string): string {
   const safeServerName =
     serverName.replace(/[^a-zA-Z0-9 _.-]/g, '').slice(0, 48) || 'PlayOn';
@@ -4331,6 +4591,7 @@ zipStorePath=wrapper/dists
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
@@ -4368,12 +4629,14 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.webkit.WebViewAssetLoader
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -4390,6 +4653,8 @@ class MainActivity : Activity() {
     private lateinit var reconnectStatusLabel: TextView
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var urlInput: EditText
+    private var webBundleUpdater: PlayOnWebBundleUpdater? = null
+    private var webAssetLoader: WebViewAssetLoader? = null
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private val defaultPrimaryUrl = "${safePrimaryUrl}"
@@ -4501,6 +4766,17 @@ class MainActivity : Activity() {
         ensureLightStatusIcons()
         root.post { root.requestApplyInsets() }
 
+        webBundleUpdater = try {
+            PlayOnWebBundleUpdater(this).apply { ensureInstalled() }
+        } catch (_: Exception) {
+            null
+        }
+        webAssetLoader = webBundleUpdater?.let { updater ->
+            WebViewAssetLoader.Builder()
+                .addPathHandler("/ota/", WebViewAssetLoader.InternalStoragePathHandler(this, updater.webRoot))
+                .build()
+        }
+
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
 
@@ -4533,6 +4809,14 @@ class MainActivity : Activity() {
         webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url ?: return null
+                return webAssetLoader?.shouldInterceptRequest(uri)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -4559,7 +4843,12 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 val loadedHost = try { Uri.parse(url ?: "").host?.lowercase() } catch (_: Exception) { null }
-                if (activeServerHost != null && loadedHost == activeServerHost && reconnectLayout.visibility != View.VISIBLE && setupLayout.visibility != View.VISIBLE) {
+                if (
+                    (activeServerHost != null && loadedHost == activeServerHost ||
+                        loadedHost == "appassets.androidplatform.net") &&
+                    reconnectLayout.visibility != View.VISIBLE &&
+                    setupLayout.visibility != View.VISIBLE
+                ) {
                     getSharedPreferences("playon_prefs", MODE_PRIVATE).edit().putBoolean("server_verified", true).apply()
                     if (upgradedThisLaunch) {
                         upgradedThisLaunch = false
@@ -4647,7 +4936,10 @@ class MainActivity : Activity() {
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
                 val originHost = request.origin?.host?.lowercase()
-                if (activeServerHost == null || originHost != activeServerHost) {
+                if (
+                    (activeServerHost == null || originHost != activeServerHost) &&
+                    originHost != "appassets.androidplatform.net"
+                ) {
                     runOnUiThread { request.deny() }
                     return
                 }
@@ -4706,6 +4998,113 @@ class MainActivity : Activity() {
         cancelAutoRetry()
         activeTargetUrl = url
         activeServerHost = try { Uri.parse(url).host?.lowercase() } catch (_: Exception) { null }
+        webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        val updater = webBundleUpdater
+        if (updater == null) {
+            webView.loadUrl(url)
+            return
+        }
+        updateExecutor.execute {
+            try {
+                val (serverVersion, update) = updater.checkCompatibleUpdate(url)
+                runOnUiThread {
+                    if (update != null) {
+                        showWebBundleUpdateDialog(url, serverVersion, update)
+                    } else if (updater.isCompatible(serverVersion)) {
+                        loadLocalWebBundle(url)
+                    } else {
+                        loadRemoteWebUi(url)
+                    }
+                }
+            } catch (_: Exception) {
+                runOnUiThread { loadRemoteWebUi(url) }
+            }
+        }
+    }
+
+    private fun showWebBundleUpdateDialog(
+        serverUrl: String,
+        serverVersion: String,
+        update: PlayOnWebBundleUpdate
+    ) {
+        val updater = webBundleUpdater ?: run {
+            loadRemoteWebUi(serverUrl)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Mise à jour PlayOn disponible")
+            .setMessage(
+                "Mettre à jour l’interface vers " + update.version +
+                    " ?\\n\\n" + update.notes.take(700)
+            )
+            .setNegativeButton("Plus tard") { _, _ ->
+                if (updater.isCompatible(serverVersion)) loadLocalWebBundle(serverUrl)
+                else loadRemoteWebUi(serverUrl)
+            }
+            .setPositiveButton("Mettre à jour") { _, _ ->
+                updateExecutor.execute {
+                    try {
+                        updater.install(update)
+                        runOnUiThread {
+                            Toast.makeText(this, "Interface PlayOn mise à jour.", Toast.LENGTH_SHORT).show()
+                            loadLocalWebBundle(serverUrl)
+                        }
+                    } catch (error: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                error.message ?: "Échec de la mise à jour OTA PlayOn.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            if (updater.isCompatible(serverVersion)) loadLocalWebBundle(serverUrl)
+                            else loadRemoteWebUi(serverUrl)
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun loadLocalWebBundle(serverUrl: String) {
+        val updater = webBundleUpdater ?: run {
+            loadRemoteWebUi(serverUrl)
+            return
+        }
+        val indexFile = File(updater.webRoot, "index.html")
+        if (!indexFile.isFile) {
+            loadRemoteWebUi(serverUrl)
+            return
+        }
+        webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        val serverBase = Uri.parse(serverUrl)
+            .buildUpon()
+            .clearQuery()
+            .fragment(null)
+            .build()
+            .toString()
+            .trimEnd('/') + "/"
+        val escapedServerBase = serverBase.replace("&", "&amp;").replace("\\\"", "&quot;")
+        val assetBase = "https://appassets.androidplatform.net/ota/"
+        val htmlWithoutPwaRegistration = indexFile.readText().replace(
+            Regex("<script id=\\\"vite-plugin-pwa:register-sw\\\"[^>]*></script>"),
+            ""
+        )
+        val htmlWithBase = htmlWithoutPwaRegistration.replaceFirst(
+            Regex("<head([^>]*)>"),
+            "<head\\$1><base href=\\\"" + escapedServerBase + "\\\">"
+        )
+        val localHtml = htmlWithBase
+            .replace("src=\\\"./assets/", "src=\\\"" + assetBase + "assets/")
+            .replace("href=\\\"./assets/", "href=\\\"" + assetBase + "assets/")
+            .replace("src=\\\"/assets/", "src=\\\"" + assetBase + "assets/")
+            .replace("href=\\\"/assets/", "href=\\\"" + assetBase + "assets/")
+        val query = Uri.parse(serverUrl).encodedQuery.orEmpty()
+        val localPageUrl = assetBase + "index.html" + if (query.isBlank()) "" else "?" + query
+        webView.loadDataWithBaseURL(localPageUrl, localHtml, "text/html", "UTF-8", null)
+    }
+
+    private fun loadRemoteWebUi(url: String) {
+        webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         webView.loadUrl(url)
     }
 
@@ -4997,6 +5396,12 @@ class MainActivity : Activity() {
     inner class PlayOnNativeBridge {
         @JavascriptInterface
         fun isSupported(): Boolean = true
+
+        @JavascriptInterface
+        fun getServerUrl(): String {
+            val url = activeTargetUrl ?: return ""
+            return Uri.parse(url).buildUpon().clearQuery().fragment(null).build().toString()
+        }
 
         @JavascriptInterface
         fun getAppVersion(): String = "${RELEASE_VERSION}"
@@ -5386,6 +5791,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+dependencies {
+    implementation("androidx.webkit:webkit:1.12.1")
+}
 `;
 
       const githubWorkflow = `name: Build PlayOn Android Release APK
@@ -5472,6 +5881,10 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: launcherIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
           { name: `${root}/app/src/main/java/org/playon/client/MainActivity.kt`, content: mainActivityKt },
+          {
+            name: `${root}/app/src/main/java/org/playon/client/PlayOnWebBundleUpdater.kt`,
+            content: buildPlayOnWebBundleUpdaterKotlin('org.playon.client'),
+          },
           { name: `${root}/.github/workflows/build-android-release.yml`, content: githubWorkflow },
           { name: `${root}/build-apk.sh`, content: buildScript },
           { name: `${root}/Build-And-Install-Android.ps1`, content: winInstallPs1 },

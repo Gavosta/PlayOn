@@ -66,6 +66,7 @@ import {
 } from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
 import { isIOSDevice } from '../utils/device';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
 import {
   getWatchPartyPositionAt,
   shouldApplyWatchPartySeek,
@@ -3330,7 +3331,7 @@ export function VideoPlayerModal({
 
   const copyPartyLink = () => {
     if (!watchParty) return;
-    const url = `${window.location.origin}/?party=${watchParty.roomCode}`;
+    const url = `${getPlayOnServerOrigin()}/?party=${watchParty.roomCode}`;
     navigator.clipboard?.writeText(url).catch(() => {});
     setPartyCopied(true);
     setTimeout(() => setPartyCopied(false), 1800);

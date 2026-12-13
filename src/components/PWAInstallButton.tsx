@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Download, ExternalLink, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
 
 interface PWAInstallButtonProps {
   compact?: boolean;
@@ -25,7 +26,7 @@ export function PWAInstallButton({ compact = false, className = '' }: PWAInstall
   const isNonSafariIOSBrowser = isIOS && /(CriOS|FxiOS|EdgiOS|OPiOS)/i.test(ua);
   const mobileConfigUrl =
     typeof window !== 'undefined'
-      ? `/api/downloads/apple-ios/mobileconfig?origin=${encodeURIComponent(window.location.origin)}`
+      ? `/api/downloads/apple-ios/mobileconfig?origin=${encodeURIComponent(getPlayOnServerOrigin())}`
       : '/api/downloads/apple-ios/mobileconfig';
 
   if (isInstallable) {

@@ -25,6 +25,7 @@
 - **StreamBridge réservé aux administrateurs (`Admin → Apps`)** : la section StreamBridge a été retirée de l’onglet public **Apps** et déplacée dans le sous-onglet **Apps** de la console **Admin** afin que seuls les administrateurs y aient accès.
 - **Invitations simplifiées** : génération et gestion des codes d’invitation uniques intégrées directement dans la fenêtre *Inviter ou créer un compte relié au serveur* (suppression de l’onglet séparé *Invitations*).
 - **Mise à jour Host Windows à la demande & HTTPS auto-configuré** : l’installation d’une mise à jour nécessite une action explicite; l’autodémarrage du Host est désactivé par défaut. L’adresse HTTPS est affichée en priorité et le lien serveur est pré-configuré après installation.
+- **Interface Android actualisée par OTA** : après validation que le serveur connecté exécute la même version, l’application peut télécharger et appliquer le bundle Web vérifié par SHA-256 sans réinstaller l’APK.
 - **Application Web / Internet (PWA)** : les vérifications et installations de mises à jour sont lancées manuellement depuis l’écran « Mises à jour ».
 
 ### Historique technique des modifications
@@ -41,6 +42,7 @@
 - **Lecteur PC Client (Windows)** : `PlayOn-Player-Setup-1.1.121.exe`
 - **Apple iMac & MacBook (macOS Universal)** : `PlayOn-v1.1.121-macOS-Player.dmg`
 - **Smartphone & Tablette Android** : `PlayOn-v1.1.121-Android-Mobile.apk`
+- **Bundle interface Android OTA** : `playon-web-bundle.zip` (proposé uniquement lorsque le serveur connecté est à la même version)
 - **Amazon Fire TV Stick / Android TV / Google TV** : `PlayOn-v1.1.121-FireStick-TV.apk`
 - **Apple iPhone & iPad (iOS / iPadOS)** : Profil `.mobileconfig` en 1 clic & Safari PWA depuis votre serveur PlayOn
 
@@ -74,6 +76,7 @@
 2. Ouvrez le fichier `.apk` téléchargé et autorisez **Installer des applications inconnues** pour votre navigateur si Android le demande.
 3. Validez l'installation puis ouvrez **PlayOn**.
 4. Entrez l'adresse du serveur (LAN ou HTTPS externe) puis connectez-vous avec votre compte client.
+5. Si le serveur et l’interface de la release sont compatibles, PlayOn propose leur mise à jour OTA dans l’application. Les changements natifs Android nécessitent toujours une nouvelle APK.
 
 ### 5. Apple iPhone & iPad (iOS / iPadOS · Profil `.mobileconfig` & Safari PWA)
 *Note importante : utilisez obligatoirement **Safari** sur votre iPhone ou iPad (Apple bloque l'installation des profils dans Chrome, Edge ou Firefox sur iOS).*

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
 import {
   Ban,
   CalendarClock,
@@ -261,7 +262,7 @@ export function HostUsersApprovalPanel({
   const shareBaseUrl =
     network?.externalUrl ||
     network?.lanUrls?.[0] ||
-    (typeof window !== 'undefined' ? window.location.origin : '');
+    (typeof window !== 'undefined' ? getPlayOnServerOrigin() : '');
 
   const copyText = (id: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});

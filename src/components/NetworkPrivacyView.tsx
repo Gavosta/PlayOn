@@ -43,6 +43,7 @@ import type {
   UpdateStatus,
 } from '../types/media';
 import { clearAllWatchProgress, getClientDeviceMeta } from '../utils/format';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
 
 function formatElapsedClock(totalSec: number): string {
   const safe = Math.max(0, Math.floor(totalSec));
@@ -1015,7 +1016,7 @@ export function NetworkPrivacyView({
                 {(() => {
                   const primaryLan =
                     network?.lanUrls?.find((u) => Boolean(u) && !u.includes('://169.254.')) ||
-                    window.location.origin;
+                    getPlayOnServerOrigin();
                   const externalBase = (network?.externalUrl || '').replace(/\/$/, '');
                   const bestBase = (externalBase || primaryLan).replace(/\/$/, '');
                   const browserRows: Array<{
@@ -1123,7 +1124,7 @@ export function NetworkPrivacyView({
                   </div>
                 </div>
 
-                {(network?.lanUrls.length ? network.lanUrls : [window.location.origin]).map(
+                {(network?.lanUrls.length ? network.lanUrls : [getPlayOnServerOrigin()]).map(
                   (url) => (
                     <div
                       key={url}

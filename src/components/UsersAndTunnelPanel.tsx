@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { NetworkStatus, TunnelStatus } from '../types/media';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
 
 interface UsersAndTunnelPanelProps {
   authToken: string | null;
@@ -201,7 +202,7 @@ export function UsersAndTunnelPanel({
     network?.externalUrl ||
     '';
 
-  const shareUrl = externalBase || validLanUrl || window.location.origin;
+  const shareUrl = externalBase || validLanUrl || getPlayOnServerOrigin();
 
   const browserClientUrl = `${shareUrl.replace(/\/$/, '')}/?mode=client`;
   const lanBrowserUrl = validLanUrl ? `${validLanUrl.replace(/\/$/, '')}/?mode=client` : '';

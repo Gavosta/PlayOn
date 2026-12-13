@@ -52,6 +52,7 @@ import type {
   WatchPartyState,
   WatchProgressEntry,
 } from './types/media';
+import { getPlayOnServerOrigin } from './utils/clientVersion';
 
 import {
   clearAllWatchProgress,
@@ -396,7 +397,7 @@ export default function App() {
 
   const [serverSwitcherOpen, setServerSwitcherOpen] = useState(false);
   const [remoteServerInput, setRemoteServerInput] = useState(
-    typeof window !== 'undefined' ? window.location.origin : ''
+    typeof window !== 'undefined' ? getPlayOnServerOrigin() : ''
   );
 
   const [playingMedia, setPlayingMedia] = useState<MediaItem | null>(null);

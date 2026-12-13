@@ -20,6 +20,7 @@ export interface PlayOnNativeBridgeInfo {
   isSupported?: () => boolean;
   getAppVersion?: () => string;
   getPlatform?: () => string;
+  getServerUrl?: () => string;
   openDownloadUrl?: (downloadUrl: string) => boolean;
   installUpdate?: (downloadUrl: string, version: string) => boolean;
   hasNotificationPermission?: () => boolean;
@@ -42,6 +43,20 @@ export interface InstalledClientAppInfo {
 const PLAYER_VERSION_SESSION_KEY = 'playon_player_client_version';
 const PLAYER_BRIDGE_PORT_KEY = 'playon_player_bridge_port';
 const PLAYER_BRIDGE_TOKEN_KEY = 'playon_player_bridge_token';
+
+export function getPlayOnServerOrigin(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const bridge = (window as Window & { PlayOnNative?: PlayOnNativeBridgeInfo }).PlayOnNative;
+    const configuredUrl =
+      bridge?.getServerUrl?.() || document.querySelector('base')?.href || window.location.href;
+    const parsed = new URL(configuredUrl);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.origin;
+  } catch {
+    // Fall back to the current document when native server context is unavailable.
+  }
+  return window.location.origin;
+}
 
 function ensureWindowsPlayerNativeBridge(): void {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return;

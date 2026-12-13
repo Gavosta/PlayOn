@@ -73,6 +73,7 @@ jobs:
 
           npm run build
           npx tsx scripts/build-releases.ts --extract-sources --no-zips
+          (cd dist && zip -qr ../playon-web-bundle.zip .)
 
       - name: Commit bumped version to branch (without re-triggering CI)
         id: commit
@@ -105,6 +106,12 @@ jobs:
         with:
           name: release-sources
           path: build/release-sources
+
+      - name: Upload Android OTA web bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-ota-bundle
+          path: playon-web-bundle.zip
 
   build-android-and-firetv-apks:
     needs: prepare-release-sources
@@ -397,11 +404,17 @@ jobs:
           name: macos-dmg-releases
           path: release-assets
 
+      - name: Download Android OTA web bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: web-ota-bundle
+          path: release-assets
+
       - name: Compute global SHA-256 checksums
         working-directory: release-assets
         run: |
-          rm -f SHA256SUMS.txt *.zip
-          sha256sum *.exe *.apk *.dmg > SHA256SUMS.txt
+          rm -f SHA256SUMS.txt
+          sha256sum *.exe *.apk *.dmg *.zip > SHA256SUMS.txt
 
       - name: Determine Release Tag
         id: meta
@@ -477,7 +490,7 @@ jobs:
 
           # Upload each binary sequentially with retries to avoid GitHub API 500/timeouts
           shopt -s nullglob
-          assets=(release-assets/*.exe release-assets/*.apk release-assets/*.dmg release-assets/SHA256SUMS.txt)
+          assets=(release-assets/*.exe release-assets/*.apk release-assets/*.dmg release-assets/*.zip release-assets/SHA256SUMS.txt)
           if [ "${#assets[@]}" -eq 0 ]; then
             echo "No release assets found to upload!" >&2
             exit 1
