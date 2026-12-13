@@ -56,6 +56,10 @@ import {
   psFromUtf8Base64,
 } from './server/hostLifecycle.ts';
 import {
+  fetchGitHubReleaseFromWebFallback,
+  type GitHubReleasePayload,
+} from './server/githubUpdates.ts';
+import {
   castToDlnaRenderer,
   controlDlnaRenderer,
   discoverDlnaRenderers,
@@ -632,9 +636,15 @@ interface StreamBridgePlaylist {
 }
 
 function readJsonStore<T>(filePath: string, fallback: T): T {
-  if (!fs.existsSync(filePath)) return fallback;
-  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
-  return parsed ?? fallback;
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as T;
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 interface DiagnosticLogEntry {
@@ -9727,25 +9737,41 @@ async function startServer() {
         }
       };
 
-      let ghRes = await fetchLatestRelease(githubRepo);
-      if (ghRes.status === 404 && !customRepo) {
-        ghRes = await fetchLatestRelease('Gavosta/Librestream');
+      let resolvedRepo = githubRepo;
+      let gh: GitHubReleasePayload | null = null;
+
+      try {
+        let ghRes = await fetchLatestRelease(resolvedRepo);
+        if (ghRes.status === 404 && !customRepo) {
+          resolvedRepo = 'Gavosta/Librestream';
+          ghRes = await fetchLatestRelease(resolvedRepo);
+        }
+        if (ghRes.ok) {
+          gh = (await ghRes.json()) as GitHubReleasePayload;
+        }
+      } catch {
+        // Fall through to github.com web fallback
       }
 
-      if (!ghRes.ok) {
+      if (!gh || !gh.tag_name) {
+        gh = await fetchGitHubReleaseFromWebFallback(
+          resolvedRepo,
+          `PlayOn/${RELEASE_VERSION}`
+        );
+        if ((!gh || !gh.tag_name) && !customRepo && resolvedRepo !== 'Gavosta/Librestream') {
+          resolvedRepo = 'Gavosta/Librestream';
+          gh = await fetchGitHubReleaseFromWebFallback(
+            resolvedRepo,
+            `PlayOn/${RELEASE_VERSION}`
+          );
+        }
+      }
+
+      if (!gh || !gh.tag_name) {
         return cachedUpdateCheck?.status.source === 'github'
           ? cachedUpdateCheck.status
           : fallbackStatus;
       }
-
-      const gh = (await ghRes.json()) as {
-        tag_name?: string;
-        name?: string;
-        body?: string;
-        published_at?: string;
-        html_url?: string;
-        assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
-      };
 
       const latestVersion = (gh.tag_name || RELEASE_VERSION).replace(/^v/i, '');
       const hasUpdate = compareSemver(latestVersion, RELEASE_VERSION) > 0;
@@ -10520,7 +10546,18 @@ async function startServer() {
     res.send(pkg.buffer);
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const prebuiltDistDir = fs.existsSync(path.resolve(APP_ROOT, 'dist', 'index.html'))
+    ? path.resolve(APP_ROOT, 'dist')
+    : fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html'))
+      ? path.resolve(process.cwd(), 'dist')
+      : null;
+  const hasVitePackage =
+    fs.existsSync(path.resolve(APP_ROOT, 'node_modules', 'vite', 'package.json')) ||
+    fs.existsSync(path.resolve(process.cwd(), 'node_modules', 'vite', 'package.json'));
+  const shouldUseViteDev =
+    process.env.NODE_ENV !== 'production' && (hasVitePackage || !prebuiltDistDir);
+
+  if (shouldUseViteDev) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -10605,9 +10642,7 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = fs.existsSync(path.resolve(APP_ROOT, 'dist', 'index.html'))
-      ? path.resolve(APP_ROOT, 'dist')
-      : path.resolve(process.cwd(), 'dist');
+    const distDir = prebuiltDistDir || path.resolve(APP_ROOT, 'dist');
     const srcAssetsDir = fs.existsSync(path.resolve(APP_ROOT, 'src', 'assets'))
       ? path.resolve(APP_ROOT, 'src', 'assets')
       : path.resolve(process.cwd(), 'src', 'assets');
@@ -10634,7 +10669,15 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
     app.use(['/assets', '/src'], (_req, res) => {
       res.status(404).setHeader('Cache-Control', 'no-store').type('text/plain').send('Asset not found');
     });
-    app.get('/{*splat}', (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'Endpoint introuvable.' });
+        return;
+      }
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');

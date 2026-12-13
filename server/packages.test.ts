@@ -27,5 +27,67 @@ describe('Windows Player package', () => {
     assert.match(playerSource, /SetProp\(hWnd, ClientWindowProperty, new IntPtr\(1\)\)/);
     assert.match(playerSource, /existingWindows\.Contains\(hWnd\)/);
     assert.doesNotMatch(playerSource, /title\.IndexOf\(titleHint/);
+    assert.doesNotMatch(playerSource, /(^|[^a-zA-Z0-9_])\$@?"/m);
+    assert.doesNotMatch(playerSource, /\?\./);
+    assert.match(playerSource, /releases\/expanded_assets/);
   });
 });
+
+describe('Windows Host Admin package', () => {
+  it('generates strict C# 5 Host Admin code with clean error capture, signal cleanup, and GitHub web fallback', () => {
+    const built = buildPackageDetails({
+      target: 'windows-server',
+      serverUrl: 'https://playon.example',
+      lanUrl: 'http://localhost:3000',
+      externalUrl: '',
+      serverName: 'PlayOn',
+    });
+    const hostSource = built.entries.find((entry) => entry.name.endsWith('/PlayOnHostAdmin.cs'))
+      ?.content;
+    const issSource = built.entries.find((entry) => entry.name.endsWith('/PlayOn-Host-Setup.iss'))
+      ?.content;
+    const preUpdateSource = built.entries.find((entry) => entry.name.endsWith('/PreUpdate-PlayOn-Host.ps1'))
+      ?.content;
+    const startPs1 = built.entries.find((entry) => entry.name.endsWith('/Start-PlayOn-Server.ps1'))
+      ?.content;
+
+    assert.ok(hostSource);
+    assert.ok(issSource);
+    assert.ok(preUpdateSource);
+    assert.ok(startPs1);
+
+    // Strict C# 5 guards (.NET Framework v4.0.30319 csc.exe)
+    assert.doesNotMatch(hostSource, /(^|[^a-zA-Z0-9_])\$@?"/m);
+    assert.doesNotMatch(hostSource, /\?\./);
+    assert.doesNotMatch(hostSource, /\bout\s+var\b/);
+    assert.doesNotMatch(hostSource, /\bnameof\s*\(/);
+
+    // Real Node.js crash error preservation (never mask with trailing "Node.js vX.Y.Z")
+    assert.match(hostSource, /static void CaptureServerErrorLine/);
+    assert.match(hostSource, /IsNoisyNodeFooterOrFrame/);
+    assert.match(hostSource, /\.StartsWith\("Node\.js v", StringComparison\.OrdinalIgnoreCase\)/);
+    assert.match(hostSource, /static string GetBestErrorDetail/);
+
+    // Remote signal files must be deleted on consumption and --after-update
+    assert.match(hostSource, /static void ClearRemoteSignalFiles/);
+    assert.match(hostSource, /static bool TryConsumeRemoteSignal/);
+
+    // Multi-tier server launch & port 3000 cleanup
+    assert.match(hostSource, /static bool IsTcpPortInUse\(int port\)/);
+    assert.match(hostSource, /static bool TryStartPsScript/);
+    assert.match(hostSource, /static string FindSystemNode/);
+
+    // GitHub web + curl fallback for update checks and logged diagnostics
+    assert.match(hostSource, /static bool TryFetchLatestFromGitHubWeb/);
+    assert.match(hostSource, /static string DownloadTextWithFallback/);
+    assert.match(hostSource, /releases\/expanded_assets\//);
+    assert.match(hostSource, /\[UpdateCheck-ERR\]/);
+
+    // Inno Setup & pre-update scripts wait for port release and clear signal files
+    assert.match(issSource, /StartsWith\(\$appDir/);
+    assert.match(issSource, /PlayOn-Host-Remote-Update\.request/);
+    assert.match(preUpdateSource, /PlayOn-InnoSetup-PreUpdate\.log/);
+    assert.match(startPs1, /Length -gt 1024/);
+  });
+});
+

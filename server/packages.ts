@@ -584,10 +584,12 @@ export function buildPackageDetails(opts: PackageBuildOptions): PackageBuildResu
       );
 
       const hostAdminCs = `using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -599,11 +601,24 @@ namespace PlayOnHostAdmin
     class TimeoutWebClient : WebClient
     {
         private readonly int timeoutMs;
-        public TimeoutWebClient(int timeoutMs) { this.timeoutMs = timeoutMs; }
+        public TimeoutWebClient(int timeoutMs)
+        {
+            this.timeoutMs = timeoutMs;
+            this.Encoding = Encoding.UTF8;
+        }
         protected override WebRequest GetWebRequest(Uri address)
         {
             var req = base.GetWebRequest(address);
-            if (req != null) req.Timeout = timeoutMs;
+            if (req != null)
+            {
+                req.Timeout = timeoutMs;
+                var httpReq = req as HttpWebRequest;
+                if (httpReq != null)
+                {
+                    httpReq.ReadWriteTimeout = timeoutMs;
+                    httpReq.AllowAutoRedirect = true;
+                }
+            }
             return req;
         }
     }
@@ -632,6 +647,7 @@ namespace PlayOnHostAdmin
         private static string logFilePath;
         private static readonly object logLock = new object();
         private static string lastErrorLine = "";
+        private static string substantiveErrorLine = "";
         private static bool updateChecked = false;
         private static bool httpsConfirmedShown = false;
         private static bool isUpdating = false;
@@ -640,6 +656,8 @@ namespace PlayOnHostAdmin
         private static bool forceExit = false;
         private static bool balloonShown = false;
         private static bool triedDirectFallback = false;
+        private static bool triedSystemNodeFallback = false;
+        private static bool triedScriptFallback = false;
         private static bool attachedExisting = false;
         private static bool startMinimized = false;
         private static bool afterUpdate = false;
@@ -683,6 +701,7 @@ namespace PlayOnHostAdmin
         static void Main(string[] args)
         {
             try { SetProcessDPIAware(); } catch { }
+            try { ServicePointManager.Expect100Continue = false; } catch { }
             try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072 | (SecurityProtocolType)12288; } catch { try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { } }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -704,6 +723,7 @@ namespace PlayOnHostAdmin
             {
                 startMinimized = false;
                 autoOpenBrowserPending = true;
+                ClearRemoteSignalFiles();
             }
 
             bool createdNew = false;
@@ -800,14 +820,14 @@ namespace PlayOnHostAdmin
             statusLabel.Text = "Demarrage du serveur hote et du tunnel HTTPS securise...";
             statusLabel.Font = new Font("Segoe UI", 9.5f);
             statusLabel.ForeColor = Color.FromArgb(244, 245, 247);
-            statusLabel.Location = new Point(24, 60);
-            statusLabel.Size = new Size(500, 40);
+            statusLabel.Location = new Point(24, 58);
+            statusLabel.Size = new Size(504, 48);
 
             var urlLbl = new Label();
             urlLbl.Text = "Adresse d'acces securisee (LAN / HTTPS externe sans VPN) :";
             urlLbl.Font = new Font("Segoe UI", 9f);
             urlLbl.ForeColor = Color.FromArgb(154, 163, 178);
-            urlLbl.Location = new Point(24, 108);
+            urlLbl.Location = new Point(24, 112);
             urlLbl.AutoSize = true;
 
             urlBox = new TextBox();
@@ -816,12 +836,12 @@ namespace PlayOnHostAdmin
             urlBox.BackColor = Color.FromArgb(17, 21, 30);
             urlBox.ForeColor = Color.FromArgb(244, 245, 247);
             urlBox.Font = new Font("Consolas", 10f);
-            urlBox.Location = new Point(24, 132);
+            urlBox.Location = new Point(24, 136);
             urlBox.Size = new Size(410, 28);
 
             var copyBtn = new Button();
             copyBtn.Text = "Copier";
-            copyBtn.Location = new Point(442, 131);
+            copyBtn.Location = new Point(442, 135);
             copyBtn.Size = new Size(80, 28);
             copyBtn.BackColor = Color.FromArgb(23, 28, 40);
             copyBtn.ForeColor = Color.White;
@@ -851,8 +871,7 @@ namespace PlayOnHostAdmin
             stopBtn.Click += (s, e) => {
                 if (!serverReady && (serverProc == null || serverProc.HasExited))
                 {
-                    triedDirectFallback = false;
-                    lastErrorLine = "";
+                    ResetStartupFallbacks();
                     statusLabel.ForeColor = Color.FromArgb(244, 245, 247);
                     statusLabel.Text = "Nouvelle tentative de demarrage du serveur hote...";
                     stopBtn.Text = "Arreter le serveur";
@@ -1013,16 +1032,18 @@ namespace PlayOnHostAdmin
                     KillProcessTreeByPid(runningPid);
                     KillStaleServerProcesses();
                     WaitForPortReleased(4500);
+                    ResetStartupFallbacks();
                     StartServerProcess();
                 }
             }
             else
             {
-                if (afterUpdate)
+                if (afterUpdate || IsTcpPortInUse(3000))
                 {
                     KillStaleServerProcesses();
-                    WaitForPortReleased(2500);
+                    WaitForPortReleased(3500);
                 }
+                ResetStartupFallbacks();
                 StartServerProcess();
             }
 
@@ -1093,8 +1114,7 @@ namespace PlayOnHostAdmin
                 autoOpenBrowserPending = true;
                 if (serverProc == null || serverProc.HasExited)
                 {
-                    triedDirectFallback = false;
-                    lastErrorLine = "";
+                    ResetStartupFallbacks();
                     StartServerProcess();
                 }
                 ShowMainWindow();
@@ -1133,8 +1153,7 @@ namespace PlayOnHostAdmin
                     KillStaleServerProcesses();
                     WaitForPortReleased(4500);
                     attachedExisting = false;
-                    triedDirectFallback = false;
-                    lastErrorLine = "";
+                    ResetStartupFallbacks();
                     StartServerProcess();
                 }
                 catch (Exception ex)
@@ -1304,18 +1323,104 @@ namespace PlayOnHostAdmin
             catch { }
         }
 
+        static void ResetStartupFallbacks()
+        {
+            triedDirectFallback = false;
+            triedSystemNodeFallback = false;
+            triedScriptFallback = false;
+            lastErrorLine = "";
+            substantiveErrorLine = "";
+        }
+
+        static bool IsNoisyNodeFooterOrFrame(string line)
+        {
+            string t = (line ?? "").Trim();
+            if (string.IsNullOrEmpty(t)) return true;
+            if (t.StartsWith("Node.js v", StringComparison.OrdinalIgnoreCase)) return true;
+            if (t == "^") return true;
+            if (t.StartsWith("at ", StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        static bool IsHighSignalErrorLine(string line)
+        {
+            string t = (line ?? "").Trim();
+            if (string.IsNullOrEmpty(t) || IsNoisyNodeFooterOrFrame(t)) return false;
+            return t.IndexOf("Error:", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("ERR_", StringComparison.Ordinal) >= 0 ||
+                   t.IndexOf("EADDRINUSE", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("ENOENT", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("EACCES", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("SyntaxError", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("TypeError", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("ReferenceError", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("Cannot find", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("Exception", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("Failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("Echec", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static void CaptureServerErrorLine(string rawLine)
+        {
+            string t = (rawLine ?? "").Trim();
+            if (string.IsNullOrEmpty(t)) return;
+            if (!IsNoisyNodeFooterOrFrame(t))
+            {
+                lastErrorLine = t;
+                if (IsHighSignalErrorLine(t) || string.IsNullOrEmpty(substantiveErrorLine))
+                {
+                    substantiveErrorLine = t;
+                }
+            }
+            else if (string.IsNullOrEmpty(lastErrorLine))
+            {
+                lastErrorLine = t;
+            }
+        }
+
+        static string GetBestErrorDetail(int exitCode)
+        {
+            if (!string.IsNullOrEmpty(substantiveErrorLine)) return substantiveErrorLine;
+            if (!string.IsNullOrEmpty(lastErrorLine) &&
+                !lastErrorLine.StartsWith("Node.js v", StringComparison.OrdinalIgnoreCase))
+            {
+                return lastErrorLine;
+            }
+            return "code " + exitCode;
+        }
+
+        static bool IsTcpPortInUse(int port)
+        {
+            try
+            {
+                var props = IPGlobalProperties.GetIPGlobalProperties();
+                foreach (var ep in props.GetActiveTcpListeners())
+                {
+                    if (ep != null && ep.Port == port) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         static void KillStaleServerProcesses()
         {
             try
             {
-                var psi = new ProcessStartInfo(
-                    "powershell.exe",
-                    "-NoProfile -WindowStyle Hidden -Command \\"Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|cloudflared|ffmpeg|ffprobe)\\\\.exe$' -and ($_.CommandLine -match 'PlayOnHostAdmin|server\\\\.mjs|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\""
-                );
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\');
+                string escDir = baseDir.Replace("'", "''");
+                int selfPid = Process.GetCurrentProcess().Id;
+                string psCmd =
+                    "$appDir = '" + escDir + "'; " +
+                    "$selfPid = " + selfPid + "; " +
+                    "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $selfPid -and $_.Path -and $_.Path.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) -and $_.ProcessName -notmatch 'PlayOn-Host-Admin' } | Stop-Process -Force -ErrorAction SilentlyContinue; " +
+                    "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $selfPid -and $_.Name -match '^(node|tsx|cloudflared|ffmpeg|ffprobe)\\\\.exe$' -and $_.CommandLine -and ($_.CommandLine -match 'PlayOnHostAdmin|server\\\\.(mjs|ts)|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
+                    "try { Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -gt 0 -and $_ -ne $selfPid } | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue } } catch {}";
+                var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command \\"" + psCmd.Replace("\\"", "\\\\\\"") + "\\"");
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 var p = Process.Start(psi);
-                if (p != null) p.WaitForExit(4500);
+                if (p != null) p.WaitForExit(5000);
             }
             catch { }
         }
@@ -1325,8 +1430,8 @@ namespace PlayOnHostAdmin
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < timeoutMs)
             {
-                if (!ProbeHealthSync()) return;
-                Thread.Sleep(180);
+                if (!IsTcpPortInUse(3000) && !ProbeHealthSync()) return;
+                Thread.Sleep(200);
             }
         }
 
@@ -1346,71 +1451,107 @@ namespace PlayOnHostAdmin
             try
             {
                 isStopping = false;
-                if (TryStartNodeDirect(false))
+                if (TryStartNodeDirect(false, false))
                 {
                     return;
                 }
-
-                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-                string psScript = Path.Combine(baseDir, "Start-PlayOn-Server.ps1");
-                if (File.Exists(psScript))
+                if (TryStartPsScript())
                 {
-                    var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + psScript + "\\"");
-                    psi.WorkingDirectory = baseDir;
-                    psi.UseShellExecute = false;
-                    psi.CreateNoWindow = true;
-                    psi.RedirectStandardOutput = true;
-                    psi.RedirectStandardError = true;
-                    psi.StandardOutputEncoding = Encoding.UTF8;
-                    psi.StandardErrorEncoding = Encoding.UTF8;
-                    serverProc = new Process();
-                    serverProc.StartInfo = psi;
-                    serverProc.OutputDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) AppendLog(e.Data); };
-                    serverProc.ErrorDataReceived += (s, e) => {
-                        if (!string.IsNullOrEmpty(e.Data))
-                        {
-                            lastErrorLine = e.Data;
-                            AppendLog("[PS-ERR] " + e.Data);
-                        }
-                    };
-                    serverProc.Start();
-                    serverProc.BeginOutputReadLine();
-                    serverProc.BeginErrorReadLine();
+                    return;
                 }
-                else
-                {
-                    TryStartNodeDirect(true);
-                }
+                TryStartNodeDirect(true, false);
             }
             catch (Exception ex)
             {
+                CaptureServerErrorLine(ex.Message);
                 AppendLog("[Launcher-ERR] " + ex.Message);
-                TryStartNodeDirect(true);
+                if (!TryStartPsScript())
+                {
+                    TryStartNodeDirect(true, false);
+                }
             }
         }
 
-        static bool TryStartNodeDirect(bool isRetryFallback)
+        static bool TryStartPsScript()
         {
-            if (isRetryFallback && triedDirectFallback) return false;
-            if (isRetryFallback) triedDirectFallback = true;
+            if (triedScriptFallback) return false;
+            triedScriptFallback = true;
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string psScript = Path.Combine(baseDir, "Start-PlayOn-Server.ps1");
+                if (!File.Exists(psScript))
+                {
+                    AppendLog("[PS] Start-PlayOn-Server.ps1 introuvable.");
+                    return false;
+                }
+                AppendLog("[PS] Lancement via Start-PlayOn-Server.ps1...");
+                var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + psScript + "\\"");
+                psi.WorkingDirectory = baseDir;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                psi.EnvironmentVariables["NODE_ENV"] = "production";
+                psi.EnvironmentVariables["PORT"] = "3000";
+                psi.EnvironmentVariables["PLAYON_HOST_OS"] = "windows";
+                psi.EnvironmentVariables["PLAYON_AUTO_TUNNEL"] = "true";
+                psi.EnvironmentVariables["PLAYON_HOST_APP_DIR"] = baseDir.TrimEnd('\\\\');
+                serverProc = new Process();
+                serverProc.StartInfo = psi;
+                serverProc.OutputDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) AppendLog(e.Data); };
+                serverProc.ErrorDataReceived += (s, e) => {
+                    if (!string.IsNullOrEmpty(e.Data))
+                    {
+                        CaptureServerErrorLine(e.Data);
+                        AppendLog("[PS-ERR] " + e.Data);
+                    }
+                };
+                serverProc.Start();
+                serverProc.BeginOutputReadLine();
+                serverProc.BeginErrorReadLine();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                CaptureServerErrorLine(ex.Message);
+                AppendLog("[PS-Launcher-ERR] " + ex.Message);
+                return false;
+            }
+        }
+
+        static bool TryStartNodeDirect(bool isRetryFallback, bool preferSystemNode)
+        {
+            if (isRetryFallback && !preferSystemNode && triedDirectFallback) return false;
+            if (isRetryFallback && preferSystemNode && triedSystemNodeFallback) return false;
+            if (isRetryFallback && !preferSystemNode) triedDirectFallback = true;
+            if (isRetryFallback && preferSystemNode) triedSystemNodeFallback = true;
             try
             {
                 string baseDir = AppDomain.CurrentDomain.BaseDirectory;
                 string bundledNode = Path.Combine(baseDir, "bin\\\\node.exe");
-                string nodeExe = File.Exists(bundledNode) ? bundledNode : FindSystemNode();
+                string systemNode = FindSystemNode();
+                string nodeExe = preferSystemNode && !string.IsNullOrEmpty(systemNode)
+                    ? systemNode
+                    : (File.Exists(bundledNode) ? bundledNode : systemNode);
                 string entryMjs = Path.Combine(baseDir, "server.mjs");
                 string entryTs = Path.Combine(baseDir, "server.ts");
-                string args = File.Exists(entryMjs)
+                bool hasValidMjs = File.Exists(entryMjs) && new FileInfo(entryMjs).Length > 1024;
+                string args = hasValidMjs
                     ? "\\"" + entryMjs + "\\""
                     : (File.Exists(entryTs) && Directory.Exists(Path.Combine(baseDir, "node_modules")) ? "--experimental-strip-types \\"" + entryTs + "\\"" : "");
 
                 if (string.IsNullOrEmpty(nodeExe) || string.IsNullOrEmpty(args))
                 {
-                    if (isRetryFallback) AppendLog("[Fallback] Node.js ou server.mjs introuvable.");
+                    if (isRetryFallback) AppendLog("[Fallback] Node.js ou server.mjs introuvable dans " + baseDir);
+                    CaptureServerErrorLine("Node.js ou server.mjs introuvable");
                     return false;
                 }
 
-                AppendLog((isRetryFallback ? "[Fallback] " : "[Direct] ") + "Lancement serveur : " + nodeExe + " " + args);
+                string tag = preferSystemNode ? "[SystemNode] " : (isRetryFallback ? "[Fallback] " : "[Direct] ");
+                AppendLog(tag + "Lancement serveur : " + nodeExe + " " + args);
                 var psi = new ProcessStartInfo(nodeExe, args);
                 psi.WorkingDirectory = baseDir;
                 psi.UseShellExecute = false;
@@ -1431,7 +1572,7 @@ namespace PlayOnHostAdmin
                 serverProc.ErrorDataReceived += (s, e) => {
                     if (!string.IsNullOrEmpty(e.Data))
                     {
-                        lastErrorLine = e.Data;
+                        CaptureServerErrorLine(e.Data);
                         AppendLog("[NODE-ERR] " + e.Data);
                     }
                 };
@@ -1442,7 +1583,7 @@ namespace PlayOnHostAdmin
             }
             catch (Exception ex)
             {
-                lastErrorLine = ex.Message;
+                CaptureServerErrorLine(ex.Message);
                 AppendLog("[Direct-ERR] " + ex.Message);
                 return false;
             }
@@ -1462,14 +1603,30 @@ namespace PlayOnHostAdmin
             return "";
         }
 
-        static bool HasPendingRemoteSignal(string fileName, int maxAgeSeconds)
+        static void ClearRemoteSignalFiles()
+        {
+            string[] files = new string[] { "PlayOn-Host-Remote-Update.request", "PlayOn-Host-Remote-Restart.request" };
+            foreach (var name in files)
+            {
+                try
+                {
+                    string p = Path.Combine(Path.GetTempPath(), name);
+                    if (File.Exists(p)) File.Delete(p);
+                }
+                catch { }
+            }
+        }
+
+        static bool TryConsumeRemoteSignal(string fileName, int maxAgeSeconds)
         {
             try
             {
                 string signalPath = Path.Combine(Path.GetTempPath(), fileName);
                 if (!File.Exists(signalPath)) return false;
                 var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(signalPath);
-                return age.TotalSeconds >= -5 && age.TotalSeconds <= maxAgeSeconds;
+                bool valid = age.TotalSeconds >= -5 && age.TotalSeconds <= maxAgeSeconds;
+                try { File.Delete(signalPath); } catch { }
+                return valid;
             }
             catch
             {
@@ -1483,7 +1640,7 @@ namespace PlayOnHostAdmin
             ThreadPool.QueueUserWorkItem(_ => {
                 try
                 {
-                    if (!isUpdating && HasPendingRemoteSignal("PlayOn-Host-Remote-Update.request", 180))
+                    if (!isUpdating && TryConsumeRemoteSignal("PlayOn-Host-Remote-Update.request", 180))
                     {
                         isUpdating = true;
                         isStopping = true;
@@ -1501,7 +1658,7 @@ namespace PlayOnHostAdmin
                         }
                         return;
                     }
-                    if (!isRestarting && HasPendingRemoteSignal("PlayOn-Host-Remote-Restart.request", 90))
+                    if (!isRestarting && TryConsumeRemoteSignal("PlayOn-Host-Remote-Restart.request", 90))
                     {
                         isRestarting = true;
                         AppendLog("[Remote-Restart] Signal de redemarrage distant detecte -> attente de relance...");
@@ -1519,18 +1676,38 @@ namespace PlayOnHostAdmin
                         return;
                     }
 
-                if (!isUpdating && !isStopping && !isRestarting && !serverReady && (serverProc == null || serverProc.HasExited))
+                    if (!isUpdating && !isStopping && !isRestarting && !serverReady && (serverProc == null || serverProc.HasExited))
                     {
                         int exitCode = serverProc != null ? serverProc.ExitCode : -1;
-                        if (!triedDirectFallback && TryStartNodeDirect(true))
+                        AppendLog("[Server-EXIT] Processus arrete (code " + exitCode + ", detail: " + GetBestErrorDetail(exitCode) + ")");
+
+                        if (!triedDirectFallback)
+                        {
+                            KillStaleServerProcesses();
+                            WaitForPortReleased(3000);
+                            Thread.Sleep(350);
+                            if (TryStartNodeDirect(true, false))
+                            {
+                                return;
+                            }
+                        }
+                        if (!triedSystemNodeFallback && !string.IsNullOrEmpty(FindSystemNode()))
+                        {
+                            if (TryStartNodeDirect(true, true))
+                            {
+                                return;
+                            }
+                        }
+                        if (!triedScriptFallback && TryStartPsScript())
                         {
                             return;
                         }
+
                         if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
                         {
                             mainForm.BeginInvoke((Action)(() => {
                                 statusLabel.ForeColor = Color.FromArgb(239, 68, 68);
-                                string detail = string.IsNullOrEmpty(lastErrorLine) ? ("code " + exitCode) : lastErrorLine;
+                                string detail = GetBestErrorDetail(exitCode);
                                 if (detail.Length > 95) detail = detail.Substring(0, 95) + "...";
                                 statusLabel.Text = "Echec demarrage serveur (" + detail + "). Ouvrez les logs ci-dessous.";
                                 openAdminBtn.Enabled = false;
@@ -1555,6 +1732,7 @@ namespace PlayOnHostAdmin
                         KillStaleServerProcesses();
                         WaitForPortReleased(4000);
                         attachedExisting = false;
+                        ResetStartupFallbacks();
                         StartServerProcess();
                         return;
                     }
@@ -1627,6 +1805,153 @@ namespace PlayOnHostAdmin
             ThreadPool.QueueUserWorkItem(_ => CheckAndInstallHostUpdateSync(triggerInstallIfFound));
         }
 
+        static string RunCurlGetText(string url, string acceptHeader, int timeoutSec, bool headersOnly)
+        {
+            try
+            {
+                string curlPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "curl.exe");
+                if (!File.Exists(curlPath)) curlPath = "curl.exe";
+                string args = headersOnly
+                    ? "-sSLI -o NUL -w \\"%{url_effective}\\" --max-time " + timeoutSec + " -A \\"PlayOnHostAdmin/${RELEASE_VERSION}\\" \\"" + url + "\\""
+                    : "-fsSL --max-time " + timeoutSec + " -A \\"PlayOnHostAdmin/${RELEASE_VERSION}\\" -H \\"Accept: " + acceptHeader + "\\" \\"" + url + "\\"";
+                var psi = new ProcessStartInfo(curlPath, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return "";
+                    string output = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit((timeoutSec + 3) * 1000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return "";
+                    }
+                    return p.ExitCode == 0 ? (output ?? "").Trim() : "";
+                }
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        static string DownloadTextWithFallback(string url, string acceptHeader, int timeoutMs)
+        {
+            try
+            {
+                using (var wc = new TimeoutWebClient(timeoutMs))
+                {
+                    wc.Headers.Add("User-Agent", "PlayOnHostAdmin/${RELEASE_VERSION}");
+                    if (!string.IsNullOrEmpty(acceptHeader)) wc.Headers.Add("Accept", acceptHeader);
+                    return wc.DownloadString(url);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[UpdateCheck] WebClient echec (" + url + "): " + ex.Message);
+            }
+            int sec = Math.Max(5, timeoutMs / 1000);
+            return RunCurlGetText(url, string.IsNullOrEmpty(acceptHeader) ? "*/*" : acceptHeader, sec, false);
+        }
+
+        static string ExtractVersionFromReleaseUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return "";
+            int idx = url.IndexOf("/releases/tag/", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return "";
+            string tag = url.Substring(idx + "/releases/tag/".Length);
+            int q = tag.IndexOfAny(new char[] { '?', '#', '"', '\\'', '<', '>' });
+            if (q >= 0) tag = tag.Substring(0, q);
+            return tag.Trim().TrimStart('v', 'V');
+        }
+
+        static string ExtractAssetHrefFromHtml(string html, string assetPrefix)
+        {
+            if (string.IsNullOrEmpty(html)) return "";
+            int pos = 0;
+            while (pos < html.Length)
+            {
+                int idx = html.IndexOf("/releases/download/", pos, StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) break;
+                int start = html.LastIndexOf('"', idx);
+                int sqStart = html.LastIndexOf('\\'', idx);
+                if (sqStart > start) start = sqStart;
+                if (start < 0) break;
+                start++;
+                int end = html.IndexOfAny(new char[] { '"', '\\'', '?', '#' }, idx);
+                if (end <= idx) break;
+                string rel = html.Substring(start, end - start);
+                if (rel.IndexOf(assetPrefix, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    rel.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    return rel.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? rel : ("https://github.com" + rel);
+                }
+                pos = end + 1;
+            }
+            return "";
+        }
+
+        static bool TryFetchLatestFromGitHubWeb(out string latestVersion, out string ghUrl, out string setupUrl)
+        {
+            latestVersion = "";
+            ghUrl = "";
+            setupUrl = "";
+            string latestEndpoint = "https://github.com/Gavosta/PlayOn/releases/latest";
+            string resolvedUrl = "";
+
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create(latestEndpoint);
+                req.Method = "GET";
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                req.AllowAutoRedirect = true;
+                req.UserAgent = "PlayOnHostAdmin/${RELEASE_VERSION}";
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    resolvedUrl = resp.ResponseUri != null ? resp.ResponseUri.AbsoluteUri : "";
+                    latestVersion = ExtractVersionFromReleaseUrl(resolvedUrl);
+                    if (string.IsNullOrEmpty(latestVersion))
+                    {
+                        using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                        {
+                            string html = sr.ReadToEnd();
+                            latestVersion = ExtractVersionFromReleaseUrl(html);
+                            setupUrl = ExtractAssetHrefFromHtml(html, "PlayOn-Host-Admin-Setup-");
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[UpdateCheck] GitHub Web echec: " + ex.Message);
+            }
+
+            if (string.IsNullOrEmpty(latestVersion))
+            {
+                resolvedUrl = RunCurlGetText(latestEndpoint, "text/html", 8, true);
+                latestVersion = ExtractVersionFromReleaseUrl(resolvedUrl);
+            }
+
+            if (string.IsNullOrEmpty(latestVersion)) return false;
+
+            string tag = "v" + latestVersion;
+            ghUrl = "https://github.com/Gavosta/PlayOn/releases/tag/" + tag;
+            if (string.IsNullOrEmpty(setupUrl))
+            {
+                string expandedHtml = DownloadTextWithFallback(
+                    "https://github.com/Gavosta/PlayOn/releases/expanded_assets/" + tag,
+                    "text/html",
+                    8000
+                );
+                setupUrl = ExtractAssetHrefFromHtml(expandedHtml, "PlayOn-Host-Admin-Setup-");
+            }
+            return true;
+        }
+
         static void CheckAndInstallHostUpdateSync(bool triggerInstallIfFound)
         {
             string updLatest = "";
@@ -1638,17 +1963,30 @@ namespace PlayOnHostAdmin
 
             try
             {
-                using (var wc = new TimeoutWebClient(8000))
+                string updJson = "";
+                try
                 {
-                    wc.Headers.Add("User-Agent", "PlayOnHostAdmin/${RELEASE_VERSION}");
-                    string updJson = "";
-                    try { updJson = wc.DownloadString("http://127.0.0.1:3000/api/updates/check?force=1"); } catch { updJson = ""; }
-                    updSource = ExtractJsonString(updJson, "source");
-                    if (!string.Equals(updSource, "github", StringComparison.OrdinalIgnoreCase))
+                    using (var localWc = new TimeoutWebClient(2000))
                     {
-                        updJson = wc.DownloadString("https://api.github.com/repos/Gavosta/PlayOn/releases/latest");
-                        updSource = "github";
+                        localWc.Headers.Add("User-Agent", "PlayOnHostAdmin/${RELEASE_VERSION}");
+                        updJson = localWc.DownloadString("http://127.0.0.1:3000/api/updates/check?force=1");
                     }
+                }
+                catch { updJson = ""; }
+
+                updSource = ExtractJsonString(updJson, "source");
+                if (!string.Equals(updSource, "github", StringComparison.OrdinalIgnoreCase))
+                {
+                    updJson = DownloadTextWithFallback(
+                        "https://api.github.com/repos/Gavosta/PlayOn/releases/latest",
+                        "application/vnd.github+json",
+                        8000
+                    );
+                    if (!string.IsNullOrEmpty(updJson)) updSource = "github";
+                }
+
+                if (!string.IsNullOrEmpty(updJson))
+                {
                     updLatest = ExtractJsonString(updJson, "latestVersion");
                     if (string.IsNullOrEmpty(updLatest))
                     {
@@ -1657,12 +1995,33 @@ namespace PlayOnHostAdmin
                     updGhUrl = ExtractJsonString(updJson, "githubReleaseUrl");
                     if (string.IsNullOrEmpty(updGhUrl)) updGhUrl = ExtractJsonString(updJson, "html_url");
                     setupAssetUrl = ExtractAssetDownloadUrl(updJson, "PlayOn-Host-Admin-Setup-");
-                    hasUpdate = !string.IsNullOrEmpty(updLatest) &&
-                        (updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 || CompareSemver(updLatest, "${RELEASE_VERSION}") > 0);
                     fetchedUpdate = string.Equals(updSource, "github", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(updLatest);
                 }
+
+                if (!fetchedUpdate)
+                {
+                    string webVer;
+                    string webReleaseUrl;
+                    string webSetupUrl;
+                    if (TryFetchLatestFromGitHubWeb(out webVer, out webReleaseUrl, out webSetupUrl))
+                    {
+                        updLatest = webVer;
+                        updGhUrl = webReleaseUrl;
+                        setupAssetUrl = webSetupUrl;
+                        fetchedUpdate = true;
+                    }
+                }
+
+                if (fetchedUpdate)
+                {
+                    hasUpdate = CompareSemver(updLatest, "${RELEASE_VERSION}") > 0 ||
+                        (!string.IsNullOrEmpty(updJson) && updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0);
+                }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppendLog("[UpdateCheck-ERR] " + ex.Message);
+            }
 
             if (mainForm == null || !mainForm.IsHandleCreated || mainForm.IsDisposed) return;
             mainForm.BeginInvoke((Action)(() => {
@@ -1745,7 +2104,7 @@ namespace PlayOnHostAdmin
                 string verFile = string.IsNullOrEmpty(latestHostVersion) ? "latest" : latestHostVersion;
                 string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Host-Admin-Setup-" + verFile + ".exe");
                 if (File.Exists(tmpExe)) File.Delete(tmpExe);
-                var wc = new TimeoutWebClient(120000);
+                var wc = new TimeoutWebClient(180000);
                 wc.Headers.Add("User-Agent", "PlayOnHostAdmin/${RELEASE_VERSION}");
                 wc.DownloadProgressChanged += (s, ev) => {
                     if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
@@ -1758,6 +2117,7 @@ namespace PlayOnHostAdmin
                     if (ev.Error != null)
                     {
                         isUpdating = false;
+                        AppendLog("[Update-ERR] Telechargement echoue : " + ev.Error.Message);
                         if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
                         {
                             mainForm.BeginInvoke((Action)(() => {
@@ -1795,27 +2155,49 @@ namespace PlayOnHostAdmin
                         }
                         string appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\');
                         string helperPs1 = Path.Combine(Path.GetTempPath(), "PlayOn-SelfUpdate-Host.ps1");
+                        string innoLog = Path.Combine(Path.GetTempPath(), "PlayOn-InnoSetup-SelfUpdate.log");
+                        string logFile = Path.Combine(Path.GetTempPath(), "PlayOn-Host-Update-Log.txt");
                         string escInst = tmpExe.Replace("'", "''");
                         string escDir = appDir.Replace("'", "''");
+                        string escInnoLog = innoLog.Replace("'", "''");
+                        string escLogFile = logFile.Replace("'", "''");
                         string psBody =
-                            "$ErrorActionPreference = 'SilentlyContinue'\\r\\n" +
+                            "$ErrorActionPreference = 'Continue'\\r\\n" +
                             "$Inst = '" + escInst + "'\\r\\n" +
                             "$AppDir = '" + escDir + "'\\r\\n" +
+                            "$InnoLog = '" + escInnoLog + "'\\r\\n" +
+                            "$LogFile = '" + escLogFile + "'\\r\\n" +
                             "$HostExe = Join-Path $AppDir 'PlayOn-Host-Admin.exe'\\r\\n" +
-                            "Start-Sleep -Milliseconds 900\\r\\n" +
+                            "$StartPs1 = Join-Path $AppDir 'Start-PlayOn-Server.ps1'\\r\\n" +
+                            "Start-Sleep -Milliseconds 700\\r\\n" +
                             "Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
-                            "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'PlayOn' -and $_.ProcessName -match '^(msedge|chrome|brave)$' } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }\\r\\n" +
-                            "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(msedge|chrome|brave)\\\\.exe$' -and $_.CommandLine -match 'PlayOn|mode=client|mode=host|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\r\\n" +
-                            "Get-Process -Name 'PlayOn-Player','PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
-                            "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|tsx|cloudflared|ffmpeg|ffprobe)\\\\.exe$' -and ($_.CommandLine -match 'PlayOn|server\\\\.(mjs|ts)|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\r\\n" +
-                            "try { Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -gt 0 } | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue } } catch {}\\r\\n" +
-                            "Start-Sleep -Milliseconds 900\\r\\n" +
-                            "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
-                            "Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
-                            "Remove-Item -LiteralPath $Inst -Force -ErrorAction SilentlyContinue\\r\\n" +
-                            "Start-Sleep -Milliseconds 1200\\r\\n" +
-                            "if (-not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue) -and (Test-Path $HostExe)) {\\r\\n" +
+                            "$escapedDir = [regex]::Escape($AppDir)\\r\\n" +
+                            "$portPattern = 'PlayOnHostAdmin|server\\\\.(mjs|ts)|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000'\\r\\n" +
+                            "$deadline = (Get-Date).AddSeconds(12)\\r\\n" +
+                            "while ((Get-Date) -lt $deadline) {\\r\\n" +
+                            "  Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'PlayOn' -and $_.ProcessName -match '^(msedge|chrome|brave)$' } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }\\r\\n" +
+                            "  Get-Process -Name 'PlayOn-Player','PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
+                            "  try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($AppDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}\\r\\n" +
+                            "  try { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(node|tsx|cloudflared|ffmpeg|ffprobe|msedge|chrome|brave)\\\\.exe$' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match $portPattern) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}\\r\\n" +
+                            "  $listeners = @()\\r\\n" +
+                            "  try { $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) } catch { $listeners = @() }\\r\\n" +
+                            "  foreach ($l in $listeners) { if ($l.OwningProcess -gt 0) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }\\r\\n" +
+                            "  $hostAlive = $null -ne (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue)\\r\\n" +
+                            "  if ($listeners.Count -eq 0 -and -not $hostAlive) { break }\\r\\n" +
+                            "  Start-Sleep -Milliseconds 300\\r\\n" +
+                            "}\\r\\n" +
+                            "$needsElevation = $false\\r\\n" +
+                            "try { $probe = Join-Path $AppDir ('.playon-write-' + $PID + '.tmp'); [System.IO.File]::WriteAllText($probe, 'ok'); Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue } catch { $needsElevation = $true }\\r\\n" +
+                            "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\\"' + $InnoLog + '\\" /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
+                            "if ($needsElevation) { $p = Start-Process -FilePath $Inst -ArgumentList $ArgList -Verb RunAs -Wait -PassThru } else { $p = Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru }\\r\\n" +
+                            "Add-Content -LiteralPath $LogFile -Value ('[' + (Get-Date -Format o) + '] SelfUpdate installateur exit=' + $p.ExitCode) -Encoding UTF8 -ErrorAction SilentlyContinue\\r\\n" +
+                            "if ($p.ExitCode -eq 0) { Remove-Item -LiteralPath $Inst -Force -ErrorAction SilentlyContinue }\\r\\n" +
+                            "Remove-Item -LiteralPath (Join-Path $env:TEMP 'PlayOn-Host-Remote-Update.request'), (Join-Path $env:TEMP 'PlayOn-Host-Remote-Restart.request') -Force -ErrorAction SilentlyContinue\\r\\n" +
+                            "Start-Sleep -Milliseconds 800\\r\\n" +
+                            "if (-not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $HostExe)) {\\r\\n" +
                             "  Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
+                            "} elseif (Test-Path -LiteralPath $StartPs1) {\\r\\n" +
+                            "  Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"' + $StartPs1 + '\\"') -WorkingDirectory $AppDir\\r\\n" +
                             "}\\r\\n";
                         File.WriteAllText(helperPs1, psBody, Encoding.UTF8);
 
@@ -2133,7 +2515,7 @@ $env:PATH = "$BinDir;$NodeDir;$env:PATH"
 $BundleEntry = Join-Path $PSScriptRoot "server.mjs"
 $TsEntry = Join-Path $PSScriptRoot "server.ts"
 
-if (Test-Path $BundleEntry) {
+if ((Test-Path -LiteralPath $BundleEntry) -and ((Get-Item -LiteralPath $BundleEntry).Length -gt 1024)) {
   Write-Host "Demarrage rapide PlayOn (bundle production) sur http://localhost:3000/?mode=host" -ForegroundColor Green
   & $NodeExe $BundleEntry
   exit $LASTEXITCODE
@@ -2272,12 +2654,30 @@ procedure KillPlayOnHostProcesses();
 var
   ResultCode: Integer;
   PsCmd: String;
+  AppDir: String;
 begin
+  AppDir := ExpandConstant('{app}');
+  StringChangeEx(AppDir, '''', '''''', True);
   Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  PsCmd := '-NoProfile -WindowStyle Hidden -Command "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match ''PlayOn'' -and $_.ProcessName -match ''^(msedge|chrome|brave)$'' } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }; Get-CimInstance Win32_Process | Where-Object { $_.Name -match ''^(msedge|chrome|brave)\\.exe$'' -and $_.CommandLine -match ''PlayOn|mode=client|mode=host|localhost:3000|127\\.0\\.0\\.1:3000'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Get-CimInstance Win32_Process | Where-Object { $_.Name -match ''^(node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$'' -and ($_.CommandLine -match ''PlayOn|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; try { Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -gt 0 } | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue } } catch {}"';
+  PsCmd := '-NoProfile -WindowStyle Hidden -Command "' +
+    '$appDir = ''' + AppDir + '''; ' +
+    '$escapedDir = [regex]::Escape($appDir); ' +
+    '$deadline = (Get-Date).AddSeconds(9); ' +
+    'while ((Get-Date) -lt $deadline) { ' +
+      'Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match ''PlayOn'' -and $_.ProcessName -match ''^(msedge|chrome|brave)$'' } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }; ' +
+      'Get-Process -Name ''PlayOn-Host-Admin'',''PlayOn-Player'' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
+      'try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}; ' +
+      'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(msedge|chrome|brave|node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$'' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match ''PlayOn|mode=client|mode=host|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
+      '$listeners = @(); try { $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) } catch { $listeners = @() }; ' +
+      'foreach ($l in $listeners) { if ($l.OwningProcess -gt 0) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }; ' +
+      '$appAlive = $null -ne (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) }); ' +
+      'if ($listeners.Count -eq 0 -and -not $appAlive) { break }; ' +
+      'Start-Sleep -Milliseconds 300; ' +
+    '} ' +
+    'Remove-Item -LiteralPath (Join-Path $env:TEMP ''PlayOn-Host-Remote-Update.request''), (Join-Path $env:TEMP ''PlayOn-Host-Remote-Restart.request'') -Force -ErrorAction SilentlyContinue"';
   Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(900);
+  Sleep(600);
 end;
 
 function InitializeSetup(): Boolean;
@@ -2315,28 +2715,39 @@ end;
 param(
   [string]$PackagePath = ""
 )
-$ErrorActionPreference = "SilentlyContinue"
+$ErrorActionPreference = "Continue"
 $AppDir = $PSScriptRoot.TrimEnd('\\')
 $HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"
+$escapedDir = [regex]::Escape($AppDir)
 
-Write-Host "[1/4] Fermeture de toutes les fenetres PlayOn..." -ForegroundColor Yellow
-Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match "PlayOn" -and $_.ProcessName -match "^(msedge|chrome|brave)$" } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
-Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(msedge|chrome|brave)\\.exe$" -and $_.CommandLine -match "PlayOn|mode=client|mode=host|localhost:3000|127\\.0\\.0\\.1:3000" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Write-Host "[1/4] Fermeture de toutes les fenetres et processus PlayOn..." -ForegroundColor Yellow
+$deadline = (Get-Date).AddSeconds(12)
+while ((Get-Date) -lt $deadline) {
+  Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match "PlayOn" -and $_.ProcessName -match "^(msedge|chrome|brave)$" } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+  Get-Process -Name "PlayOn-Player","PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($AppDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(msedge|chrome|brave|node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match "PlayOn|mode=client|mode=host|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  $listeners = @()
+  try { $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) } catch { $listeners = @() }
+  foreach ($l in $listeners) { if ($l.OwningProcess -gt 0) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }
+  $hostAlive = $null -ne (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)
+  if ($listeners.Count -eq 0 -and -not $hostAlive) { break }
+  Start-Sleep -Milliseconds 300
+}
 
-Write-Host "[2/4] Arret du gestionnaire PlayOn Host Admin et des processus en arriere-plan..." -ForegroundColor Yellow
-Get-Process -Name "PlayOn-Player","PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOn|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-try {
-  Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -gt 0 } | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
-} catch {}
-Start-Sleep -Milliseconds 900
+Write-Host "[2/4] Nettoyage des signaux temporaires..." -ForegroundColor Yellow
+Remove-Item -LiteralPath (Join-Path $env:TEMP "PlayOn-Host-Remote-Update.request"), (Join-Path $env:TEMP "PlayOn-Host-Remote-Restart.request") -Force -ErrorAction SilentlyContinue
 
 if ($PackagePath -and (Test-Path -LiteralPath $PackagePath)) {
   Write-Host "[3/4] Application de la mise a jour dans le profil Windows..." -ForegroundColor Cyan
   Unblock-File -LiteralPath $PackagePath -ErrorAction SilentlyContinue
   if ($PackagePath.EndsWith(".exe")) {
-    $ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\`"$AppDir\`""
-    Start-Process -FilePath $PackagePath -ArgumentList $ArgList -Wait
+    $InnoLog = Join-Path $env:TEMP "PlayOn-InnoSetup-PreUpdate.log"
+    $ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\`"$InnoLog\`" /DIR=\`"$AppDir\`""
+    $p = Start-Process -FilePath $PackagePath -ArgumentList $ArgList -Wait -PassThru
+    if ($p -and $p.ExitCode -ne 0) {
+      Write-Warning "L'installateur a retourne le code $($p.ExitCode)."
+    }
   } elseif ($PackagePath.EndsWith(".zip")) {
     $ExtractDir = Join-Path $env:TEMP ("PlayOn-PreUpdate-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
@@ -2351,7 +2762,7 @@ if ($PackagePath -and (Test-Path -LiteralPath $PackagePath)) {
 }
 
 Write-Host "[4/4] Relance de PlayOn Host Admin..." -ForegroundColor Green
-if (-not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue) -and (Test-Path $HostExe)) {
+if (-not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $HostExe)) {
   Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir
 }
 `;
@@ -2477,6 +2888,7 @@ namespace PlayOnPlayer
         static void Main(string[] args)
         {
             try { SetProcessDPIAware(); } catch { }
+            try { ServicePointManager.Expect100Continue = false; } catch { }
             try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072 | (SecurityProtocolType)12288; } catch { try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { } }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -3124,6 +3536,73 @@ namespace PlayOnPlayer
             catch { }
         }
 
+        static string RunPlayerCurl(string url, string acceptHeader, int timeoutSec, bool headersOnly)
+        {
+            try
+            {
+                string curlPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "curl.exe");
+                if (!File.Exists(curlPath)) curlPath = "curl.exe";
+                string args = headersOnly
+                    ? "-sSLI -o NUL -w \\"%{url_effective}\\" --max-time " + timeoutSec + " -A \\"PlayOnPlayer/${RELEASE_VERSION}\\" \\"" + url + "\\""
+                    : "-fsSL --max-time " + timeoutSec + " -A \\"PlayOnPlayer/${RELEASE_VERSION}\\" -H \\"Accept: " + acceptHeader + "\\" \\"" + url + "\\"";
+                var psi = new ProcessStartInfo(curlPath, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return "";
+                    string output = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit((timeoutSec + 3) * 1000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return "";
+                    }
+                    return p.ExitCode == 0 ? (output ?? "").Trim() : "";
+                }
+            }
+            catch { return ""; }
+        }
+
+        static string ExtractPlayerVersionFromUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return "";
+            int idx = url.IndexOf("/releases/tag/", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return "";
+            string tag = url.Substring(idx + "/releases/tag/".Length);
+            int q = tag.IndexOfAny(new char[] { '?', '#', '"', '\\'', '<', '>' });
+            if (q >= 0) tag = tag.Substring(0, q);
+            return tag.Trim().TrimStart('v', 'V');
+        }
+
+        static string ExtractPlayerAssetHref(string html, string assetPrefix)
+        {
+            if (string.IsNullOrEmpty(html)) return "";
+            int pos = 0;
+            while (pos < html.Length)
+            {
+                int idx = html.IndexOf("/releases/download/", pos, StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) break;
+                int start = html.LastIndexOf('"', idx);
+                int sqStart = html.LastIndexOf('\\'', idx);
+                if (sqStart > start) start = sqStart;
+                if (start < 0) break;
+                start++;
+                int end = html.IndexOfAny(new char[] { '"', '\\'', '?', '#' }, idx);
+                if (end <= idx) break;
+                string rel = html.Substring(start, end - start);
+                if (rel.IndexOf(assetPrefix, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    rel.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    return rel.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? rel : ("https://github.com" + rel);
+                }
+                pos = end + 1;
+            }
+            return "";
+        }
+
         static void CheckAndInstallPlayerUpdateAsync(bool triggerInstallIfFound)
         {
             if (isUpdating) return;
@@ -3141,18 +3620,27 @@ namespace PlayOnPlayer
                 bool hasUpdate = false;
                 try
                 {
+                    string json = "";
                     using (var wc = new WebClient())
                     {
+                        wc.Encoding = Encoding.UTF8;
                         wc.Headers.Add("User-Agent", "PlayOnPlayer/${RELEASE_VERSION}");
-                        string json = "";
+                        wc.Headers.Add("Accept", "application/vnd.github+json");
                         if (checkTarget.StartsWith("http"))
                         {
                             try { json = wc.DownloadString(checkTarget + "/api/updates/check?force=1"); } catch { json = ""; }
                         }
                         if (string.IsNullOrEmpty(json) || !string.Equals(ExtractJsonString(json, "source"), "github", StringComparison.OrdinalIgnoreCase))
                         {
-                            json = wc.DownloadString("https://api.github.com/repos/Gavosta/PlayOn/releases/latest");
+                            try { json = wc.DownloadString("https://api.github.com/repos/Gavosta/PlayOn/releases/latest"); } catch { json = ""; }
                         }
+                    }
+                    if (string.IsNullOrEmpty(json))
+                    {
+                        json = RunPlayerCurl("https://api.github.com/repos/Gavosta/PlayOn/releases/latest", "application/vnd.github+json", 8, false);
+                    }
+                    if (!string.IsNullOrEmpty(json))
+                    {
                         latest = ExtractJsonString(json, "latestVersion");
                         if (string.IsNullOrEmpty(latest))
                         {
@@ -3161,8 +3649,64 @@ namespace PlayOnPlayer
                         ghUrl = ExtractJsonString(json, "githubReleaseUrl");
                         if (string.IsNullOrEmpty(ghUrl)) ghUrl = ExtractJsonString(json, "html_url");
                         setupUrl = ExtractAssetDownloadUrl(json, "PlayOn-Player-Setup-");
-                        hasUpdate = !string.IsNullOrEmpty(latest) && CompareSemver(latest, "${RELEASE_VERSION}") > 0;
                         fetched = !string.IsNullOrEmpty(latest);
+                    }
+                    if (!fetched)
+                    {
+                        string resolvedUrl = "";
+                        try
+                        {
+                            var req = (HttpWebRequest)WebRequest.Create("https://github.com/Gavosta/PlayOn/releases/latest");
+                            req.Method = "GET";
+                            req.Timeout = 8000;
+                            req.AllowAutoRedirect = true;
+                            req.UserAgent = "PlayOnPlayer/${RELEASE_VERSION}";
+                            using (var resp = (HttpWebResponse)req.GetResponse())
+                            {
+                                resolvedUrl = resp.ResponseUri != null ? resp.ResponseUri.AbsoluteUri : "";
+                                latest = ExtractPlayerVersionFromUrl(resolvedUrl);
+                                if (string.IsNullOrEmpty(latest))
+                                {
+                                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                                    {
+                                        string html = sr.ReadToEnd();
+                                        latest = ExtractPlayerVersionFromUrl(html);
+                                        setupUrl = ExtractPlayerAssetHref(html, "PlayOn-Player-Setup-");
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                        if (string.IsNullOrEmpty(latest))
+                        {
+                            resolvedUrl = RunPlayerCurl("https://github.com/Gavosta/PlayOn/releases/latest", "text/html", 8, true);
+                            latest = ExtractPlayerVersionFromUrl(resolvedUrl);
+                        }
+                        if (!string.IsNullOrEmpty(latest))
+                        {
+                            string tag = "v" + latest;
+                            ghUrl = "https://github.com/Gavosta/PlayOn/releases/tag/" + tag;
+                            if (string.IsNullOrEmpty(setupUrl))
+                            {
+                                string expanded = "";
+                                try
+                                {
+                                    using (var wc2 = new WebClient())
+                                    {
+                                        wc2.Encoding = Encoding.UTF8;
+                                        wc2.Headers.Add("User-Agent", "PlayOnPlayer/${RELEASE_VERSION}");
+                                        expanded = wc2.DownloadString("https://github.com/Gavosta/PlayOn/releases/expanded_assets/" + tag);
+                                    }
+                                }
+                                catch { expanded = RunPlayerCurl("https://github.com/Gavosta/PlayOn/releases/expanded_assets/" + tag, "text/html", 8, false); }
+                                setupUrl = ExtractPlayerAssetHref(expanded, "PlayOn-Player-Setup-");
+                            }
+                            fetched = true;
+                        }
+                    }
+                    if (fetched)
+                    {
+                        hasUpdate = CompareSemver(latest, "${RELEASE_VERSION}") > 0;
                     }
                 }
                 catch { }

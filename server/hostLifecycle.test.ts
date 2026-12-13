@@ -24,6 +24,8 @@ describe('server hostLifecycle scripts', () => {
     assert.ok(script.includes('-Verb RunAs'));
     assert.ok(script.includes('$NodeExec'));
     assert.ok(!script.includes('CloseMainWindow'));
+    assert.ok(script.includes('PlayOn-Host-Remote-Update.request'));
+    assert.ok(script.includes('PlayOn-Host-Remote-Restart.request'));
     assert.ok(script.indexOf('PlayOn-Host-Admin') < script.indexOf('$ServerPid -gt 0'));
   });
 
@@ -42,5 +44,8 @@ describe('server hostLifecycle scripts', () => {
     assert.ok(text.includes('$ReadyFile'));
     assert.ok(text.includes('Get-NetTCPConnection -LocalPort $ListenPort -State Listen'));
     assert.ok(text.includes('Start-Process -FilePath $NodeExec'));
+    assert.ok(text.includes('PlayOn-Host-Remote-Update.request'));
+    assert.ok(text.includes('PlayOn-Host-Remote-Restart.request'));
   });
 });
+
