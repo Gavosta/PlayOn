@@ -349,8 +349,8 @@ jobs:
       - name: Build Universal macOS Player (.dmg)
         shell: bash
         run: |
-          chmod +x release-sources/apple-macos/build-macos-dmg.sh
-          bash release-sources/apple-macos/build-macos-dmg.sh out-mac
+          chmod +x build/release-sources/apple-macos/build-macos-dmg.sh
+          bash build/release-sources/apple-macos/build-macos-dmg.sh out-mac
 
       - name: Upload macOS .dmg player
         uses: actions/upload-artifact@v7
