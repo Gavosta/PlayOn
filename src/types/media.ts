@@ -315,6 +315,7 @@ export type ClientTarget =
   | 'apple-ios'
   | 'android-apk'
   | 'firestick'
+  | 'samsung-tv'
   | 'google-cast'
   | 'docker-server';
 

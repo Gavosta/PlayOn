@@ -10498,6 +10498,7 @@ async function startServer() {
       'apple-ios',
       'android-apk',
       'firestick',
+      'samsung-tv',
       'google-cast',
       'docker-server',
     ];

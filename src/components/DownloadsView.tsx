@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Copy,
   Download,
+  ExternalLink,
   Laptop,
   Smartphone,
   Tablet,
@@ -115,6 +116,22 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Firestick-Windows.ps1',
     icon: Tv,
   },
+  {
+    target: 'samsung-tv',
+    title: 'Samsung Smart TV (Tizen)',
+    badge: 'Smart TV Tizen',
+    platformMeta: 'Samsung TV 2018 – 2026 (Tizen OS) · Mode TV & Tizen',
+    installerName: 'PlayOn-Samsung-SmartTV-Tizen.zip',
+    summary:
+      'Ouvrez PlayOn plein écran dans le navigateur Internet de votre TV Samsung (/?mode=tv) ou installez le raccourci Smart Hub Tizen.',
+    details: [
+      'Méthode rapide sans PC : ouvrez Internet sur la TV Samsung → saisissez l’URL HTTPS ou Wi-Fi TV → ajoutez aux Favoris',
+      'Méthode Smart Hub (.wgt) : téléchargez le Pack Tizen (.zip), activez Apps → 12345 sur la TV et lancez Install-Samsung-TV.ps1',
+      'Compatible code d’appairage TV à 6 chiffres, télécommande Samsung, DLNA et AirPlay 2',
+    ],
+    commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Samsung-TV.ps1',
+    icon: Tv,
+  },
 ];
 
 export function DownloadsView({ network, authToken = null }: DownloadsViewProps) {
@@ -122,13 +139,21 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);
+  const [showSamsungGuide, setShowSamsungGuide] = useState(false);
 
-  const endpointMode: 'external' | 'lan' = network?.externalUrl ? 'external' : 'lan';
-  const selectedUrl =
+  const windowOrigin = typeof window !== 'undefined' ? getPlayOnServerOrigin() : '';
+  const httpsBaseUrl =
+    (network?.externalUrl && network.externalUrl.startsWith('https://') ? network.externalUrl : '') ||
+    (windowOrigin.startsWith('https://') ? windowOrigin : '') ||
     network?.externalUrl ||
-    (typeof window !== 'undefined' ? getPlayOnServerOrigin() : '') ||
-    network?.lanUrls[0] ||
     '';
+  const lanBaseUrl =
+    (network?.lanUrls || []).find((u) => !u.includes('://169.254.')) ||
+    (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(windowOrigin) ? windowOrigin : '') ||
+    windowOrigin;
+  const endpointMode: 'external' | 'lan' = httpsBaseUrl ? 'external' : 'lan';
+  const httpsTvUrl = httpsBaseUrl ? `${httpsBaseUrl.replace(/\/$/, '')}/?mode=tv` : '';
+  const lanTvUrl = lanBaseUrl ? `${lanBaseUrl.replace(/\/$/, '')}/?mode=tv` : '';
 
   useEffect(() => {
     let active = true;
@@ -210,6 +235,39 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
       );
     }
 
+    if (spec.target === 'samsung-tv') {
+      return (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowSamsungGuide(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Tv className="w-4 h-4" />
+            <span>Guide Samsung TV</span>
+          </button>
+          <a
+            href={buildLocalPackHref('samsung-tv')}
+            download
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
+            title="Télécharger le pack Tizen Web App (config.xml, index.html, Install-Samsung-TV.ps1)"
+          >
+            <Download className="w-4 h-4" />
+            <span>Pack Tizen (.zip)</span>
+          </a>
+          <a
+            href="/?mode=tv"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Mode TV</span>
+          </a>
+        </div>
+      );
+    }
+
     const releaseExtLabel =
       spec.target === 'apple-macos' ? 'Release GitHub (.dmg)' : 'Release GitHub (.exe / .apk)';
 
@@ -261,7 +319,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             const Icon = spec.icon;
             const isExpanded = expandedTarget === spec.target;
             const rel = releaseMap[spec.target];
-            const firestickTvUrl = `${selectedUrl}/?mode=tv`;
+            const isTvTarget = spec.target === 'firestick' || spec.target === 'samsung-tv';
 
             return (
               <article
@@ -288,21 +346,45 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
                     {spec.installerName}
                   </p>
 
-                  {spec.target === 'firestick' && (
-                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-white/[0.06] text-[11px]">
-                      <span className="text-[#9AA3B2] truncate font-mono">{firestickTvUrl}</span>
-                      <button
-                        type="button"
-                        onClick={() => copyText('firestick-url', firestickTvUrl)}
-                        className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
-                      >
-                        {copiedKey === 'firestick-url' ? (
-                          <Check className="w-3 h-3 text-[#22C55E]" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
+                  {isTvTarget && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-white/[0.06] text-[11px]">
+                        <span className="text-[#9AA3B2] truncate font-mono">
+                          {httpsTvUrl || 'HTTPS inactif (activez le tunnel dans Réseau)'}
+                        </span>
+                        {httpsTvUrl && (
+                          <button
+                            type="button"
+                            onClick={() => copyText(`${spec.target}-https`, httpsTvUrl)}
+                            className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                          >
+                            {copiedKey === `${spec.target}-https` ? (
+                              <Check className="w-3 h-3 text-[#22C55E]" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedKey === `${spec.target}-https` ? 'Copié' : 'HTTPS TV'}</span>
+                          </button>
                         )}
-                        <span>{copiedKey === 'firestick-url' ? 'Copié' : 'URL TV'}</span>
-                      </button>
+                      </div>
+
+                      {lanTvUrl && (
+                        <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-white/[0.06] text-[11px]">
+                          <span className="text-[#9AA3B2] truncate font-mono">{lanTvUrl}</span>
+                          <button
+                            type="button"
+                            onClick={() => copyText(`${spec.target}-lan`, lanTvUrl)}
+                            className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                          >
+                            {copiedKey === `${spec.target}-lan` ? (
+                              <Check className="w-3 h-3 text-[#22C55E]" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedKey === `${spec.target}-lan` ? 'Copié' : 'Wi-Fi TV'}</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -427,6 +509,123 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             <button
               type="button"
               onClick={() => setShowIosGuide(false)}
+              className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
+            >
+              Compris
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showSamsungGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Installer sur Samsung Smart TV"
+        >
+          <div className="w-full max-w-lg bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto playon-scroll">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#F4F5F7]">
+                Installer sur Samsung Smart TV (Tizen)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowSamsungGuide(false)}
+                className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs sm:text-sm text-[#9AA3B2]">
+              <div className="p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-2">
+                <p className="font-semibold text-[#FDBA74]">
+                  Option A — Navigateur Internet Samsung (Recommandé, sans PC)
+                </p>
+                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
+                  <li>
+                    Ouvrez l’application <strong className="text-[#F4F5F7]">Internet</strong> sur votre TV Samsung.
+                  </li>
+                  <li>
+                    Saisissez l’adresse TV ci-dessous (privilégiez le lien <strong className="text-[#F4F5F7]">HTTPS</strong> s’il est actif) :
+                  </li>
+                </ol>
+                {httpsTvUrl && (
+                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-white/10 text-xs">
+                    <span className="font-mono text-[#F4F5F7] truncate">{httpsTvUrl}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('modal-samsung-https', httpsTvUrl)}
+                      className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                    >
+                      {copiedKey === 'modal-samsung-https' ? (
+                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedKey === 'modal-samsung-https' ? 'Copié' : 'Copier HTTPS'}</span>
+                    </button>
+                  </div>
+                )}
+                {lanTvUrl && (
+                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-white/10 text-xs">
+                    <span className="font-mono text-[#F4F5F7] truncate">{lanTvUrl}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('modal-samsung-lan', lanTvUrl)}
+                      className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                    >
+                      {copiedKey === 'modal-samsung-lan' ? (
+                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedKey === 'modal-samsung-lan' ? 'Copié' : 'Copier Wi-Fi'}</span>
+                    </button>
+                  </div>
+                )}
+                <p className="leading-relaxed">
+                  Ajoutez la page aux <strong className="text-[#F4F5F7]">Favoris</strong> ou à l’<strong className="text-[#F4F5F7]">écran d’accueil</strong> de la TV, puis couplez avec le code à 6 chiffres.
+                </p>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-2">
+                <p className="font-semibold text-[#F4F5F7]">
+                  Option B — Icône native Smart Hub (Tizen .wgt)
+                </p>
+                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
+                  <li>
+                    Sur la TV Samsung, ouvrez <strong className="text-[#F4F5F7]">Apps</strong>, composez <strong className="text-[#F4F5F7]">12345</strong> avec la télécommande, activez <strong className="text-[#F4F5F7]">Developer Mode</strong> et indiquez l’IP de votre PC.
+                  </li>
+                  <li>
+                    Téléchargez le{' '}
+                    <a
+                      href={buildLocalPackHref('samsung-tv')}
+                      download
+                      className="text-[#FB923C] underline font-medium"
+                    >
+                      Pack Tizen (.zip)
+                    </a>{' '}
+                    et exécutez <code className="font-mono text-[#F4F5F7]">Install-Samsung-TV.ps1</code> (avec Tizen Studio installé).
+                  </li>
+                </ol>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1">
+                <p className="font-semibold text-[#F4F5F7]">
+                  Option C — Diffusion sans installation (DLNA / AirPlay 2)
+                </p>
+                <p className="leading-relaxed">
+                  Depuis votre téléphone ou PC, ouvrez <strong className="text-[#F4F5F7]">Cast / TV</strong> puis <strong className="text-[#F4F5F7]">Rechercher des téléviseurs</strong> sur le même Wi-Fi.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowSamsungGuide(false)}
               className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
             >
               Compris

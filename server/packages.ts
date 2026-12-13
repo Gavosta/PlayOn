@@ -7674,6 +7674,225 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
       };
     }
 
+    case 'samsung-tv': {
+      const root = `PlayOn-v${RELEASE_VERSION}-Samsung-SmartTV-Tizen`;
+      const primaryTvUrl = `${safePrimaryUrl}/?mode=tv`;
+      const lanTvUrl = `${safeLanUrl}/?mode=tv`;
+      const xmlSafeName = safeServerName
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+      const configXml = `<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="http://playon.local/SamsungTV" version="${RELEASE_VERSION}" viewmodes="maximized">
+  <tizen:application id="PlayOnTV01.PlayOnSamsungTV" package="PlayOnTV01" required_version="4.0"/>
+  <content src="index.html"/>
+  <feature name="http://tizen.org/feature/screen.size.normal.1080.1920"/>
+  <icon src="icon.svg"/>
+  <name>${xmlSafeName}</name>
+  <tizen:privilege name="http://tizen.org/privilege/internet"/>
+  <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+  <tizen:profile name="tv"/>
+  <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable" encryption="disable" install-location="auto" hwkey-event="enable"/>
+  <access origin="*" subdomains="true"/>
+</widget>
+`;
+
+      const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="playonGlow" x1="256" y1="88" x2="256" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="50%" stop-color="#FB923C" />
+      <stop offset="100%" stop-color="#FB7185" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#0B0D12" />
+  <path d="M256 96V168" stroke="url(#playonGlow)" stroke-width="34" stroke-linecap="round" />
+  <path d="M196 138C144 164 114 218 118 278C123 354 184 412 256 412C328 412 389 354 394 278C398 218 368 164 316 138" stroke="url(#playonGlow)" stroke-width="34" stroke-linecap="round" />
+  <path d="M224 214L312 268L224 322C217 326 208 321 208 313V223C208 215 217 210 224 214Z" fill="url(#playonGlow)" />
+</svg>
+`;
+
+      const indexHtml = `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${xmlSafeName} — Samsung Smart TV</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #090B10;
+      color: #F4F5F7;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    .box {
+      max-width: 720px;
+      padding: 40px;
+      border-radius: 24px;
+      background: #11151E;
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+    h1 { margin: 0 0 12px; font-size: 36px; color: #FB923C; }
+    p { margin: 8px 0; font-size: 20px; color: #9AA3B2; }
+    .url { font-family: monospace; color: #F4F5F7; margin: 18px 0; word-break: break-all; }
+    button {
+      margin-top: 18px;
+      padding: 14px 28px;
+      font-size: 20px;
+      font-weight: 700;
+      border: 0;
+      border-radius: 12px;
+      background: #FB923C;
+      color: #090B10;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>${xmlSafeName}</h1>
+    <p id="status">Connexion au serveur PlayOn TV...</p>
+    <p class="url" id="targetUrl">${primaryTvUrl}</p>
+    <button type="button" onclick="launchPlayOn()">Réessayer la connexion</button>
+  </div>
+  <script>
+    var urls = ${JSON.stringify(Array.from(new Set([primaryTvUrl, lanTvUrl])))};
+    try {
+      if (window.tizen && window.tizen.tvinputdevice) {
+        ['Return', 'MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaFastForward', 'MediaRewind'].forEach(function(k) {
+          try { window.tizen.tvinputdevice.registerKey(k); } catch (e) {}
+        });
+      }
+    } catch (e) {}
+
+    function launchPlayOn() {
+      var idx = 0;
+      function tryNext() {
+        if (idx >= urls.length) {
+          document.getElementById('status').textContent = 'Serveur PlayOn inaccessible sur ce réseau. Vérifiez que PlayOn Host Admin est lancé.';
+          return;
+        }
+        var target = urls[idx++];
+        document.getElementById('targetUrl').textContent = target;
+        try {
+          var health = target.replace(/\\/\\?mode=tv$/, '/api/health');
+          fetch(health, { mode: 'cors' })
+            .then(function(r) {
+              if (r.ok) window.location.replace(target);
+              else tryNext();
+            })
+            .catch(function() { tryNext(); });
+        } catch (e) {
+          window.location.replace(target);
+        }
+      }
+      tryNext();
+    }
+    setTimeout(launchPlayOn, 250);
+  </script>
+</body>
+</html>
+`;
+
+      const installPs1 = `# PlayOn Samsung Smart TV (Tizen OS) — Installation Smart Hub (.wgt)
+param(
+  [string]$TvIp = ""
+)
+$ErrorActionPreference = "Continue"
+Set-Location $PSScriptRoot
+
+Write-Host "=== PlayOn Samsung Smart TV (Tizen OS) v${RELEASE_VERSION} ===" -ForegroundColor Yellow
+Write-Host ""
+Write-Host "OPTION RAPIDE (sans PC ni Tizen Studio) :" -ForegroundColor Cyan
+Write-Host "  1. Ouvrez le navigateur 'Internet' sur votre TV Samsung."
+Write-Host "  2. Saisissez : ${primaryTvUrl}"
+Write-Host "     (ou sur le Wi-Fi local : ${lanTvUrl})"
+Write-Host "  3. Ajoutez la page aux Favoris / Ecran d'accueil Smart Hub."
+Write-Host ""
+Write-Host "OPTION TIZEN APP (.wgt via Mode Developpeur Samsung) :" -ForegroundColor Cyan
+
+$TizenExe = (Get-Command tizen -ErrorAction SilentlyContinue).Source
+if (-not $TizenExe) {
+  $Candidates = @(
+    "C:\\tizen-studio\\tools\\ide\\bin\\tizen.bat",
+    "$env:USERPROFILE\\tizen-studio\\tools\\ide\\bin\\tizen.bat"
+  )
+  $TizenExe = $Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+
+if (-not $TizenExe) {
+  Write-Warning "Tizen Studio CLI introuvable (C:\\tizen-studio)."
+  Write-Host "Pour installer l'icone sur Smart Hub, installez Tizen Studio + TV Extension," -ForegroundColor Gray
+  Write-Host "ou utilisez directement le navigateur Internet Samsung sur : ${primaryTvUrl}" -ForegroundColor Green
+  exit 0
+}
+
+$SdbExe = Join-Path (Split-Path (Split-Path (Split-Path $TizenExe -Parent) -Parent) -Parent) "sdb.exe"
+if (-not (Test-Path $SdbExe)) { $SdbExe = "sdb" }
+
+if (-not $TvIp) {
+  $TvIp = Read-Host "Entrez l'adresse IP locale de votre TV Samsung (ex: 192.168.1.50)"
+}
+if (-not $TvIp) { Write-Error "Adresse IP requise."; exit 1 }
+
+Write-Host "Connexion a la TV Samsung ($TvIp:26101)..." -ForegroundColor Cyan
+& $SdbExe connect "$TvIp:26101"
+
+Write-Host "Empaquetage et installation de l'application PlayOn TV..." -ForegroundColor Cyan
+& $TizenExe package -t wgt -- $PSScriptRoot
+$Wgt = Get-ChildItem -Path $PSScriptRoot -Filter "*.wgt" | Select-Object -First 1
+if ($Wgt) {
+  & $TizenExe install -n $Wgt.Name -t $TvIp
+  Write-Host "[OK] PlayOn TV installe sur votre Samsung Smart TV !" -ForegroundColor Green
+}
+`;
+
+      const releaseNotes = `# PlayOn Samsung Smart TV (Tizen OS) — Release v${RELEASE_VERSION}
+
+## Methode 1 : Sans installation ni PC (Recommandee)
+1. Ouvrez l'application **Internet** sur votre TV Samsung recente.
+2. Rendez-vous sur : \`${primaryTvUrl}\` (ou \`${lanTvUrl}\` sur le Wi-Fi de la maison).
+3. Ajoutez cette page aux **Favoris** ou a l'**ecran d'accueil Smart Hub** pour y acceder en 1 clic avec votre telecommande Samsung.
+
+## Methode 2 : Diffusion Wi-Fi directe (DLNA / AirPlay 2)
+- Depuis PlayOn sur iPhone, iPad, Android ou PC, ouvrez **Cast / TV** puis **Rechercher des televiseurs** (DLNA) ou **AirPlay** sur les modeles Samsung compatibles.
+
+## Methode 3 : Application Smart Hub (.wgt via Tizen Studio & Mode Developpeur)
+1. Sur votre TV Samsung, ouvrez **Apps**, tapez \`12345\` a la telecommande, activez **Developer Mode**, entrez l'IP de votre PC Windows puis redemarrez la TV.
+2. Installez **Tizen Studio** (avec *TV Extensions*) sur votre PC Windows.
+3. Executez \`Install-Samsung-TV.ps1\` pour empaqueter et envoyer \`PlayOn\` sur l'ecran d'accueil Samsung.
+`;
+
+      const entries = appendReleaseChecksums(
+        root,
+        [
+          { name: `${root}/config.xml`, content: configXml },
+          { name: `${root}/icon.svg`, content: iconSvg },
+          { name: `${root}/index.html`, content: indexHtml },
+          { name: `${root}/Install-Samsung-TV.ps1`, content: installPs1 },
+          { name: `${root}/server-config.json`, content: configJson },
+        ],
+        releaseNotes
+      );
+
+      return {
+        target: opts.target,
+        rootFolder: root,
+        filename: `PlayOn-v${RELEASE_VERSION}-Samsung-SmartTV-Tizen.zip`,
+        entries,
+        buffer: buildZipBuffer(entries),
+      };
+    }
+
     case 'google-cast': {
       const root = `PlayOn-v${RELEASE_VERSION}-Google-Cast`;
       const receiverHtml = buildCastReceiverHtml(safeServerName);
@@ -7874,6 +8093,16 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
         'Support telecommande D-pad, Play/Pause, Avance/Retour',
         'Script Windows Install-Firestick-Windows.ps1 sans ligne complexe',
         'Picture-in-Picture systeme lorsque le Fire TV / Google TV le prend en charge',
+      ],
+    },
+    {
+      target: 'samsung-tv',
+      minRequirements: 'Samsung Smart TV Tizen OS (2018 – 2026) · Navigateur TV ou Tizen Studio',
+      installFormat: 'Mode TV /?mode=tv + Pack Tizen Web App (config.xml + Install-Samsung-TV.ps1)',
+      compatibilityNotes: [
+        'Acces direct plein ecran sans PC via le navigateur Internet Samsung sur /?mode=tv',
+        'Code d’appairage TV a 6 chiffres, telecommande Samsung et favoris Smart Hub',
+        'Compatible DLNA & AirPlay 2 sans fil + projet Tizen .wgt inclus',
       ],
     },
     {

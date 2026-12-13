@@ -61,7 +61,7 @@ export function UpdateModal({
   const [applyMessage, setApplyMessage] = useState('');
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [guideDevice, setGuideDevice] = useState<
-    'windows-host' | 'windows-player' | 'macos' | 'android' | 'ios' | 'firetv'
+    'windows-host' | 'windows-player' | 'macos' | 'android' | 'ios' | 'firetv' | 'samsung-tv'
   >('windows-player');
 
   useEffect(() => {
@@ -875,7 +875,8 @@ export function UpdateModal({
                       ['macos', 'Apple Mac'],
                       ['android', 'Android'],
                       ['ios', 'iPhone / iPad'],
-                      ['firetv', 'Fire TV / TV'],
+                      ['firetv', 'Fire TV / Android TV'],
+                      ['samsung-tv', 'Samsung TV'],
                     ] as const
                   ).map(([id, label]) => (
                     <button
@@ -934,6 +935,13 @@ export function UpdateModal({
                       <li>Activez « Applications de sources inconnues » dans Paramètres → Ma Fire TV → Options développeurs.</li>
                       <li>Téléchargez PlayOn-FireStick-TV.apk via l’app Downloader (ou ouvrez /?mode=tv dans Silk).</li>
                       <li>Installez et couplez votre écran TV avec le code à 6 chiffres ou votre compte.</li>
+                    </>
+                  )}
+                  {guideDevice === 'samsung-tv' && (
+                    <>
+                      <li>Ouvrez le navigateur Internet de votre TV Samsung et saisissez l’URL HTTPS TV (/?mode=tv) affichée dans Applications.</li>
+                      <li>Ajoutez cette page aux Favoris / écran d’accueil Smart Hub puis couplez la TV avec le code à 6 chiffres.</li>
+                      <li>Pour installer une icône Tizen native (.wgt), téléchargez le Pack Tizen dans Applications et utilisez Install-Samsung-TV.ps1.</li>
                     </>
                   )}
                 </ol>

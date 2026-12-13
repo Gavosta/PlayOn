@@ -3,10 +3,13 @@ import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
   Camera,
+  Check,
+  Copy,
   Download,
   ExternalLink,
   ImageUp,
   QrCode,
+  Tv,
   X,
 } from 'lucide-react';
 import type { NetworkStatus } from '../types/media';
@@ -364,10 +367,11 @@ export function ServerConnectionQrPanel({
   compact?: boolean;
   onConnectUrl?: (parsed: ParsedPlayOnQr) => void;
 }) {
-  const [qrMode, setQrMode] = useState<'auto-os' | 'browser'>('auto-os');
+  const [qrMode, setQrMode] = useState<'auto-os' | 'browser' | 'tv'>('auto-os');
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [copiedKey, setCopiedKey] = useState('');
 
-  const { autoOsQrUrl, browserQrUrl } = useMemo(() => {
+  const { autoOsQrUrl, browserQrUrl, tvQrUrl, httpsTvUrl, lanTvUrl } = useMemo(() => {
     const windowOrigin =
       typeof window !== 'undefined' ? sanitizeHttpOrigin(getPlayOnServerOrigin()) : '';
     const isLoopback = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(windowOrigin);
@@ -393,10 +397,22 @@ export function ServerConnectionQrPanel({
     return {
       autoOsQrUrl: preferredBase ? `${preferredBase}/install?${installParams.toString()}` : '',
       browserQrUrl: preferredBase ? `${preferredBase}/?mode=client` : '',
+      tvQrUrl: preferredBase ? `${preferredBase}/?mode=tv` : '',
+      httpsTvUrl: httpsTargetBase ? `${httpsTargetBase}/?mode=tv` : '',
+      lanTvUrl: lanOrigin ? `${lanOrigin}/?mode=tv` : '',
     };
   }, [network]);
 
-  const activeQrValue = qrMode === 'auto-os' ? autoOsQrUrl : browserQrUrl;
+  const activeQrValue =
+    qrMode === 'auto-os' ? autoOsQrUrl : qrMode === 'tv' ? tvQrUrl : browserQrUrl;
+
+  const copyUrl = (key: string, value: string) => {
+    if (!value) return;
+    navigator.clipboard?.writeText(value).then(() => {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 1800);
+    });
+  };
 
   return (
     <section
@@ -404,8 +420,8 @@ export function ServerConnectionQrPanel({
         compact ? 'p-3.5 sm:p-4 space-y-3.5' : 'p-4 sm:p-6 space-y-4'
       }`}
     >
-      {/* 2-Tab Selector: Auto-OS vs Browser QR */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
+      {/* 3-Tab Selector: Auto-OS vs Browser vs Mode TV */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
         <button
           type="button"
           onClick={() => setQrMode('auto-os')}
@@ -430,6 +446,18 @@ export function ServerConnectionQrPanel({
           <ExternalLink className="w-3.5 h-3.5 shrink-0" />
           <span>Lien Navigateur</span>
         </button>
+        <button
+          type="button"
+          onClick={() => setQrMode('tv')}
+          className={`flex items-center justify-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
+            qrMode === 'tv'
+              ? 'playon-btn-primary'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <Tv className="w-3.5 h-3.5 shrink-0" />
+          <span>Mode TV (Samsung / TV)</span>
+        </button>
       </div>
 
       {/* Always-visible QR Code */}
@@ -440,9 +468,65 @@ export function ServerConnectionQrPanel({
           alt={
             qrMode === 'auto-os'
               ? 'Code QR Auto-OS PlayOn'
-              : 'Code QR Lien Navigateur PlayOn'
+              : qrMode === 'tv'
+                ? 'Code QR Mode TV PlayOn'
+                : 'Code QR Lien Navigateur PlayOn'
           }
         />
+
+        {!compact && (
+          <div className="w-full max-w-2xl grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.06] min-w-0">
+              <div className="min-w-0">
+                <p className="text-[10px] uppercase tracking-wider text-[#9AA3B2]">
+                  HTTPS TV (Externe / Smart TV)
+                </p>
+                <p className="font-mono text-[#F4F5F7] truncate">
+                  {httpsTvUrl || 'Tunnel HTTPS non actif (voir onglet Réseau)'}
+                </p>
+              </div>
+              {httpsTvUrl && (
+                <button
+                  type="button"
+                  onClick={() => copyUrl('qr-https-tv', httpsTvUrl)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#171C28] border border-white/10 text-[#FDBA74] shrink-0 cursor-pointer"
+                >
+                  {copiedKey === 'qr-https-tv' ? (
+                    <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedKey === 'qr-https-tv' ? 'Copié' : 'Copier'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.06] min-w-0">
+              <div className="min-w-0">
+                <p className="text-[10px] uppercase tracking-wider text-[#9AA3B2]">
+                  Wi-Fi Local TV (LAN)
+                </p>
+                <p className="font-mono text-[#F4F5F7] truncate">
+                  {lanTvUrl || activeQrValue}
+                </p>
+              </div>
+              {(lanTvUrl || activeQrValue) && (
+                <button
+                  type="button"
+                  onClick={() => copyUrl('qr-lan-tv', lanTvUrl || activeQrValue)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#171C28] border border-white/10 text-[#FDBA74] shrink-0 cursor-pointer"
+                >
+                  {copiedKey === 'qr-lan-tv' ? (
+                    <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedKey === 'qr-lan-tv' ? 'Copié' : 'Copier'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {onConnectUrl && (
           <div className="w-full max-w-xl space-y-2 flex flex-col items-center">

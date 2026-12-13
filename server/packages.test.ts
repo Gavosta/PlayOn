@@ -93,4 +93,30 @@ describe('Windows Host Admin package', () => {
   });
 });
 
+describe('Samsung Smart TV (Tizen) package', () => {
+  it('generates valid Tizen Web App manifest, TV mode launcher, and installer script', () => {
+    const built = buildPackageDetails({
+      target: 'samsung-tv',
+      serverUrl: 'https://tv.playon.example',
+      lanUrl: 'http://192.168.1.25:3000',
+      externalUrl: 'https://tv.playon.example',
+      serverName: 'PlayOn',
+    });
+
+    const configXml = built.entries.find((e) => e.name.endsWith('/config.xml'))?.content;
+    const indexHtml = built.entries.find((e) => e.name.endsWith('/index.html'))?.content;
+    const installPs1 = built.entries.find((e) => e.name.endsWith('/Install-Samsung-TV.ps1'))?.content;
+
+    assert.ok(configXml);
+    assert.ok(indexHtml);
+    assert.ok(installPs1);
+    assert.match(configXml, /<tizen:profile name="tv"\/>/);
+    assert.match(configXml, /<tizen:privilege name="http:\/\/tizen\.org\/privilege\/tv\.inputdevice"\/>/);
+    assert.match(indexHtml, /https:\/\/tv\.playon\.example\/\?mode=tv/);
+    assert.match(indexHtml, /http:\/\/192\.168\.1\.25:3000\/\?mode=tv/);
+    assert.match(installPs1, /\$TizenExe package -t wgt/);
+  });
+});
+
+
 
