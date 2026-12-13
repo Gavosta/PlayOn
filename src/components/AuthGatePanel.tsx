@@ -17,6 +17,49 @@ import {
 } from './QrCodeTools';
 import { PlayOnWordmark } from './PlayOnBrand';
 
+const REMEMBERED_LOGIN_STORAGE_KEY = 'playon_remembered_login_v1';
+
+interface RememberedLoginPayload {
+  name: string;
+  password: string;
+}
+
+function loadRememberedLogin(): RememberedLoginPayload | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = window.localStorage.getItem(REMEMBERED_LOGIN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RememberedLoginPayload>;
+    if (typeof parsed.name === 'string' && typeof parsed.password === 'string') {
+      return { name: parsed.name, password: parsed.password };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveRememberedLogin(name: string, password: string): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(
+      REMEMBERED_LOGIN_STORAGE_KEY,
+      JSON.stringify({ name, password })
+    );
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function clearRememberedLogin(): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.removeItem(REMEMBERED_LOGIN_STORAGE_KEY);
+  } catch {
+    // Ignore storage error
+  }
+}
+
 interface AuthGatePanelProps {
   hasAdmin: boolean;
   canClaimOwnerAdmin?: boolean;
@@ -57,12 +100,15 @@ export function AuthGatePanel({
     label?: string;
     serverName?: string;
   } | null>(null);
-  const [username, setUsername] = useState('');
+
+  const [initialRemembered] = useState<RememberedLoginPayload | null>(() => loadRememberedLogin());
+  const [loginName, setLoginName] = useState(() => initialRemembered?.name || '');
+  const [loginPassword, setLoginPassword] = useState(() => initialRemembered?.password || '');
+  const [rememberCredentials, setRememberCredentials] = useState(() => Boolean(initialRemembered));
+
   const [displayName, setDisplayName] = useState('');
-  const [password, setPassword] = useState('');
+  const [registerPassword, setRegisterPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [profilePin, setProfilePin] = useState('');
-  const [showProfilePin, setShowProfilePin] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [qrConnectStatus, setQrConnectStatus] = useState('');
@@ -146,20 +192,31 @@ export function AuthGatePanel({
 
       const device = getClientDeviceMeta();
       const cleanedCode = inviteCode.trim().toUpperCase();
+      const activeName = (mode === 'login' ? loginName : displayName).trim();
+      const activePassword = mode === 'login' ? loginPassword : registerPassword;
 
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username,
-          displayName: displayName || username,
-          password,
-          deviceId: device.deviceId,
-          deviceName: device.deviceName,
-          deviceType: device.deviceType,
-          ...(mode === 'register' && profilePin.trim() ? { pin: profilePin.trim() } : {}),
-          ...(mode === 'register' && cleanedCode ? { inviteCode: cleanedCode } : {}),
-        }),
+        body: JSON.stringify(
+          mode === 'login'
+            ? {
+                identifier: activeName,
+                username: activeName,
+                password: activePassword,
+                deviceId: device.deviceId,
+                deviceName: device.deviceName,
+                deviceType: device.deviceType,
+              }
+            : {
+                displayName: activeName,
+                password: activePassword,
+                deviceId: device.deviceId,
+                deviceName: device.deviceName,
+                deviceType: device.deviceType,
+                ...(mode === 'register' && cleanedCode ? { inviteCode: cleanedCode } : {}),
+              }
+        ),
       });
       const data = (await res.json()) as {
         user?: PublicUser;
@@ -171,6 +228,15 @@ export function AuthGatePanel({
         setError(data.error || 'Authentification refusée.');
         return;
       }
+
+      if (mode === 'login') {
+        if (rememberCredentials) {
+          saveRememberedLogin(activeName, activePassword);
+        } else {
+          clearRememberedLogin();
+        }
+      }
+
       onAuthenticated(data.user, data.token);
     } catch {
       setError('Impossible de joindre le serveur.');
@@ -204,15 +270,15 @@ export function AuthGatePanel({
               {mode === 'claim'
                 ? 'Compte principal du foyer'
                 : mode === 'register'
-                  ? 'Créer ou rejoindre le foyer'
+                  ? 'Créer un compte'
                   : `Connexion · ${(serverName || 'PlayOn').replace(/\s*Windows\s*Host\b/gi, '').trim() || 'PlayOn'}`}
             </h1>
             <p className="text-xs text-[#9AA3B2] leading-relaxed">
               {mode === 'claim'
-                ? 'Créez le compte principal du foyer (Hôte Admin) pour activer votre serveur et accéder obligatoirement au streaming.'
+                ? 'Créez le compte principal du foyer (Hôte Admin) pour activer votre serveur et accéder au streaming.'
                 : mode === 'register'
-                  ? 'Connectez-vous avec votre code unique et compte foyer.'
-                  : 'Connexion obligatoire au compte principal du foyer avant d’accéder au service de streaming.'}
+                  ? 'Entrez votre nom affiché, votre mot de passe et le code unique pour accéder au serveur.'
+                  : 'Connectez-vous avec votre nom et votre mot de passe pour accéder au streaming.'}
             </p>
           </div>
 
@@ -273,10 +339,91 @@ export function AuthGatePanel({
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
+        {mode === 'login' ? (
+          <div className="space-y-1.5">
+            <label htmlFor="auth-login-name" className="block text-xs font-medium text-[#9AA3B2]">
+              Nom
+            </label>
+            <input
+              id="auth-login-name"
+              type="text"
+              required
+              minLength={2}
+              maxLength={48}
+              autoComplete="username"
+              value={loginName}
+              onChange={(e) => setLoginName(e.target.value)}
+              placeholder="ex. Julien"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+            />
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <label htmlFor="auth-display" className="block text-xs font-medium text-[#9AA3B2]">
+              Nom affiché
+            </label>
+            <input
+              id="auth-display"
+              type="text"
+              required
+              minLength={2}
+              maxLength={48}
+              autoComplete="name"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="ex. Julien"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+            />
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <label htmlFor="auth-password" className="block text-xs font-medium text-[#9AA3B2]">
+            Mot de passe (minimum 6 caractères)
+          </label>
+          <div className="relative">
+            <input
+              id="auth-password"
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={6}
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              value={mode === 'login' ? loginPassword : registerPassword}
+              onChange={(e) =>
+                mode === 'login'
+                  ? setLoginPassword(e.target.value)
+                  : setRegisterPassword(e.target.value)
+              }
+              placeholder="••••••••"
+              className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+              title={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+              className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg cursor-pointer transition-colors ${
+                showPassword ? 'text-[#FB923C]' : 'text-[#9AA3B2] hover:text-[#FDBA74]'
+              }`}
+            >
+              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-[#9AA3B2] hover:text-[#D1D5DB] cursor-pointer select-none pt-0.5">
+            <input
+              type="checkbox"
+              checked={showPassword}
+              onChange={(e) => setShowPassword(e.target.checked)}
+              className="accent-[#FB923C] w-3.5 h-3.5 rounded shrink-0"
+            />
+            <span>Afficher le mot de passe en écrivant</span>
+          </label>
+        </div>
+
         {mode === 'register' && (
           <div className="space-y-1.5">
             <label htmlFor="auth-invite-code" className="block text-xs font-medium text-[#9AA3B2]">
-              Code unique relié au serveur{' '}
+              Code unique pour avoir accès au serveur{' '}
               {requireInviteCode || !allowSelfRegistration ? '(requis)' : '(recommandé)'}
             </label>
             <div className="relative">
@@ -313,94 +460,22 @@ export function AuthGatePanel({
           </div>
         )}
 
-        <div className="space-y-1.5">
-          <label htmlFor="auth-username" className="block text-xs font-medium text-[#9AA3B2]">
-            Identifiant du compte foyer
-          </label>
-          <input
-            id="auth-username"
-            type="text"
-            required
-            minLength={3}
-            maxLength={32}
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder="ex. julien.martin"
-            className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-          />
-        </div>
-
-        {(mode === 'register' || mode === 'claim') && (
-          <div className="space-y-1.5">
-            <label htmlFor="auth-display" className="block text-xs font-medium text-[#9AA3B2]">
-              Prénom / Nom affiché
-            </label>
+        {mode === 'login' && (
+          <label className="flex items-center gap-2.5 text-xs text-[#D1D5DB] cursor-pointer select-none">
             <input
-              id="auth-display"
-              type="text"
-              maxLength={48}
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="ex. Julien"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              type="checkbox"
+              checked={rememberCredentials}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setRememberCredentials(checked);
+                if (!checked) {
+                  clearRememberedLogin();
+                }
+              }}
+              className="accent-[#FB923C] w-4 h-4 rounded shrink-0"
             />
-          </div>
-        )}
-
-        <div className="space-y-1.5">
-          <label htmlFor="auth-password" className="block text-xs font-medium text-[#9AA3B2]">
-            Mot de passe (minimum 6 caractères)
+            <span>Mémoriser le nom et le mot de passe</span>
           </label>
-          <div className="relative">
-            <input
-              id="auth-password"
-              type={showPassword ? 'text' : 'password'}
-              required
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassword((prev) => !prev)}
-              aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
-              title={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
-            >
-              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            </button>
-          </div>
-        </div>
-
-        {mode === 'register' && (
-          <div className="space-y-1.5">
-            <label htmlFor="auth-pin" className="block text-xs font-medium text-[#9AA3B2]">
-              Code NIP du profil (optionnel · 4 à 12 caractères)
-            </label>
-            <div className="relative">
-              <input
-                id="auth-pin"
-                type={showProfilePin ? 'text' : 'password'}
-                inputMode="numeric"
-                maxLength={12}
-                value={profilePin}
-                onChange={(e) => setProfilePin(e.target.value)}
-                placeholder="Laissez vide si aucun NIP désiré"
-                className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-              />
-              <button
-                type="button"
-                onClick={() => setShowProfilePin((prev) => !prev)}
-                aria-label={showProfilePin ? 'Masquer le code NIP' : 'Afficher le code NIP'}
-                title={showProfilePin ? 'Masquer le code NIP' : 'Afficher le code NIP'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
-              >
-                {showProfilePin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
         )}
 
         {error && <p className="text-xs text-[#EF4444]">{error}</p>}
@@ -416,7 +491,7 @@ export function AuthGatePanel({
               ? 'Activer le compte principal du foyer'
               : mode === 'register'
                 ? 'Créer et accéder au streaming'
-                : 'Se connecter au foyer'}
+                : 'Se connecter'}
         </button>
       </form>
 

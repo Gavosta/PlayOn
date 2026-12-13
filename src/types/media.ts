@@ -133,6 +133,18 @@ export interface AdminAnnouncement {
   createdAt: number;
   expiresAt: number | null;
   createdBy: string;
+  kind?: 'manual' | 'system-restart';
+  restartAt?: number | null;
+  countdownSeconds?: number;
+}
+
+export interface PendingServerRestart {
+  id: string;
+  reason: 'manual' | 'scheduled';
+  startedAt: number;
+  restartAt: number;
+  leadSeconds: number;
+  message: string;
 }
 
 export interface TunnelStatus {
@@ -576,3 +588,23 @@ export interface AdminDashboardStats {
   ram?: AdminRamStats;
   storageDisks?: AdminStorageDisk[];
 }
+
+export interface ScheduledTaskConfig {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  intervalMinutes: number;
+  lastRunAt: string | null;
+  lastRunStatus: string | null;
+  nextRunAt: string | null;
+}
+
+export interface SystemScheduleSettings {
+  restartSchedule: ScheduledTaskConfig;
+  catalogSyncSchedule: ScheduledTaskConfig;
+  announceBeforeRestart: boolean;
+  pendingRestart?: PendingServerRestart | null;
+  serverTimeIso?: string;
+  serverStartedAtIso?: string;
+}
+

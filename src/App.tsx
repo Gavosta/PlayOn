@@ -2141,7 +2141,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 py-5 sm:py-8 space-y-8 sm:space-y-10">
+        <main className="flex-1 min-w-0 w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 py-5 sm:py-8 space-y-8 sm:space-y-10">
           <DeferredNetworkPrivacyView
             authState={authState}
             authChecked={authChecked}
@@ -2430,7 +2430,7 @@ export default function App() {
         )}
       </header>
 
-      <main className="flex-1 w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 py-4 sm:py-6 md:py-8 space-y-6 sm:space-y-8">
+      <main className="flex-1 min-w-0 w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 py-4 sm:py-6 md:py-8 space-y-6 sm:space-y-8">
         {permissionNotice && (
           <div className="rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/35 px-4 py-3 flex items-center justify-between gap-3 text-xs text-[#FCA5A5]">
             <span>{permissionNotice}</span>

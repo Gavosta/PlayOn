@@ -20,6 +20,13 @@ interface ApplyStatusPayload {
   progress: number;
   message: string;
   version: string;
+  lastUpdateError?: string;
+}
+
+interface HealthBaseline {
+  pid?: number;
+  startedAt?: number;
+  version?: string;
 }
 
 export function HostRemoteUpdateCard({
@@ -72,6 +79,21 @@ export function HostRemoteUpdateCard({
       return null;
     }
   };
+
+  const readHealthBaseline = useCallback(async (): Promise<HealthBaseline> => {
+    try {
+      const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return {};
+      const data = (await res.json().catch(() => ({}))) as HealthBaseline;
+      return {
+        pid: typeof data.pid === 'number' ? data.pid : undefined,
+        startedAt: typeof data.startedAt === 'number' ? data.startedAt : undefined,
+        version: typeof data.version === 'string' ? data.version : undefined,
+      };
+    } catch {
+      return {};
+    }
+  }, []);
 
   const checkUpdates = useCallback(
     async (force = false) => {
@@ -168,22 +190,47 @@ export function HostRemoteUpdateCard({
   );
 
   const waitForHostRestart = useCallback(
-    async (targetVersionLabel: string, mode: 'update' | 'restart' = 'update') => {
+    async (
+      targetVersionLabel: string,
+      mode: 'update' | 'restart' = 'update',
+      delaySeconds = 0,
+      baseline: HealthBaseline = {}
+    ) => {
       if (!mountedRef.current) return;
       setPhase('reloading');
       setProgress(100);
+      const leadMs = Math.max(0, delaySeconds * 1000);
       setMessage(
         mode === 'restart'
-          ? 'Redémarrage du serveur Host en cours… reconnexion automatique...'
+          ? leadMs > 0
+            ? `Annonce de ${delaySeconds} secondes diffusée. Redémarrage du serveur Host dans ${delaySeconds} s…`
+            : 'Redémarrage du serveur Host en cours… reconnexion automatique...'
           : 'Fermeture de PlayOn et de ses processus, installation dans le profil Windows, puis redémarrage de l’hôte…'
       );
 
-      const cleanTargetVer = targetVersionLabel.replace(/^v/i, '').trim();
+      const verMatch = targetVersionLabel.match(/(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)/);
+      const cleanTargetVer = verMatch ? verMatch[1] : '';
       const startedAt = Date.now();
       let sawOffline = false;
+      let stillSameInstance = false;
+
+      if (leadMs > 0) {
+        const countdownEnd = startedAt + leadMs;
+        while (mountedRef.current && Date.now() < countdownEnd) {
+          const remainingSec = Math.max(1, Math.ceil((countdownEnd - Date.now()) / 1000));
+          setMessage(
+            `Annonce de ${delaySeconds} secondes diffusée. Redémarrage du serveur Host dans ${remainingSec} s…`
+          );
+          await new Promise((resolve) => setTimeout(resolve, 450));
+        }
+        if (!mountedRef.current) return;
+        setMessage('Redémarrage du serveur Host en cours… reconnexion automatique...');
+      }
+
       await new Promise((resolve) => setTimeout(resolve, 2500));
 
-      while (mountedRef.current && Date.now() - startedAt < 120_000) {
+      const maxWaitMs = mode === 'update' ? 140_000 : 95_000;
+      while (mountedRef.current && Date.now() - startedAt < leadMs + maxWaitMs) {
         try {
           const probeCtrl = new AbortController();
           const probeTimer = setTimeout(() => probeCtrl.abort(), 4500);
@@ -193,12 +240,33 @@ export function HostRemoteUpdateCard({
               signal: probeCtrl.signal,
             });
             if (res.ok) {
-              const health = (await res.json()) as { version?: string };
+              const health = (await res.json()) as {
+                version?: string;
+                pid?: number;
+                startedAt?: number;
+              };
               const elapsed = Date.now() - startedAt;
+              const hasNewBoot = Boolean(
+                (baseline.startedAt &&
+                  typeof health.startedAt === 'number' &&
+                  health.startedAt !== baseline.startedAt) ||
+                  (baseline.pid && typeof health.pid === 'number' && health.pid !== baseline.pid)
+              );
+              const hasBaselineIdentity = Boolean(baseline.startedAt || baseline.pid);
+              stillSameInstance =
+                hasBaselineIdentity &&
+                !hasNewBoot &&
+                (!baseline.startedAt || health.startedAt === baseline.startedAt) &&
+                (!baseline.pid || health.pid === baseline.pid);
+
               const versionMatched =
                 mode === 'restart'
-                  ? sawOffline || elapsed > 5000
-                  : !cleanTargetVer || health.version === cleanTargetVer;
+                  ? sawOffline || hasNewBoot || (!hasBaselineIdentity && elapsed > leadMs + 5000)
+                  : cleanTargetVer
+                    ? health.version === cleanTargetVer &&
+                      (baseline.version !== cleanTargetVer || sawOffline || hasNewBoot)
+                    : sawOffline || hasNewBoot;
+
               if (versionMatched) {
                 setPhase('done');
                 setMessage(
@@ -213,17 +281,48 @@ export function HostRemoteUpdateCard({
                 }, 900);
                 return;
               }
-              if (
+
+              // Fail early ONLY if a brand-new server process booted yet still reports the old version,
+              // or after waiting a generous window for Windows Inno Setup (/VERYSILENT) to complete.
+              const rebootedIntoOldVersion =
                 mode === 'update' &&
                 cleanTargetVer &&
                 health.version &&
                 health.version !== cleanTargetVer &&
-                elapsed > 25_000
-              ) {
+                hasNewBoot &&
+                elapsed > 15_000;
+              const timedOutOnOldVersion =
+                mode === 'update' &&
+                cleanTargetVer &&
+                health.version &&
+                health.version !== cleanTargetVer &&
+                elapsed > 95_000;
+
+              if (rebootedIntoOldVersion || timedOutOnOldVersion) {
+                let errorDetail = '';
+                try {
+                  const stHeaders: Record<string, string> = {};
+                  if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
+                  const stRes = await fetch('/api/updates/apply/status', {
+                    headers: stHeaders,
+                    cache: 'no-store',
+                  });
+                  if (stRes.ok) {
+                    const stJson = (await stRes.json().catch(() => null)) as ApplyStatusPayload | null;
+                    if (stJson?.lastUpdateError) {
+                      errorDetail = ` (${stJson.lastUpdateError})`;
+                    } else if (stJson?.state === 'error' && stJson.message) {
+                      errorDetail = ` (${stJson.message})`;
+                    }
+                  }
+                } catch {
+                  // Ignore error detail probe failure
+                }
+
                 setPhase('error');
                 setProgress(0);
                 setMessage(
-                  `L’hôte répond encore en v${health.version}; la mise à jour v${cleanTargetVer} n’a pas été confirmée. Vérifiez l’installation sur le PC hôte, puis réessayez.`
+                  `L’hôte répond encore en v${health.version}; la mise à jour v${cleanTargetVer} n’a pas été confirmée${errorDetail}. Vérifiez l’installation sur le PC hôte, puis réessayez.`
                 );
                 return;
               }
@@ -233,7 +332,7 @@ export function HostRemoteUpdateCard({
           }
         } catch {
           sawOffline = true;
-          // Host restarting during in-place file replacement / reboot
+          stillSameInstance = false;
         }
         await new Promise((resolve) => setTimeout(resolve, 1400));
       }
@@ -242,23 +341,33 @@ export function HostRemoteUpdateCard({
         const isQuickTunnel =
           typeof window !== 'undefined' &&
           window.location.hostname.toLowerCase().endsWith('.trycloudflare.com');
+        if (mode === 'restart' && stillSameInstance && !sawOffline) {
+          setPhase('error');
+          setProgress(0);
+          setMessage(
+            'Le serveur répond toujours avec la même instance et n’a pas redémarré. Vérifiez les permissions du processus hôte.'
+          );
+          return;
+        }
         setPhase(mode === 'restart' ? 'done' : 'error');
+        if (mode === 'update') setProgress(0);
         setMessage(
           isQuickTunnel
-            ? 'Mise à jour déclenchée, mais impossible de la confirmer. Vérifiez le PC hôte et récupérez la nouvelle adresse HTTPS dans PlayOn Host Admin après le redémarrage.'
+            ? 'Opération déclenchée, mais le tunnel HTTPS rapide a peut-être changé d’adresse. Vérifiez PlayOn Host Admin après le redémarrage.'
             : mode === 'restart'
               ? 'Redémarrage envoyé au serveur Host. Rechargez la page si l’interface met quelques secondes à revenir.'
               : 'Impossible de confirmer la mise à jour. Vérifiez que l’installation s’est terminée sur le PC hôte, puis réessayez.'
         );
       }
     },
-    [checkUpdates, onUpdated]
+    [authToken, checkUpdates, onUpdated]
   );
 
   const handleRestartServer = async () => {
     setPhase('reloading');
     setProgress(40);
     setMessage('Envoi de la commande de redémarrage au serveur Host...');
+    const baseline = await readHealthBaseline();
 
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -271,7 +380,12 @@ export function HostRemoteUpdateCard({
         body: JSON.stringify({}),
       });
       const raw = await res.text();
-      const payload = parseJsonText<{ ok?: boolean; message?: string; error?: string }>(raw);
+      const payload = parseJsonText<{
+        ok?: boolean;
+        delaySeconds?: number;
+        message?: string;
+        error?: string;
+      }>(raw);
 
       if (!res.ok) {
         setPhase('error');
@@ -288,10 +402,15 @@ export function HostRemoteUpdateCard({
 
       setProgress(100);
       setMessage(payload?.message || 'Redémarrage du serveur Host en cours...');
-      await waitForHostRestart(status?.currentVersion || '', 'restart');
+      await waitForHostRestart(
+        status?.currentVersion || '',
+        'restart',
+        typeof payload?.delaySeconds === 'number' ? payload.delaySeconds : 0,
+        baseline
+      );
     } catch {
       // Connection dropped immediately while server exited to restart
-      await waitForHostRestart(status?.currentVersion || '', 'restart');
+      await waitForHostRestart(status?.currentVersion || '', 'restart', 0, baseline);
     }
   };
 
@@ -299,6 +418,7 @@ export function HostRemoteUpdateCard({
     setPhase('downloading');
     setProgress(10);
     setMessage('Connexion au serveur Host pour lancer la mise à jour silencieuse...');
+    const baseline = await readHealthBaseline();
 
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -409,8 +529,8 @@ export function HostRemoteUpdateCard({
           }
           if (!stRes.ok) {
             consecutiveErrors += 1;
-            if ((stRes.status >= 502 && lastKnownProgress >= 85) || consecutiveErrors >= 4) {
-              await waitForHostRestart(status?.latestVersion || '', 'update');
+            if ((stRes.status >= 502 && lastKnownProgress >= 85) || consecutiveErrors >= 3) {
+              await waitForHostRestart(status?.latestVersion || '', 'update', 0, baseline);
               return;
             }
             continue;
@@ -420,7 +540,7 @@ export function HostRemoteUpdateCard({
           if (!st) {
             consecutiveErrors += 1;
             if (consecutiveErrors >= 3) {
-              await waitForHostRestart(status?.latestVersion || '', 'update');
+              await waitForHostRestart(status?.latestVersion || '', 'update', 0, baseline);
               return;
             }
             continue;
@@ -432,11 +552,22 @@ export function HostRemoteUpdateCard({
           setMessage(st.message || '');
           if (st.state === 'installing') {
             setPhase('installing');
-            await waitForHostRestart(st.version || status?.latestVersion || '', 'update');
+            await waitForHostRestart(
+              st.version || status?.latestVersion || '',
+              'update',
+              0,
+              baseline
+            );
             return;
           }
           if (st.state === 'error') {
             setPhase('error');
+            setProgress(0);
+            setMessage(
+              st.lastUpdateError && !st.message.includes(st.lastUpdateError)
+                ? `${st.message} (${st.lastUpdateError})`
+                : st.message
+            );
             return;
           }
           if (st.state === 'manual') {
@@ -449,8 +580,8 @@ export function HostRemoteUpdateCard({
           }
         } catch {
           consecutiveErrors += 1;
-          if (lastKnownProgress >= 85 || consecutiveErrors >= 4) {
-            await waitForHostRestart(status?.latestVersion || '', 'update');
+          if (lastKnownProgress >= 85 || consecutiveErrors >= 3) {
+            await waitForHostRestart(status?.latestVersion || '', 'update', 0, baseline);
             return;
           }
         } finally {
@@ -464,7 +595,7 @@ export function HostRemoteUpdateCard({
     }
   };
 
-  const handleUploadPackage = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleUploadPackage = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
@@ -479,6 +610,7 @@ export function HostRemoteUpdateCard({
     setPhase('uploading');
     setProgress(2);
     setMessage(`Envoi de « ${file.name} » vers le serveur Host...`);
+    const baseline = await readHealthBaseline();
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/updates/apply-upload?filename=${encodeURIComponent(file.name)}`);
@@ -510,7 +642,7 @@ export function HostRemoteUpdateCard({
           parsed.message ||
             'Paquet reçu. Remplacement silencieux des fichiers et redémarrage du Host...'
         );
-        void waitForHostRestart(file.name, 'update');
+        void waitForHostRestart(file.name, 'update', 0, baseline);
       } else {
         setPhase('error');
         setProgress(0);
@@ -607,7 +739,9 @@ export function HostRemoteUpdateCard({
               ? 'bg-[#EF4444]/10 border-[#EF4444]/30'
               : phase === 'done'
                 ? 'bg-[#22C55E]/10 border-[#22C55E]/30'
-                : 'bg-[#090B10] border-white/[0.08]'
+                : phase === 'manual'
+                  ? 'bg-[#FB923C]/10 border-[#FB923C]/30'
+                  : 'bg-[#090B10] border-white/[0.08]'
           }`}
         >
           <div className="flex items-center justify-between gap-3">
@@ -666,7 +800,9 @@ export function HostRemoteUpdateCard({
           ref={fileInputRef}
           type="file"
           accept=".exe,.zip"
-          onChange={handleUploadPackage}
+          onChange={(e) => {
+            void handleUploadPackage(e);
+          }}
           className="hidden"
         />
         <button

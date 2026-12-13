@@ -134,6 +134,17 @@ function getImageMimeType(filePath: string): string {
       return 'image/png';
     case '.webp':
       return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    case '.avif':
+      return 'image/avif';
+    case '.bmp':
+      return 'image/bmp';
+    case '.svg':
+      return 'image/svg+xml';
+    case '.tif':
+    case '.tiff':
+      return 'image/tiff';
     default:
       return 'image/jpeg';
   }
@@ -341,17 +352,44 @@ async function writeOneUpdate(
   const token = crypto.randomUUID();
   const stagedPath = path.join(path.dirname(update.filePath), `.playon-${token}${ext}`);
   const backupPath = path.join(path.dirname(update.filePath), `.playon-backup-${token}${ext}`);
+  let normalizedCoverPath: string | undefined;
 
   try {
-    const args = await buildFfmpegArgs(update, stagedPath, options);
+    let effectiveUpdate = update;
+    if (update.coverChanged && update.coverPath && ext.toLowerCase() !== '.mkv') {
+      const coverExt = path.extname(update.coverPath).toLowerCase();
+      const containerFriendlyCoverExts = new Set(['.jpg', '.jpeg', '.png']);
+      if (!containerFriendlyCoverExts.has(coverExt) && !options.runFfmpeg && options.ffmpegPath) {
+        normalizedCoverPath = path.join(path.dirname(update.filePath), `.playon-cover-${token}.jpg`);
+        await runFfmpeg(options.ffmpegPath, [
+          '-nostdin',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-y',
+          '-i',
+          update.coverPath,
+          '-frames:v',
+          '1',
+          '-q:v',
+          '2',
+          '-f',
+          'image2',
+          normalizedCoverPath,
+        ]);
+        effectiveUpdate = { ...update, coverPath: normalizedCoverPath };
+      }
+    }
+
+    const args = await buildFfmpegArgs(effectiveUpdate, stagedPath, options);
     await (options.runFfmpeg || ((ffmpegArgs) => runFfmpeg(options.ffmpegPath, ffmpegArgs)))(args);
     if (!fs.existsSync(stagedPath) || fs.statSync(stagedPath).size === 0) {
       throw new Error('FFmpeg n’a pas créé de fichier source modifié valide.');
     }
     if (options.verifyOutput) {
-      await options.verifyOutput(update, stagedPath);
+      await options.verifyOutput(effectiveUpdate, stagedPath);
     } else {
-      await verifyOutputWithFfprobe(options.ffprobePath!, update, stagedPath);
+      await verifyOutputWithFfprobe(options.ffprobePath!, effectiveUpdate, stagedPath);
     }
     return {
       sourcePath: update.filePath,
@@ -366,6 +404,14 @@ async function writeOneUpdate(
       // The temporary output may not have been created.
     }
     throw error;
+  } finally {
+    if (normalizedCoverPath) {
+      try {
+        if (fs.existsSync(normalizedCoverPath)) fs.unlinkSync(normalizedCoverPath);
+      } catch {
+        // Ignore temp cover cleanup error.
+      }
+    }
   }
 }
 

@@ -1,11 +1,22 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   Activity,
   AppWindow,
   Bug,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderOpen,
   Globe,
   Loader2,
@@ -14,6 +25,7 @@ import {
   Megaphone,
   Radio,
   RefreshCw,
+  RotateCcw,
   Server,
   ShieldCheck,
   Square,
@@ -30,6 +42,7 @@ import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
 import { MediaEditPanel } from './MediaEditPanel';
 import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 import { SysNestIntegrationPanel } from './SysNestIntegrationPanel';
+import { SystemRestartPanel } from './SystemRestartPanel';
 import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
 import type {
@@ -126,8 +139,36 @@ export function NetworkPrivacyView({
   const [tlsEnabled, setTlsEnabled] = useState(Boolean(network?.tlsEnabled));
   const [savingNet, setSavingNet] = useState(false);
 
-  const [adminUserInput, setAdminUserInput] = useState('');
-  const [adminPassInput, setAdminPassInput] = useState('');
+  const [adminUserInput, setAdminUserInput] = useState(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('playon_remembered_admin_login_v1') : null;
+      if (!raw) return '';
+      const parsed = JSON.parse(raw) as { name?: string };
+      return typeof parsed.name === 'string' ? parsed.name : '';
+    } catch {
+      return '';
+    }
+  });
+  const [adminPassInput, setAdminPassInput] = useState(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('playon_remembered_admin_login_v1') : null;
+      if (!raw) return '';
+      const parsed = JSON.parse(raw) as { password?: string };
+      return typeof parsed.password === 'string' ? parsed.password : '';
+    } catch {
+      return '';
+    }
+  });
+  const [rememberAdminLogin, setRememberAdminLogin] = useState(() => {
+    try {
+      return Boolean(
+        typeof window !== 'undefined' && window.localStorage.getItem('playon_remembered_admin_login_v1')
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [showAdminPass, setShowAdminPass] = useState(false);
   const [adminLoginBusy, setAdminLoginBusy] = useState(false);
   const [adminLoginError, setAdminLoginError] = useState('');
 
@@ -159,6 +200,7 @@ export function NetworkPrivacyView({
     | 'apps'
     | 'network'
     | 'diagnostics'
+    | 'system-restart'
   >(() => {
     try {
       const saved =
@@ -172,7 +214,8 @@ export function NetworkPrivacyView({
         saved === 'media' ||
         saved === 'apps' ||
         saved === 'network' ||
-        saved === 'diagnostics'
+        saved === 'diagnostics' ||
+        saved === 'system-restart'
       ) {
         return saved;
       }
@@ -197,6 +240,96 @@ export function NetworkPrivacyView({
       // Ignore storage error
     }
   }, [hostTab]);
+
+  const adminNavRef = useRef<HTMLElement | null>(null);
+  const navDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startScrollLeft: number;
+    moved: boolean;
+  }>({ active: false, startX: 0, startScrollLeft: 0, moved: false });
+  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false);
+  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
+
+  const updateNavScrollEdges = useCallback(() => {
+    const el = adminNavRef.current;
+    if (!el) return;
+    setCanScrollTabsLeft(el.scrollLeft > 4);
+    setCanScrollTabsRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateNavScrollEdges();
+    const el = adminNavRef.current;
+    if (!el) return;
+    const handleResize = () => updateNavScrollEdges();
+    window.addEventListener('resize', handleResize);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => updateNavScrollEdges());
+      observer.observe(el);
+    }
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      observer?.disconnect();
+    };
+  }, [updateNavScrollEdges]);
+
+  useEffect(() => {
+    const navEl = adminNavRef.current;
+    if (!navEl) return;
+    const activeBtn = navEl.querySelector<HTMLElement>(`[data-admin-tab="${hostTab}"]`);
+    if (activeBtn) {
+      activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+    const timer = window.setTimeout(updateNavScrollEdges, 220);
+    return () => window.clearTimeout(timer);
+  }, [hostTab, updateNavScrollEdges]);
+
+  const scrollAdminTabs = useCallback((direction: -1 | 1) => {
+    const el = adminNavRef.current;
+    if (!el) return;
+    const step = Math.max(160, Math.round(el.clientWidth * 0.65));
+    el.scrollBy({ left: direction * step, behavior: 'smooth' });
+  }, []);
+
+  const handleNavPointerDown = useCallback((ev: ReactPointerEvent<HTMLElement>) => {
+    if (ev.pointerType !== 'mouse' || ev.button !== 0) return;
+    const el = adminNavRef.current;
+    if (!el) return;
+    navDragRef.current = {
+      active: true,
+      startX: ev.clientX,
+      startScrollLeft: el.scrollLeft,
+      moved: false,
+    };
+  }, []);
+
+  const handleNavPointerMove = useCallback((ev: ReactPointerEvent<HTMLElement>) => {
+    const drag = navDragRef.current;
+    if (!drag.active || ev.pointerType !== 'mouse') return;
+    const el = adminNavRef.current;
+    if (!el) return;
+    const dx = ev.clientX - drag.startX;
+    if (Math.abs(dx) > 6) {
+      drag.moved = true;
+    }
+    if (drag.moved) {
+      el.scrollLeft = drag.startScrollLeft - dx;
+    }
+  }, []);
+
+  const handleNavPointerEnd = useCallback(() => {
+    navDragRef.current.active = false;
+  }, []);
+
+  const handleNavClickCapture = useCallback((ev: React.MouseEvent<HTMLElement>) => {
+    if (navDragRef.current.moved) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      navDragRef.current.moved = false;
+    }
+  }, []);
   const [hostCounts, setHostCounts] = useState<{
     pendingCount: number;
     usersCount: number;
@@ -322,11 +455,13 @@ export function NetworkPrivacyView({
     setAdminLoginError('');
     try {
       const device = getClientDeviceMeta();
+      const trimmedAdminName = adminUserInput.trim();
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          username: adminUserInput.trim(),
+          identifier: trimmedAdminName,
+          username: trimmedAdminName,
           password: adminPassInput,
           deviceId: device.deviceId,
           deviceName: device.deviceName,
@@ -339,14 +474,28 @@ export function NetworkPrivacyView({
         error?: string;
       };
       if (!res.ok || !data.user || !data.token) {
-        setAdminLoginError(data.error || 'Identifiant ou mot de passe administrateur invalide.');
+        setAdminLoginError(data.error || 'Nom ou mot de passe administrateur invalide.');
         return;
       }
       if (data.user.role !== 'admin') {
         setAdminLoginError('Ce compte Spectateur ne dispose pas des droits Administrateur.');
         return;
       }
-      setAdminPassInput('');
+      try {
+        if (rememberAdminLogin) {
+          window.localStorage.setItem(
+            'playon_remembered_admin_login_v1',
+            JSON.stringify({ name: trimmedAdminName, password: adminPassInput })
+          );
+        } else {
+          window.localStorage.removeItem('playon_remembered_admin_login_v1');
+        }
+      } catch {
+        // Ignore storage error
+      }
+      if (!rememberAdminLogin) {
+        setAdminPassInput('');
+      }
       await onAuthenticated?.(data.user, data.token);
     } catch {
       setAdminLoginError('Impossible de joindre le serveur hôte.');
@@ -487,12 +636,13 @@ export function NetworkPrivacyView({
 
               <div className="space-y-1.5">
                 <label htmlFor="remote-admin-user" className="block text-xs font-medium text-[#9AA3B2]">
-                  Nom d’utilisateur Administrateur
+                  Nom Administrateur
                 </label>
                 <input
                   id="remote-admin-user"
                   type="text"
                   required
+                  autoComplete="username"
                   value={adminUserInput}
                   onChange={(e) => setAdminUserInput(e.target.value)}
                   placeholder="ex. admin"
@@ -504,16 +654,58 @@ export function NetworkPrivacyView({
                 <label htmlFor="remote-admin-pass" className="block text-xs font-medium text-[#9AA3B2]">
                   Mot de passe Administrateur
                 </label>
-                <input
-                  id="remote-admin-pass"
-                  type="password"
-                  required
-                  value={adminPassInput}
-                  onChange={(e) => setAdminPassInput(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                />
+                <div className="relative">
+                  <input
+                    id="remote-admin-pass"
+                    type={showAdminPass ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={adminPassInput}
+                    onChange={(e) => setAdminPassInput(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminPass((prev) => !prev)}
+                    aria-label={showAdminPass ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                    className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg cursor-pointer transition-colors ${
+                      showAdminPass ? 'text-[#FB923C]' : 'text-[#9AA3B2] hover:text-[#FDBA74]'
+                    }`}
+                  >
+                    {showAdminPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <label className="flex items-center gap-2 text-xs text-[#9AA3B2] hover:text-[#D1D5DB] cursor-pointer select-none pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={showAdminPass}
+                    onChange={(e) => setShowAdminPass(e.target.checked)}
+                    className="accent-[#FB923C] w-3.5 h-3.5 rounded shrink-0"
+                  />
+                  <span>Afficher le mot de passe en écrivant</span>
+                </label>
               </div>
+
+              <label className="flex items-center gap-2.5 text-xs text-[#D1D5DB] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberAdminLogin}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRememberAdminLogin(checked);
+                    if (!checked) {
+                      try {
+                        window.localStorage.removeItem('playon_remembered_admin_login_v1');
+                      } catch {
+                        // Ignore storage error
+                      }
+                    }
+                  }}
+                  className="accent-[#FB923C] w-4 h-4 rounded shrink-0"
+                />
+                <span>Mémoriser le nom et le mot de passe</span>
+              </label>
 
               {adminLoginError && <p className="text-xs text-[#EF4444]">{adminLoginError}</p>}
 
@@ -532,7 +724,7 @@ export function NetworkPrivacyView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 w-full max-w-full">
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1 max-w-2xl">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F5F7]">
@@ -783,156 +975,217 @@ export function NetworkPrivacyView({
           </div>
         )}
 
-      {/* Clean Sub-Navigation */}
-      <nav
-        aria-label="Sections administration"
-        className="flex items-center gap-1 sm:gap-2 border-b border-white/[0.08] overflow-x-auto playon-no-scrollbar"
-      >
-        <button
-          type="button"
-          onClick={() => setHostTab('dashboard')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'dashboard'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <Activity className="w-4 h-4 text-[#FB923C]" />
-          <span>Tableau de bord</span>
-          {hostTab === 'dashboard' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
+      {/* Clean Sub-Navigation — mobile touch swipe + left/right scroll cues */}
+      <div className="relative min-w-0 w-full max-w-full">
+        {canScrollTabsLeft && (
+          <button
+            type="button"
+            onClick={() => scrollAdminTabs(-1)}
+            aria-label="Faire défiler les onglets admin vers la gauche"
+            className="absolute left-0 top-0 bottom-[1px] z-10 flex items-center pl-0.5 pr-3 bg-gradient-to-r from-[#090B10] via-[#090B10]/90 to-transparent text-[#F4F5F7] hover:text-[#FB923C] cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => setHostTab('users')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'users'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
+        <nav
+          ref={adminNavRef}
+          aria-label="Sections administration"
+          onScroll={updateNavScrollEdges}
+          onPointerDown={handleNavPointerDown}
+          onPointerMove={handleNavPointerMove}
+          onPointerUp={handleNavPointerEnd}
+          onPointerCancel={handleNavPointerEnd}
+          onPointerLeave={handleNavPointerEnd}
+          onClickCapture={handleNavClickCapture}
+          className={`flex items-center gap-1 sm:gap-2 border-b border-white/[0.08] w-full min-w-0 playon-scroll-x playon-no-scrollbar snap-x snap-proximity select-none ${
+            canScrollTabsLeft ? 'pl-6' : ''
+          } ${canScrollTabsRight ? 'pr-6' : ''}`}
         >
-          <Users className="w-4 h-4 text-[#FB923C]" />
-          <span>Clients &amp; Accès</span>
-          <span className="font-mono tabular-nums text-[11px] text-[#9AA3B2]">
-            {hostCounts.usersCount}
-          </span>
-          {hostCounts.liveCount > 0 && (
-            <span className="inline-flex items-center gap-1 text-[#22C55E] text-[11px] font-semibold tabular-nums">
-              <Radio className="w-3 h-3" />
-              {hostCounts.liveCount}
+          <button
+            type="button"
+            data-admin-tab="dashboard"
+            onClick={() => setHostTab('dashboard')}
+            className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              hostTab === 'dashboard'
+                ? 'text-[#F4F5F7] font-semibold'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <Activity className="w-4 h-4 text-[#FB923C]" />
+            <span>Tableau de bord</span>
+            {hostTab === 'dashboard' && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-admin-tab="users"
+            onClick={() => setHostTab('users')}
+            className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              hostTab === 'users'
+                ? 'text-[#F4F5F7] font-semibold'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <Users className="w-4 h-4 text-[#FB923C]" />
+            <span>Clients &amp; Accès</span>
+            <span className="font-mono tabular-nums text-[11px] text-[#9AA3B2]">
+              {hostCounts.usersCount}
             </span>
-          )}
-          {hostTab === 'users' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
+            {hostCounts.liveCount > 0 && (
+              <span className="inline-flex items-center gap-1 text-[#22C55E] text-[11px] font-semibold tabular-nums">
+                <Radio className="w-3 h-3" />
+                {hostCounts.liveCount}
+              </span>
+            )}
+            {hostTab === 'users' && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+              />
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setHostTab('announcements')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'announcements'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <Megaphone className="w-4 h-4 text-[#FB923C]" />
-          <span>Annonces</span>
-          {hostTab === 'announcements' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
+          <button
+            type="button"
+            data-admin-tab="announcements"
+            onClick={() => setHostTab('announcements')}
+            className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              hostTab === 'announcements'
+                ? 'text-[#F4F5F7] font-semibold'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <Megaphone className="w-4 h-4 text-[#FB923C]" />
+            <span>Annonces</span>
+            {hostTab === 'announcements' && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+              />
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setHostTab('media')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'media'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <FolderOpen className="w-4 h-4 text-[#FB923C]" />
-          <span>Bibliothèque &amp; Médias</span>
-          <span className="font-mono tabular-nums text-[11px] text-[#9AA3B2]">
-            {catalog.length}
-          </span>
-          {hostTab === 'media' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
+          <button
+            type="button"
+            data-admin-tab="media"
+            onClick={() => setHostTab('media')}
+            className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              hostTab === 'media'
+                ? 'text-[#F4F5F7] font-semibold'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <FolderOpen className="w-4 h-4 text-[#FB923C]" />
+            <span>Bibliothèque &amp; Médias</span>
+            <span className="font-mono tabular-nums text-[11px] text-[#9AA3B2]">
+              {catalog.length}
+            </span>
+            {hostTab === 'media' && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+              />
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setHostTab('apps')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'apps'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <AppWindow className="w-4 h-4 text-[#FB923C]" />
-          <span>Apps</span>
-          {hostTab === 'apps' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
+          <button
+            type="button"
+            data-admin-tab="apps"
+            onClick={() => setHostTab('apps')}
+            className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              hostTab === 'apps'
+                ? 'text-[#F4F5F7] font-semibold'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <AppWindow className="w-4 h-4 text-[#FB923C]" />
+            <span>Apps</span>
+            {hostTab === 'apps' && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+              />
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setHostTab('network')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'network'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <Server className="w-4 h-4 text-[#FB923C]" />
-          <span>Réseau &amp; Confidentialité</span>
-          {hostTab === 'network' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
+          <button
+            type="button"
+            data-admin-tab="network"
+            onClick={() => setHostTab('network')}
+            className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              hostTab === 'network'
+                ? 'text-[#F4F5F7] font-semibold'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <Server className="w-4 h-4 text-[#FB923C]" />
+            <span>Réseau &amp; Confidentialité</span>
+            {hostTab === 'network' && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+              />
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setHostTab('diagnostics')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'diagnostics'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <Bug className="w-4 h-4 text-[#FB923C]" />
-          <span>Journaux</span>
-          {hostTab === 'diagnostics' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
-      </nav>
+          <button
+            type="button"
+            data-admin-tab="diagnostics"
+            onClick={() => setHostTab('diagnostics')}
+            className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              hostTab === 'diagnostics'
+                ? 'text-[#F4F5F7] font-semibold'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <Bug className="w-4 h-4 text-[#FB923C]" />
+            <span>Journaux</span>
+            {hostTab === 'diagnostics' && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-admin-tab="system-restart"
+            onClick={() => setHostTab('system-restart')}
+            className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              hostTab === 'system-restart'
+                ? 'text-[#F4F5F7] font-semibold'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <RotateCcw className="w-4 h-4 text-[#FB923C]" />
+            <span>Restart Système</span>
+            {hostTab === 'system-restart' && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+              />
+            )}
+          </button>
+        </nav>
+
+        {canScrollTabsRight && (
+          <button
+            type="button"
+            onClick={() => scrollAdminTabs(1)}
+            aria-label="Faire défiler les onglets admin vers la droite"
+            className="absolute right-0 top-0 bottom-[1px] z-10 flex items-center pl-3 pr-0.5 bg-gradient-to-l from-[#090B10] via-[#090B10]/90 to-transparent text-[#F4F5F7] hover:text-[#FB923C] cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        )}
+      </div>
 
       {hostTab === 'dashboard' && (
         <AdminDashboardPanel
@@ -944,6 +1197,13 @@ export function NetworkPrivacyView({
 
       {hostTab === 'announcements' && <AnnouncementAdminPanel authToken={authToken} />}
       {hostTab === 'diagnostics' && <DiagnosticLogsPanel authToken={authToken} />}
+      {hostTab === 'system-restart' && (
+        <SystemRestartPanel
+          authToken={authToken}
+          isSyncingCatalog={isSyncingCatalog}
+          onSyncCatalog={onSyncCatalog}
+        />
+      )}
 
       {hostTab === 'users' && (
         <HostUsersApprovalPanel

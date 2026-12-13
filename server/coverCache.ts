@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
 import type { MediaItem } from '../src/types/media.ts';
+import { detectImageMagicFormat } from './imageUpload.ts';
 import { getFfmpegBinaryPath } from './transcoder.ts';
 
 const execFileAsync = promisify(execFile);
@@ -91,6 +92,10 @@ function getMimeFromFilename(filePath: string): string {
   if (ext === '.gif') return 'image/gif';
   if (ext === '.svg') return 'image/svg+xml';
   if (ext === '.avif') return 'image/avif';
+  if (ext === '.heic' || ext === '.heif') return 'image/heic';
+  if (ext === '.bmp') return 'image/bmp';
+  if (ext === '.tif' || ext === '.tiff') return 'image/tiff';
+  if (ext === '.ico') return 'image/x-icon';
   return 'image/jpeg';
 }
 
@@ -305,7 +310,11 @@ async function ensureResizedThumb(
     }
   }
 
-  // Skip resizing already-small non-animated images for 360px thumbs
+  // Skip resizing SVG vector artwork or already-small images for 360px thumbs
+  const sourceExt = path.extname(sourcePath).toLowerCase();
+  if (sourceExt === '.svg' || sourceExt === '.ico') {
+    return null;
+  }
   try {
     const srcStat = fs.statSync(sourcePath);
     if (srcStat.size > 0 && srcStat.size <= SMALL_ORIGINAL_SKIP_RESIZE_BYTES && targetWidth === 360) {
@@ -412,7 +421,7 @@ function getExtCacheHash(rawUrl: string): string {
 function findExistingExtFile(coversDir: string, hash: string): string | null {
   getPersistentCoverCacheState(coversDir);
   const extDir = getExtCacheDir(coversDir);
-  for (const ext of ['.jpg', '.webp', '.png']) {
+  for (const ext of ['.jpg', '.webp', '.png', '.gif', '.avif', '.bmp', '.svg', '.tiff', '.ico', '.heic']) {
     const candidate = path.join(extDir, `ext-${hash}${ext}`);
     if (fs.existsSync(candidate)) {
       try {
@@ -467,12 +476,27 @@ async function ensureExternalCoverCached(coversDir: string, rawUrl: string): Pro
         }
       }
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
-      if (!ctype.startsWith('image/')) return null;
-
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length === 0 || buf.length > 8 * 1024 * 1024) return null;
+      if (buf.length === 0 || buf.length > 15 * 1024 * 1024) return null;
 
-      const ext = ctype.includes('png') ? '.png' : ctype.includes('webp') ? '.webp' : '.jpg';
+      const magic = detectImageMagicFormat(buf);
+      if (!ctype.startsWith('image/') && !magic) return null;
+
+      const ext = magic
+        ? magic.ext
+        : ctype.includes('png')
+          ? '.png'
+          : ctype.includes('webp')
+            ? '.webp'
+            : ctype.includes('gif')
+              ? '.gif'
+              : ctype.includes('avif')
+                ? '.avif'
+                : ctype.includes('bmp')
+                  ? '.bmp'
+                  : ctype.includes('svg')
+                    ? '.svg'
+                    : '.jpg';
       const extDir = getExtCacheDir(coversDir);
       fs.mkdirSync(extDir, { recursive: true });
       const destPath = path.join(extDir, `ext-${hash}${ext}`);

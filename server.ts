@@ -36,6 +36,10 @@ import {
   updateSourceMediaMetadata,
   type SourceMetadataUpdate,
 } from './server/sourceMediaMetadata.ts';
+import {
+  detectImageFormat,
+  isCoverEmbeddingRecoverableError,
+} from './server/imageUpload.ts';
 import { getHostRamStats, getHostStorageDisks } from './server/hostMetrics.ts';
 import { isAllowedSysNestRequest as isAllowedSysNestRoute } from './server/sysNestPermissions.ts';
 import { getContentFollowKey } from './src/utils/contentFollow.ts';
@@ -46,6 +50,11 @@ import {
   buildReleaseManifest,
   RELEASE_VERSION,
 } from './server/packages.ts';
+import {
+  buildWindowsHostInstallScript,
+  buildWindowsHostRestartLines,
+  psFromUtf8Base64,
+} from './server/hostLifecycle.ts';
 import {
   castToDlnaRenderer,
   controlDlnaRenderer,
@@ -78,6 +87,19 @@ import {
   touchHlsSessionsForMedia,
   type ClientStreamCapabilities,
 } from './server/transcoder.ts';
+import {
+  DEFAULT_CATALOG_SYNC_SCHEDULE,
+  DEFAULT_RESTART_SCHEDULE,
+  RESTART_ANNOUNCEMENT_LEAD_MS,
+  RESTART_ANNOUNCEMENT_LEAD_SECONDS,
+  computeNextScheduledRunIso,
+  sanitizeScheduledTaskConfig,
+  shouldTriggerScheduledRestartLead,
+} from './server/systemSchedules.ts';
+import {
+  deriveUsernameFromDisplayName,
+  findAuthenticatedLoginUser,
+} from './server/authLookup.ts';
 import type {
   AdminDashboardStats,
   AdminHistoryEntry,
@@ -97,9 +119,11 @@ import type {
   MediaItem,
   MediaKind,
   NetworkStatus,
+  PendingServerRestart,
   PrivacyConfig,
   PrivacyVisibility,
   PublicUser,
+  ScheduledTaskConfig,
   TranscodeAudioCodec,
   TranscodeAudioLayout,
   TranscodeBitDepth,
@@ -164,83 +188,6 @@ function getWindowsPowerShellExe(): string {
 function writePowerShellScript(filePath: string, lines: string[]): void {
   const body = lines.join('\r\n');
   fs.writeFileSync(filePath, `\uFEFF${body}`, 'utf8');
-}
-
-function psFromUtf8Base64(value: string): string {
-  const b64 = Buffer.from(value, 'utf8').toString('base64');
-  return `[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))`;
-}
-
-function buildWindowsHostInstallScript(
-  installerPath: string,
-  appRoot: string,
-  serverPid: number,
-  readyPath: string
-): string {
-  const errorLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Error.log');
-  const logFilePath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Log.txt');
-  return [
-    '$ErrorActionPreference = "Stop"',
-    `$AppDir = ${psFromUtf8Base64(appRoot)}`,
-    `$Installer = ${psFromUtf8Base64(installerPath)}`,
-    `$ServerPid = ${serverPid}`,
-    `$ReadyFile = ${psFromUtf8Base64(readyPath)}`,
-    `$ErrorLog = ${psFromUtf8Base64(errorLogPath)}`,
-    `$LogFile = ${psFromUtf8Base64(logFilePath)}`,
-    '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
-    'try {',
-    '  [System.IO.File]::WriteAllText($ReadyFile, "$PID", [System.Text.Encoding]::ASCII)',
-    '} catch {',
-    '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
-    '  exit 1',
-    '}',
-    'Start-Sleep -Seconds 2',
-    'try {',
-    '  "[$(Get-Date -Format o)] Installation demandee depuis le serveur (PID $ServerPid)." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
-    '  Unblock-File -LiteralPath $Installer -ErrorAction SilentlyContinue',
-    '  try {',
-    '    Add-Type -TypeDefinition \'using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; public class PlayOnWinClose { [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam); public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); public static void CloseAll() { EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); if (GetWindowText(h, sb, 256) <= 0) return true; string t = sb.ToString(); if (t.IndexOf("PlayOn", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("localhost:3000", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("127.0.0.1:3000", StringComparison.OrdinalIgnoreCase) < 0) return true; uint pid; GetWindowThreadProcessId(h, out pid); try { string pn = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); if (pn == "msedge" || pn == "chrome" || pn == "brave" || pn == "vivaldi" || pn == "opera" || pn == "firefox" || pn == "msedgewebview2" || pn == "playon-host-admin") PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {} return true; }, IntPtr.Zero); } }\' -ErrorAction SilentlyContinue',
-    '    [PlayOnWinClose]::CloseAll()',
-    '  } catch {}',
-    '  Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object {',
-    '    try { $null = $_.CloseMainWindow() } catch {}',
-    '    try { Wait-Process -Id $_.Id -Timeout 5 -ErrorAction SilentlyContinue } catch {}',
-    '    if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) {',
-    '      Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue',
-    '    }',
-    '  }',
-    '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) {',
-    '    & taskkill.exe /T /F /PID $ServerPid 2>$null | Out-Null',
-    '  }',
-    '  try {',
-    '    $escapedDir = [regex]::Escape($AppDir)',
-    '    $related = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {',
-    '      $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match "PlayOnHostAdmin|server\\.mjs")',
-    '    }',
-    '    foreach ($proc in $related) { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue }',
-    '  } catch {}',
-    '  try { Wait-Process -Id $ServerPid -Timeout 30 -ErrorAction SilentlyContinue } catch {}',
-    '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) { throw "Le serveur PlayOn est toujours actif; mise a jour annulee." }',
-    '  Start-Sleep -Milliseconds 800',
-    '  $ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
-    '  "[$(Get-Date -Format o)] Lancement de l installateur." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
-    '  $installerProcess = Start-Process -FilePath $Installer -ArgumentList $ArgList -Wait -PassThru',
-    '  "[$(Get-Date -Format o)] Installateur termine avec le code $($installerProcess.ExitCode)." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
-    '  if ($installerProcess.ExitCode -ne 0) { throw "Installateur termine avec le code $($installerProcess.ExitCode)." }',
-    '  if (-not (Test-Path -LiteralPath $HostExe)) { throw "PlayOn Host Admin est introuvable apres l installation." }',
-    '  Remove-Item -LiteralPath $Installer -Force -ErrorAction SilentlyContinue',
-    '  Start-Sleep -Milliseconds 900',
-    '  if (-not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)) {',
-    '    "[$(Get-Date -Format o)] Redemarrage de PlayOn Host Admin." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
-    '    Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
-    '  }',
-    '} catch {',
-    '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
-    '  "[$(Get-Date -Format o)] ERREUR : $_" | Add-Content -LiteralPath $LogFile -Encoding UTF8',
-    '  if ((Test-Path -LiteralPath $HostExe) -and -not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)) { Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir }',
-    '  exit 1',
-    '}',
-  ].join('\r\n');
 }
 
 function signalWindowsHostManagerForUpdate(): void {
@@ -514,6 +461,11 @@ interface StoredSettings {
     pinSalt: string;
     pinHash: string;
   };
+  systemSchedules: {
+    restartSchedule: ScheduledTaskConfig;
+    catalogSyncSchedule: ScheduledTaskConfig;
+    announceBeforeRestart: boolean;
+  };
 }
 
 const DEFAULT_SETTINGS: StoredSettings = {
@@ -536,6 +488,11 @@ const DEFAULT_SETTINGS: StoredSettings = {
     allowOfflineDownloads: false,
     pinSalt: '',
     pinHash: '',
+  },
+  systemSchedules: {
+    restartSchedule: { ...DEFAULT_RESTART_SCHEDULE },
+    catalogSyncSchedule: { ...DEFAULT_CATALOG_SYNC_SCHEDULE },
+    announceBeforeRestart: true,
   },
 };
 
@@ -632,6 +589,9 @@ interface StoredAnnouncement {
   createdAt: number;
   expiresAt: number | null;
   createdBy: string;
+  kind?: 'manual' | 'system-restart';
+  restartAt?: number | null;
+  countdownSeconds?: number;
 }
 
 interface StreamBridgeIntegrationConfig {
@@ -898,6 +858,20 @@ function readSettings(): StoredSettings {
       privacy: {
         ...DEFAULT_SETTINGS.privacy,
         ...(raw.privacy || {}),
+      },
+      systemSchedules: {
+        restartSchedule: {
+          ...DEFAULT_RESTART_SCHEDULE,
+          ...(raw.systemSchedules?.restartSchedule || {}),
+        },
+        catalogSyncSchedule: {
+          ...DEFAULT_CATALOG_SYNC_SCHEDULE,
+          ...(raw.systemSchedules?.catalogSyncSchedule || {}),
+        },
+        announceBeforeRestart:
+          typeof raw.systemSchedules?.announceBeforeRestart === 'boolean'
+            ? raw.systemSchedules.announceBeforeRestart
+            : true,
       },
     };
     if (!raw.serverInstanceId) {
@@ -3062,6 +3036,45 @@ const activeUserPresence = new Map<string, PresenceRecord>();
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+  let shuttingDown = false;
+  let viteServer: { close: () => Promise<void> } | null = null;
+  let releasingServerPromise: Promise<void> | null = null;
+
+  async function releaseServerResourcesForExit(): Promise<void> {
+    if (releasingServerPromise) return releasingServerPromise;
+    shuttingDown = true;
+    releasingServerPromise = (async () => {
+      try {
+        stopAutoTunnel();
+      } catch {
+        // Ignore tunnel stop error
+      }
+      try {
+        httpServer.closeAllConnections?.();
+      } catch {
+        // Ignore connection close error
+      }
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          try {
+            httpServer.close(() => resolve());
+          } catch {
+            resolve();
+          }
+        }),
+        new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+      ]);
+      if (viteServer) {
+        const vs = viteServer;
+        viteServer = null;
+        await Promise.race([
+          vs.close().catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 800)),
+        ]);
+      }
+    })();
+    return releasingServerPromise;
+  }
 
   // Real-time HTTP/Stream socket bandwidth metering (download = server->client, upload = client->server)
   const trackedSockets = new Map<
@@ -3134,6 +3147,310 @@ async function startServer() {
     }
   }, 15 * 60 * 1000);
   diagnosticsCleanupTimer.unref();
+
+  const announcementSseClients = new Set<{ res: Response; userId: string | null }>();
+  let pendingRestartState: PendingServerRestart | null = null;
+  let pendingRestartTimer: NodeJS.Timeout | null = null;
+
+  function getPublicPendingRestart(): PendingServerRestart | null {
+    if (!pendingRestartState) return null;
+    if (Date.now() >= pendingRestartState.restartAt + 5000) {
+      return null;
+    }
+    return { ...pendingRestartState };
+  }
+
+  function pruneAndReadAnnouncements(): StoredAnnouncement[] {
+    const now = Date.now();
+    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    const active = announcements.filter(
+      (announcement) => announcement.expiresAt === null || announcement.expiresAt > now
+    );
+    if (active.length !== announcements.length) {
+      fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(active), 'utf8');
+    }
+    return active;
+  }
+
+  function filterAnnouncementsForUserId(
+    announcements: StoredAnnouncement[],
+    userId: string | null
+  ): StoredAnnouncement[] {
+    return announcements.filter(
+      (announcement) =>
+        announcement.targetUserIds === null ||
+        Boolean(userId && announcement.targetUserIds.includes(userId))
+    );
+  }
+
+  function broadcastAnnouncementsUpdate(): void {
+    if (announcementSseClients.size === 0) return;
+    const active = pruneAndReadAnnouncements();
+    const pendingRestart = getPublicPendingRestart();
+    for (const client of announcementSseClients) {
+      try {
+        const payload = JSON.stringify({
+          announcements: filterAnnouncementsForUserId(active, client.userId),
+          pendingRestart,
+        });
+        client.res.write(`event: announcements\ndata: ${payload}\n\n`);
+      } catch {
+        announcementSseClients.delete(client);
+      }
+    }
+  }
+
+  function clearSystemRestartAnnouncements(): void {
+    const existing = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    const next = existing.filter(
+      (item) => item.kind !== 'system-restart' && !item.id.startsWith('system-restart-')
+    );
+    if (next.length !== existing.length) {
+      fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(next), 'utf8');
+    }
+  }
+
+  function publishSystemRestartAnnouncement(pending: PendingServerRestart): void {
+    const existing = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    const now = Date.now();
+    const cleaned = existing.filter(
+      (item) =>
+        item.kind !== 'system-restart' &&
+        !item.id.startsWith('system-restart-') &&
+        (item.expiresAt === null || item.expiresAt > now)
+    );
+    const sysAnnouncement: StoredAnnouncement = {
+      id: `system-restart-${pending.id}`,
+      message: pending.message,
+      targetUserIds: null,
+      createdAt: pending.startedAt,
+      expiresAt: pending.restartAt,
+      createdBy: 'Système PlayOn',
+      kind: 'system-restart',
+      restartAt: pending.restartAt,
+      countdownSeconds: pending.leadSeconds,
+    };
+    cleaned.unshift(sysAnnouncement);
+    fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(cleaned.slice(0, 100)), 'utf8');
+    broadcastAnnouncementsUpdate();
+  }
+
+  function cancelPendingHostRestart(): boolean {
+    const hadPending = Boolean(pendingRestartState || pendingRestartTimer);
+    if (pendingRestartTimer) {
+      clearTimeout(pendingRestartTimer);
+      pendingRestartTimer = null;
+    }
+    pendingRestartState = null;
+    clearSystemRestartAnnouncements();
+    broadcastAnnouncementsUpdate();
+    return hadPending;
+  }
+
+  function initiateHostRestart(
+    reason: 'manual' | 'scheduled',
+    options?: { forceImmediate?: boolean }
+  ): {
+    delayed: boolean;
+    delaySeconds: number;
+    pendingRestart: PendingServerRestart | null;
+  } {
+    const currentSettings = readSettings();
+    const shouldAnnounce =
+      !options?.forceImmediate && currentSettings.systemSchedules.announceBeforeRestart;
+
+    if (!shouldAnnounce) {
+      cancelPendingHostRestart();
+      const latest = readSettings();
+      latest.systemSchedules.restartSchedule = {
+        ...latest.systemSchedules.restartSchedule,
+        lastRunAt: new Date().toISOString(),
+        lastRunStatus:
+          reason === 'scheduled'
+            ? 'Redémarrage planifié exécuté'
+            : 'Redémarrage manuel demandé',
+      };
+      writeSettings(latest);
+      triggerHostRestart();
+      return { delayed: false, delaySeconds: 0, pendingRestart: null };
+    }
+
+    if (pendingRestartState) {
+      return {
+        delayed: true,
+        delaySeconds: Math.max(
+          1,
+          Math.ceil((pendingRestartState.restartAt - Date.now()) / 1000)
+        ),
+        pendingRestart: { ...pendingRestartState },
+      };
+    }
+
+    const now = Date.now();
+    const restartAt = now + RESTART_ANNOUNCEMENT_LEAD_MS;
+    const pending: PendingServerRestart = {
+      id: crypto.randomUUID(),
+      reason,
+      startedAt: now,
+      restartAt,
+      leadSeconds: RESTART_ANNOUNCEMENT_LEAD_SECONDS,
+      message:
+        'Redémarrage du serveur PlayOn dans 20 secondes. Veuillez patienter quelques instants.',
+    };
+    pendingRestartState = pending;
+
+    const latest = readSettings();
+    latest.systemSchedules.restartSchedule = {
+      ...latest.systemSchedules.restartSchedule,
+      lastRunStatus:
+        reason === 'scheduled'
+          ? 'Annonce de 20 s diffusée avant redémarrage planifié...'
+          : 'Annonce de 20 s diffusée avant redémarrage manuel...',
+    };
+    writeSettings(latest);
+
+    publishSystemRestartAnnouncement(pending);
+
+    pendingRestartTimer = setTimeout(() => {
+      pendingRestartTimer = null;
+      pendingRestartState = null;
+      clearSystemRestartAnnouncements();
+      broadcastAnnouncementsUpdate();
+
+      const finalSettings = readSettings();
+      finalSettings.systemSchedules.restartSchedule = {
+        ...finalSettings.systemSchedules.restartSchedule,
+        lastRunAt: new Date().toISOString(),
+        lastRunStatus:
+          reason === 'scheduled'
+            ? 'Redémarrage planifié exécuté (annonce 20 s)'
+            : 'Redémarrage manuel exécuté (annonce 20 s)',
+      };
+      writeSettings(finalSettings);
+      triggerHostRestart();
+    }, RESTART_ANNOUNCEMENT_LEAD_MS);
+
+    return {
+      delayed: true,
+      delaySeconds: RESTART_ANNOUNCEMENT_LEAD_SECONDS,
+      pendingRestart: { ...pending },
+    };
+  }
+
+  // Purge any leftover system-restart announcements on boot and normalize enabled schedules
+  clearSystemRestartAnnouncements();
+  {
+    const bootNow = Date.now();
+    const bootSettings = readSettings();
+    let changed = false;
+    for (const key of ['restartSchedule', 'catalogSyncSchedule'] as const) {
+      const sched = bootSettings.systemSchedules[key];
+      if (sched.enabled) {
+        const parsedNext = sched.nextRunAt ? Date.parse(sched.nextRunAt) : NaN;
+        if (!Number.isFinite(parsedNext) || parsedNext <= bootNow) {
+          bootSettings.systemSchedules[key] = {
+            ...sched,
+            nextRunAt: computeNextScheduledRunIso(sched, bootNow),
+          };
+          changed = true;
+        }
+      } else if (sched.nextRunAt !== null) {
+        bootSettings.systemSchedules[key] = { ...sched, nextRunAt: null };
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeSettings(bootSettings);
+    }
+  }
+
+  let scheduledCatalogSyncInFlight = false;
+  let lastScheduleSettingsMtime = -1;
+  let cachedScheduleSettings: StoredSettings | null = null;
+  const readSettingsForScheduler = (): StoredSettings => {
+    try {
+      const mtime = fs.statSync(SETTINGS_PATH).mtimeMs;
+      if (cachedScheduleSettings && mtime === lastScheduleSettingsMtime) {
+        return cachedScheduleSettings;
+      }
+      cachedScheduleSettings = readSettings();
+      lastScheduleSettingsMtime = mtime;
+      return cachedScheduleSettings;
+    } catch {
+      return readSettings();
+    }
+  };
+
+  const systemScheduleTimer = setInterval(() => {
+    const nowMs = Date.now();
+    const currentSettings = readSettingsForScheduler();
+
+    const syncSched = currentSettings.systemSchedules.catalogSyncSchedule;
+    if (
+      syncSched.enabled &&
+      syncSched.nextRunAt &&
+      !scheduledCatalogSyncInFlight &&
+      nowMs >= Date.parse(syncSched.nextRunAt)
+    ) {
+      scheduledCatalogSyncInFlight = true;
+      const latestSyncSettings = readSettings();
+      const nextSyncAt = computeNextScheduledRunIso(syncSched, nowMs + 61_000);
+      latestSyncSettings.systemSchedules.catalogSyncSchedule = {
+        ...latestSyncSettings.systemSchedules.catalogSyncSchedule,
+        lastRunAt: new Date(nowMs).toISOString(),
+        lastRunStatus: 'Synchronisation planifiée en cours...',
+        nextRunAt: nextSyncAt,
+      };
+      writeSettings(latestSyncSettings);
+
+      void syncHostFoldersInternal()
+        .then((result) => {
+          const latest = readSettings();
+          latest.systemSchedules.catalogSyncSchedule = {
+            ...latest.systemSchedules.catalogSyncSchedule,
+            lastRunAt: new Date().toISOString(),
+            lastRunStatus: `Sync OK : +${result.addedCount} ajouté(s), ${result.updatedCount} mis à jour, -${result.removedCount} retiré(s) (${result.totalCount} média${result.totalCount > 1 ? 's' : ''})`,
+          };
+          writeSettings(latest);
+        })
+        .catch((err) => {
+          const latest = readSettings();
+          latest.systemSchedules.catalogSyncSchedule = {
+            ...latest.systemSchedules.catalogSyncSchedule,
+            lastRunAt: new Date().toISOString(),
+            lastRunStatus: `Erreur sync : ${err instanceof Error ? err.message : 'Échec inattendu'}`,
+          };
+          writeSettings(latest);
+        })
+        .finally(() => {
+          scheduledCatalogSyncInFlight = false;
+        });
+    }
+
+    const restartSched = currentSettings.systemSchedules.restartSchedule;
+    if (
+      shouldTriggerScheduledRestartLead(
+        restartSched,
+        nowMs,
+        currentSettings.systemSchedules.announceBeforeRestart,
+        Boolean(pendingRestartState)
+      )
+    ) {
+      const targetAnchorMs = Math.max(
+        nowMs,
+        Date.parse(restartSched.nextRunAt || '') || nowMs
+      );
+      const nextRestartAt = computeNextScheduledRunIso(restartSched, targetAnchorMs + 61_000);
+      const latest = readSettings();
+      latest.systemSchedules.restartSchedule = {
+        ...latest.systemSchedules.restartSchedule,
+        nextRunAt: nextRestartAt,
+      };
+      writeSettings(latest);
+      initiateHostRestart('scheduled');
+    }
+  }, 1_000);
+  systemScheduleTimer.unref();
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -3355,19 +3672,23 @@ async function startServer() {
       return;
     }
 
-    const username =
+    const rawUsername =
       typeof req.body?.username === 'string'
         ? req.body.username.trim().toLowerCase()
         : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const displayName =
-      typeof req.body?.displayName === 'string' && req.body.displayName.trim()
-        ? req.body.displayName.trim().slice(0, 48)
-        : username;
+    const rawDisplayName =
+      typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 48) : '';
+    const username =
+      rawUsername ||
+      (rawDisplayName.length >= 2
+        ? deriveUsernameFromDisplayName(rawDisplayName, users.map((u) => u.username))
+        : '');
+    const displayName = rawDisplayName || username;
 
     if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
       res.status(400).json({
-        error: 'Identifiant invalide (3 à 32 caractères : lettres, chiffres, . _ -).',
+        error: 'Nom affiché ou identifiant invalide (minimum 2 caractères).',
       });
       return;
     }
@@ -3466,19 +3787,35 @@ async function startServer() {
       }
     }
 
-    const username =
+    const users = readUsers();
+    const rawUsername =
       typeof req.body?.username === 'string'
         ? req.body.username.trim().toLowerCase()
         : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const displayName =
-      typeof req.body?.displayName === 'string' && req.body.displayName.trim()
-        ? req.body.displayName.trim().slice(0, 48)
-        : username;
+    const rawDisplayName =
+      typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 48) : '';
+
+    if (!rawDisplayName && !rawUsername) {
+      res.status(400).json({ error: 'Nom affiché requis (2 à 48 caractères).' });
+      return;
+    }
+    if (rawDisplayName && rawDisplayName.length < 2) {
+      res.status(400).json({ error: 'Nom affiché trop court (minimum 2 caractères).' });
+      return;
+    }
+
+    const username =
+      rawUsername ||
+      deriveUsernameFromDisplayName(
+        rawDisplayName,
+        users.map((u) => u.username)
+      );
+    const displayName = rawDisplayName || username;
 
     if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
       res.status(400).json({
-        error: 'Identifiant invalide (3 à 32 caractères : lettres, chiffres, . _ -).',
+        error: 'Nom affiché invalide (minimum 2 caractères).',
       });
       return;
     }
@@ -3493,9 +3830,15 @@ async function startServer() {
       return;
     }
 
-    const users = readUsers();
-    if (users.some((u) => u.username === username)) {
-      res.status(409).json({ error: 'Cet identifiant est déjà utilisé.' });
+    const displayLower = displayName.trim().toLowerCase();
+    if (
+      users.some(
+        (u) =>
+          u.username === username ||
+          u.displayName.trim().toLowerCase() === displayLower
+      )
+    ) {
+      res.status(409).json({ error: 'Ce nom affiché est déjà utilisé sur ce serveur.' });
       return;
     }
 
@@ -3582,23 +3925,27 @@ async function startServer() {
     });
   });
 
-  // User Login (Admin or Viewer)
+  // User Login (Admin or Viewer — supports Nom affiché or Identifiant)
   app.post('/api/auth/login', (req, res) => {
-    const username =
-      typeof req.body?.username === 'string'
-        ? req.body.username.trim().toLowerCase()
-        : '';
+    const rawIdentifier =
+      typeof req.body?.identifier === 'string'
+        ? req.body.identifier.trim()
+        : typeof req.body?.username === 'string'
+          ? req.body.username.trim()
+          : typeof req.body?.displayName === 'string'
+            ? req.body.displayName.trim()
+            : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!username || !password) {
-      res.status(400).json({ error: 'Identifiant et mot de passe requis.' });
+    if (!rawIdentifier || !password) {
+      res.status(400).json({ error: 'Nom et mot de passe requis.' });
       return;
     }
 
     const users = readUsers();
-    const user = users.find((u) => u.username === username);
-    if (!user || !verifySecret(password, user.salt, user.passwordHash)) {
-      res.status(401).json({ error: 'Identifiant ou mot de passe incorrect.' });
+    const user = findAuthenticatedLoginUser(users, rawIdentifier, password, verifySecret);
+    if (!user) {
+      res.status(401).json({ error: 'Nom ou mot de passe incorrect.' });
       return;
     }
     if (user.approvalStatus === 'pending_approval') {
@@ -5404,35 +5751,56 @@ async function startServer() {
   });
 
   app.get('/api/announcements', (req, res) => {
-    const now = Date.now();
-    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
-    const active = announcements.filter(
-      (announcement) => announcement.expiresAt === null || announcement.expiresAt > now
-    );
-    if (active.length !== announcements.length) {
-      fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(active), 'utf8');
-    }
-
+    const active = pruneAndReadAnnouncements();
     const user = getAuthenticatedUser(req);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      announcements: active.filter(
-        (announcement) =>
-          announcement.targetUserIds === null ||
-          Boolean(user && announcement.targetUserIds.includes(user.id))
-      ),
+      announcements: filterAnnouncementsForUserId(active, user?.id ?? null),
+      pendingRestart: getPublicPendingRestart(),
+    });
+  });
+
+  app.get('/api/announcements/stream', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const clientEntry = { res, userId: user?.id ?? null };
+    announcementSseClients.add(clientEntry);
+
+    try {
+      const active = pruneAndReadAnnouncements();
+      const initialPayload = JSON.stringify({
+        announcements: filterAnnouncementsForUserId(active, clientEntry.userId),
+        pendingRestart: getPublicPendingRestart(),
+      });
+      res.write(`event: announcements\ndata: ${initialPayload}\n\n`);
+    } catch {
+      announcementSseClients.delete(clientEntry);
+      return;
+    }
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        announcementSseClients.delete(clientEntry);
+      }
+    }, 25_000);
+    keepAlive.unref();
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      announcementSseClients.delete(clientEntry);
     });
   });
 
   app.get('/api/admin/announcements', requireAdmin, (_req, res) => {
-    const now = Date.now();
-    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
-    const active = announcements.filter(
-      (announcement) => announcement.expiresAt === null || announcement.expiresAt > now
-    );
-    if (active.length !== announcements.length) {
-      fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(active), 'utf8');
-    }
+    const active = pruneAndReadAnnouncements();
     res.json({
       announcements: active,
       users: readUsers()
@@ -5509,10 +5877,12 @@ async function startServer() {
       createdAt: now,
       expiresAt: resolvedDurationMs === null ? null : now + resolvedDurationMs,
       createdBy: admin?.displayName || 'Administrateur',
+      kind: 'manual',
     };
     const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
     announcements.unshift(announcement);
     fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(announcements.slice(0, 100)), 'utf8');
+    broadcastAnnouncementsUpdate();
     res.status(201).json({ announcement });
   });
 
@@ -5525,6 +5895,7 @@ async function startServer() {
       return;
     }
     fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(next), 'utf8');
+    broadcastAnnouncementsUpdate();
     res.json({ deleted: true });
   });
 
@@ -6142,6 +6513,7 @@ async function startServer() {
     }
 
     let sourceUpdated = false;
+    let sourceWarning: string | undefined;
     try {
       sourceUpdated = await applySourceMediaEdits(
         updatedItems.map((item) => ({
@@ -6151,10 +6523,28 @@ async function startServer() {
         readHostFolders()
       );
     } catch (error) {
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Impossible de modifier le fichier source.',
-      });
-      return;
+      if (!isCoverEmbeddingRecoverableError(error)) {
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Impossible de modifier le fichier source.',
+        });
+        return;
+      }
+      sourceWarning = error instanceof Error ? error.message : undefined;
+      // Retry text metadata tags without forcing embedded cover artwork if container rejected artwork
+      try {
+        sourceUpdated = await applySourceMediaEdits(
+          updatedItems.map((item) => {
+            const before = sourceBeforeById.get(item.id) || item;
+            return {
+              before: { ...before, posterUrl: item.posterUrl },
+              after: item,
+            };
+          }),
+          readHostFolders()
+        );
+      } catch {
+        sourceUpdated = false;
+      }
     }
 
     for (const oldUrl of oldUrls) {
@@ -6162,7 +6552,7 @@ async function startServer() {
     }
 
     writeCatalog(catalog);
-    res.json({ item: updated, updatedItems, sourceUpdated });
+    res.json({ item: updated, updatedItems, sourceUpdated, sourceWarning });
   });
 
   // List allowed target directories for in-place original file editing (Admin only)
@@ -6881,10 +7271,10 @@ async function startServer() {
     }
 
     const nextPosterUrl =
-      typeof body.posterUrl === 'string' ? body.posterUrl.trim().slice(0, 500) : current.posterUrl;
+      typeof body.posterUrl === 'string' ? body.posterUrl.trim().slice(0, 2048) : current.posterUrl;
     const nextBackdropUrl =
       typeof body.backdropUrl === 'string'
-        ? body.backdropUrl.trim().slice(0, 500) || undefined
+        ? body.backdropUrl.trim().slice(0, 2048) || undefined
         : current.backdropUrl;
 
     const requestedGenre =
@@ -7012,6 +7402,7 @@ async function startServer() {
     }
 
     let sourceUpdated = false;
+    let sourceWarning: string | undefined;
     try {
       sourceUpdated = await applySourceMediaEdits(
         updatedItems.map((item) => ({
@@ -7021,24 +7412,42 @@ async function startServer() {
         folders
       );
     } catch (error) {
-      let sourceError =
-        error instanceof Error ? error.message : 'Impossible de modifier le fichier source.';
-      if (fileMoved && existingFilePath) {
-        const movedPath = resolveMediaFilePath(updated, folders);
-        if (movedPath && movedPath !== existingFilePath) {
-          try {
-            moveFileInPlace(movedPath, existingFilePath);
-          } catch (rollbackError) {
-            sourceError += ` Le renommage du fichier n’a pas pu être annulé : ${
-              rollbackError instanceof Error ? rollbackError.message : 'erreur système'
-            }`;
+      if (isCoverEmbeddingRecoverableError(error) && !fileMoved) {
+        sourceWarning = error instanceof Error ? error.message : undefined;
+        try {
+          sourceUpdated = await applySourceMediaEdits(
+            updatedItems.map((item) => {
+              const before = sourceBeforeById.get(item.id) || item;
+              return {
+                before: { ...before, posterUrl: item.posterUrl },
+                after: item,
+              };
+            }),
+            folders
+          );
+        } catch {
+          sourceUpdated = false;
+        }
+      } else {
+        let sourceError =
+          error instanceof Error ? error.message : 'Impossible de modifier le fichier source.';
+        if (fileMoved && existingFilePath) {
+          const movedPath = resolveMediaFilePath(updated, folders);
+          if (movedPath && movedPath !== existingFilePath) {
+            try {
+              moveFileInPlace(movedPath, existingFilePath);
+            } catch (rollbackError) {
+              sourceError += ` Le renommage du fichier n’a pas pu être annulé : ${
+                rollbackError instanceof Error ? rollbackError.message : 'erreur système'
+              }`;
+            }
           }
         }
+        res.status(500).json({
+          error: sourceError,
+        });
+        return;
       }
-      res.status(500).json({
-        error: sourceError,
-      });
-      return;
     }
 
     for (const oldUrl of oldCoverUrls) {
@@ -7051,6 +7460,7 @@ async function startServer() {
       item: updated,
       updatedItems,
       sourceUpdated,
+      sourceWarning,
       moved: fileMoved,
       currentDirectory: resolvedAfter ? path.dirname(resolvedAfter) : UPLOADS_DIR,
     });
@@ -7082,14 +7492,19 @@ async function startServer() {
       }
 
       const rawName = decodeURIComponent(String(req.headers['x-cover-filename'] || 'cover.jpg'));
-      const ext = path.extname(path.basename(rawName)).toLowerCase();
-      const allowedImageExts = new Set(['.jpg', '.jpeg', '.png', '.webp']);
-      if (!allowedImageExts.has(ext)) {
-        res.status(400).json({ error: 'Formats d’affiche autorisés : JPG, PNG, WebP.' });
+      const contentTypeHint = String(
+        req.headers['x-cover-content-type'] || req.headers['content-type'] || ''
+      );
+      const detectedImage = detectImageFormat(body, rawName, contentTypeHint);
+      if (!detectedImage) {
+        res.status(400).json({
+          error:
+            'Image non reconnue. Formats pris en charge : JPG, JPEG, PNG, WebP, GIF, AVIF, BMP, TIFF, SVG.',
+        });
         return;
       }
 
-      const safeCoverName = `${id}-cover-${Date.now()}${ext}`;
+      const safeCoverName = `${id}-cover-${Date.now()}${detectedImage.ext}`;
       const destPath = path.resolve(COVERS_DIR, safeCoverName);
       if (!destPath.startsWith(COVERS_DIR + path.sep)) {
         res.status(400).json({ error: 'Chemin invalide.' });
@@ -7115,21 +7530,16 @@ async function startServer() {
           after: { ...before, posterUrl: nextUrl, metadataSource: 'Upload local' },
         };
       });
+      let sourceUpdated = false;
+      let sourceWarning: string | undefined;
       try {
-        await applySourceMediaEdits(sourceChanges, readHostFolders());
+        sourceUpdated = await applySourceMediaEdits(sourceChanges, readHostFolders());
       } catch (error) {
-        try {
-          fs.unlinkSync(destPath);
-        } catch {
-          // The uploaded cover may already have been removed.
-        }
-        res.status(500).json({
-          error:
-            error instanceof Error
-              ? error.message
-              : 'Impossible d’intégrer la pochette au fichier source.',
-        });
-        return;
+        sourceUpdated = false;
+        sourceWarning =
+          error instanceof Error
+            ? error.message
+            : 'Pochette enregistrée dans le catalogue sans modification du fichier source.';
       }
       const updatedItems = sourceChanges.map(({ after }) => after);
       for (const { after } of sourceChanges) {
@@ -7143,7 +7553,7 @@ async function startServer() {
 
       writeCatalog(catalog);
       void warmSingleCoverThumb(COVERS_DIR, nextUrl).catch(() => {});
-      res.json({ item: catalog[index], updatedItems, sourceUpdated: true });
+      res.json({ item: catalog[index], updatedItems, sourceUpdated, sourceWarning });
     }
   );
 
@@ -7173,14 +7583,19 @@ async function startServer() {
       }
 
       const rawName = decodeURIComponent(String(req.headers['x-backdrop-filename'] || 'backdrop.jpg'));
-      const ext = path.extname(path.basename(rawName)).toLowerCase();
-      const allowedImageExts = new Set(['.jpg', '.jpeg', '.png', '.webp']);
-      if (!allowedImageExts.has(ext)) {
-        res.status(400).json({ error: 'Formats de bannière autorisés : JPG, PNG, WebP.' });
+      const contentTypeHint = String(
+        req.headers['x-backdrop-content-type'] || req.headers['content-type'] || ''
+      );
+      const detectedImage = detectImageFormat(body, rawName, contentTypeHint);
+      if (!detectedImage) {
+        res.status(400).json({
+          error:
+            'Image bannière non reconnue. Formats pris en charge : JPG, JPEG, PNG, WebP, GIF, AVIF, BMP, TIFF, SVG.',
+        });
         return;
       }
 
-      const safeBannerName = `${id}-backdrop-${Date.now()}${ext}`;
+      const safeBannerName = `${id}-backdrop-${Date.now()}${detectedImage.ext}`;
       const destPath = path.resolve(COVERS_DIR, safeBannerName);
       if (!destPath.startsWith(COVERS_DIR + path.sep)) {
         res.status(400).json({ error: 'Chemin invalide.' });
@@ -7971,6 +8386,13 @@ async function startServer() {
   // Global Host Sync endpoint (scans all folders recursively, prunes dead paths, enriches IMDb/TVMaze artwork)
   app.post('/api/host/sync', requireAdmin, async (_req, res) => {
     const result = await syncHostFoldersInternal();
+    const latest = readSettings();
+    latest.systemSchedules.catalogSyncSchedule = {
+      ...latest.systemSchedules.catalogSyncSchedule,
+      lastRunAt: new Date().toISOString(),
+      lastRunStatus: `Sync manuelle : +${result.addedCount} ajouté(s), ${result.updatedCount} mis à jour, -${result.removedCount} retiré(s) (${result.totalCount} média${result.totalCount > 1 ? 's' : ''})`,
+    };
+    writeSettings(latest);
     res.json({
       syncedFolders: result.syncedFolders,
       addedCount: result.addedCount,
@@ -9410,7 +9832,22 @@ async function startServer() {
 
   app.get('/api/updates/apply/status', requireAdmin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json(updateApplyState);
+    let lastUpdateError: string | undefined;
+    try {
+      const errorLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Error.log');
+      if (fs.existsSync(errorLogPath)) {
+        const stat = fs.statSync(errorLogPath);
+        if (Date.now() - stat.mtimeMs < 15 * 60 * 1000) {
+          const text = fs.readFileSync(errorLogPath, 'utf8').replace(/^\uFEFF/, '').trim();
+          if (text) {
+            lastUpdateError = text.split(/\r?\n/)[0].slice(0, 240);
+          }
+        }
+      }
+    } catch {
+      // Ignore error log read failure
+    }
+    res.json(lastUpdateError ? { ...updateApplyState, lastUpdateError } : updateApplyState);
   });
 
   app.post('/api/updates/apply', requireAdmin, async (req, res) => {
@@ -9576,15 +10013,23 @@ async function startServer() {
 
         const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
         const readyPath = path.join(os.tmpdir(), `PlayOn-Host-Update-Ready-${process.pid}.txt`);
-        const psHelperScript = buildWindowsHostInstallScript(
+        const psHelperScript = buildWindowsHostInstallScript({
           installerPath,
-          APP_ROOT,
-          process.pid,
-          readyPath
-        );
+          appRoot: APP_ROOT,
+          serverPid: process.pid,
+          readyPath,
+          port: PORT,
+          execPath: process.execPath,
+          relaunchArgs: [...process.execArgv, ...process.argv.slice(1)],
+        });
         fs.writeFileSync(psHelperPath, `\uFEFF${psHelperScript}`, 'utf8');
 
         await launchWindowsHostUpdateHelper(psHelperPath, readyPath);
+        setTimeout(() => {
+          void releaseServerResourcesForExit().finally(() => {
+            process.exit(0);
+          });
+        }, 1000);
       } catch (err) {
         updateApplyState = {
           state: 'error',
@@ -9697,9 +10142,17 @@ async function startServer() {
       const readyPath = path.join(tmpDir, `PlayOn-Host-Update-Ready-${process.pid}.txt`);
       const psLines =
         ext === '.exe'
-          ? buildWindowsHostInstallScript(uploadedPath, APP_ROOT, process.pid, readyPath).split('\r\n')
+          ? buildWindowsHostInstallScript({
+              installerPath: uploadedPath,
+              appRoot: APP_ROOT,
+              serverPid: process.pid,
+              readyPath,
+              port: PORT,
+              execPath: process.execPath,
+              relaunchArgs: [...process.execArgv, ...process.argv.slice(1)],
+            }).split('\r\n')
           : [
-              '$ErrorActionPreference = "SilentlyContinue"',
+              '$ErrorActionPreference = "Continue"',
               `$ReadyFile = ${psFromUtf8Base64(readyPath)}`,
               '[System.IO.File]::WriteAllText($ReadyFile, "$PID", [System.Text.Encoding]::ASCII)',
               `$AppDir = ${psFromUtf8Base64(APP_ROOT)}`,
@@ -9714,7 +10167,7 @@ async function startServer() {
               '} catch {}',
               'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; try { Wait-Process -Id $_.Id -Timeout 8 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }',
               `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-              'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+              'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
               `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
               'Start-Sleep -Milliseconds 800',
               'New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null',
@@ -9738,6 +10191,11 @@ async function startServer() {
         ok: true,
         message: 'Paquet reçu. Installation silencieuse et redémarrage automatique du serveur Host...',
       });
+      setTimeout(() => {
+        void releaseServerResourcesForExit().finally(() => {
+          process.exit(0);
+        });
+      }, 1000);
     } catch (err) {
       try {
         if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
@@ -9752,61 +10210,137 @@ async function startServer() {
     }
   });
 
-  app.post('/api/host/restart', requireAdmin, (_req, res) => {
+  function triggerHostRestart(): void {
+    void (async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await releaseServerResourcesForExit();
+
+      const relaunchArgs = [...process.execArgv, ...process.argv.slice(1)];
+      if (process.platform === 'win32') {
+        const psRestartPath = path.join(os.tmpdir(), 'PlayOn-Restart-Host.ps1');
+        const psRestartLines = buildWindowsHostRestartLines({
+          appRoot: APP_ROOT,
+          serverPid: process.pid,
+          port: PORT,
+          execPath: process.execPath,
+          relaunchArgs,
+        });
+        try {
+          writePowerShellScript(psRestartPath, psRestartLines);
+          const child = spawn(
+            getWindowsPowerShellExe(),
+            ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psRestartPath],
+            { detached: true, stdio: 'ignore', windowsHide: true }
+          );
+          child.unref();
+        } catch {
+          // Fall through to exit
+        }
+      } else {
+        try {
+          const child = spawn(process.execPath, relaunchArgs, {
+            cwd: process.cwd(),
+            detached: true,
+            stdio: 'ignore',
+            env: process.env,
+          });
+          child.unref();
+        } catch {
+          // Fall through to exit
+        }
+      }
+
+      setTimeout(() => {
+        process.exit(0);
+      }, 150);
+    })();
+  }
+
+  app.get('/api/admin/system-schedules', requireAdmin, (_req, res) => {
+    const settings = readSettings();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      restartSchedule: settings.systemSchedules.restartSchedule,
+      catalogSyncSchedule: settings.systemSchedules.catalogSyncSchedule,
+      announceBeforeRestart: settings.systemSchedules.announceBeforeRestart,
+      pendingRestart: getPublicPendingRestart(),
+      serverTimeIso: new Date().toISOString(),
+      serverStartedAtIso: SERVER_STARTED_ISO,
+    });
+  });
+
+  app.put('/api/admin/system-schedules', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const settings = readSettings();
+    const nowMs = Date.now();
+
+    if (body.restartSchedule !== undefined) {
+      settings.systemSchedules.restartSchedule = sanitizeScheduledTaskConfig(
+        body.restartSchedule,
+        settings.systemSchedules.restartSchedule,
+        nowMs,
+        true
+      );
+    }
+
+    if (body.catalogSyncSchedule !== undefined) {
+      settings.systemSchedules.catalogSyncSchedule = sanitizeScheduledTaskConfig(
+        body.catalogSyncSchedule,
+        settings.systemSchedules.catalogSyncSchedule,
+        nowMs,
+        true
+      );
+    }
+
+    if (typeof body.announceBeforeRestart === 'boolean') {
+      settings.systemSchedules.announceBeforeRestart = body.announceBeforeRestart;
+    }
+
+    writeSettings(settings);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
-      message: 'Redémarrage du serveur Host et du tunnel HTTPS en cours...',
+      restartSchedule: settings.systemSchedules.restartSchedule,
+      catalogSyncSchedule: settings.systemSchedules.catalogSyncSchedule,
+      announceBeforeRestart: settings.systemSchedules.announceBeforeRestart,
+      pendingRestart: getPublicPendingRestart(),
+      serverTimeIso: new Date().toISOString(),
+      serverStartedAtIso: SERVER_STARTED_ISO,
     });
+  });
 
-    if (process.platform === 'win32') {
-      const psRestartPath = path.join(os.tmpdir(), 'PlayOn-Restart-Host.ps1');
-      const psRestartLines = [
-        '$ErrorActionPreference = "SilentlyContinue"',
-        `$AppDir = ${psFromUtf8Base64(APP_ROOT)}`,
-        '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
-        '$StartPs1 = Join-Path $AppDir "Start-PlayOn-Server.ps1"',
-        'Start-Sleep -Milliseconds 800',
-        'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-        `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-        'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
-        `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
-        'Start-Sleep -Milliseconds 900',
-        'if (Test-Path -LiteralPath $HostExe) {',
-        '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
-        '} elseif (Test-Path -LiteralPath $StartPs1) {',
-        '  Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$StartPs1`"" -WorkingDirectory $AppDir',
-        '}',
-      ];
-      try {
-        writePowerShellScript(psRestartPath, psRestartLines);
-        const child = spawn(
-          getWindowsPowerShellExe(),
-          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psRestartPath],
-          { detached: true, stdio: 'ignore', windowsHide: true }
-        );
-        child.unref();
-      } catch {
-        // Fall through to exit
-      }
-    } else {
-      try {
-        const relaunchArgs = process.argv.slice(1);
-        const child = spawn(process.execPath, relaunchArgs, {
-          cwd: process.cwd(),
-          detached: true,
-          stdio: 'ignore',
-          env: process.env,
-        });
-        child.unref();
-      } catch {
-        // Fall through to exit
-      }
+  app.post('/api/host/restart', requireAdmin, (req, res) => {
+    const forceImmediate = req.body?.skipAnnouncement === true;
+    const outcome = initiateHostRestart('manual', { forceImmediate });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      delayed: outcome.delayed,
+      delaySeconds: outcome.delaySeconds,
+      pendingRestart: outcome.pendingRestart,
+      message: outcome.delayed
+        ? `Annonce de ${outcome.delaySeconds} secondes diffusée à tous les utilisateurs. Redémarrage du serveur dans ${outcome.delaySeconds} s...`
+        : 'Redémarrage du serveur Host et du tunnel HTTPS en cours...',
+    });
+  });
+
+  app.post('/api/host/restart/cancel', requireAdmin, (_req, res) => {
+    const cancelled = cancelPendingHostRestart();
+    const latest = readSettings();
+    if (cancelled) {
+      latest.systemSchedules.restartSchedule = {
+        ...latest.systemSchedules.restartSchedule,
+        lastRunStatus: 'Redémarrage annulé pendant le compte à rebours',
+      };
+      writeSettings(latest);
     }
-
-    setTimeout(() => {
-      process.exit(0);
-    }, 650);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      cancelled,
+      pendingRestart: null,
+    });
   });
 
   // Versioned Release Manifest with SHA-256 checksums for every platform
@@ -9928,17 +10462,89 @@ async function startServer() {
     res.send(pkg.buffer);
   });
 
-  let viteServer: { close: () => Promise<void> } | null = null;
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
       },
       appType: 'spa',
     });
     viteServer = vite;
+    // HMR/WebSocket is disabled in middlewareMode; serve a clean no-WebSocket @vite/client shim
+    // so CSS/module transforms still resolve without throwing WebSocket connection errors.
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+let lastInsertedStyle;
+function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id="' + CSS.escape(id) + '"]').forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+function createHotContext() {
+  const noop = () => {};
+  return {
+    data: {},
+    accept: noop,
+    acceptExports: noop,
+    dispose: noop,
+    prune: noop,
+    decline: noop,
+    invalidate: noop,
+    on: noop,
+    off: noop,
+    send: noop,
+  };
+}
+function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return pathname + "?" + queryToInject + (search ? "&" + search.slice(1) : "") + (hash || "");
+}
+class ErrorOverlay extends HTMLElement {}
+export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle };
+`);
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = fs.existsSync(path.resolve(APP_ROOT, 'dist', 'index.html'))
@@ -9978,38 +10584,19 @@ async function startServer() {
     });
   }
 
-  let shuttingDown = false;
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     const forceTimer = setTimeout(() => {
       process.exit(0);
-    }, 800);
+    }, 1500);
     forceTimer.unref();
 
-    Promise.resolve()
-      .then(async () => {
-        try {
-          httpServer.closeAllConnections?.();
-          await new Promise<void>((resolve) => {
-            httpServer.close(() => resolve());
-          });
-        } catch {
-          // Ignore HTTP close errors during shutdown
-        }
-        if (viteServer) {
-          try {
-            await viteServer.close();
-          } catch {
-            // Ignore Vite close errors during shutdown
-          }
-        }
-      })
-      .finally(() => {
-        clearTimeout(forceTimer);
-        console.log(`PlayOn server stopped (${signal})`);
-        process.exit(0);
-      });
+    void releaseServerResourcesForExit().finally(() => {
+      clearTimeout(forceTimer);
+      console.log(`PlayOn server stopped (${signal})`);
+      process.exit(0);
+    });
   };
 
   process.once('SIGTERM', () => shutdown('SIGTERM'));

@@ -1,7 +1,33 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Film, Globe, Image as ImageIcon, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
+  type FormEvent,
+} from 'react';
+import {
+  Check,
+  ClipboardPaste,
+  Film,
+  Globe,
+  Image as ImageIcon,
+  Link2,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { MediaCategory, MediaItem, PrivacyVisibility } from '../types/media';
 import { getFastCoverUrl } from '../utils/format';
+import {
+  dataUrlToImageFile,
+  extractImageFromDataTransfer,
+  normalizeImageFileForUpload,
+  parseImageUrlCandidate,
+  readImageOrUrlFromNavigatorClipboard,
+} from '../utils/imageClipboard';
 
 interface EditMediaModalProps {
   media: MediaItem | null;
@@ -59,6 +85,8 @@ export function EditMediaModal({
   const [artistName, setArtistName] = useState('');
   const [actorsText, setActorsText] = useState('');
   const [trailerMediaId, setTrailerMediaId] = useState('');
+  const [posterUrl, setPosterUrl] = useState('');
+  const [backdropUrl, setBackdropUrl] = useState('');
 
   const [lookupQuery, setLookupQuery] = useState('');
   const [lookupSource, setLookupSource] = useState<
@@ -73,11 +101,23 @@ export function EditMediaModal({
   const [uploadingCover, setUploadingCover] = useState(false);
   const [uploadingBackdrop, setUploadingBackdrop] = useState(false);
   const [uploadingTrailer, setUploadingTrailer] = useState(false);
+  const [coverDragOver, setCoverDragOver] = useState(false);
+  const [backdropDragOver, setBackdropDragOver] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
+  const prevMediaIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!media) return;
+    if (!media) {
+      prevMediaIdRef.current = null;
+      return;
+    }
+    const isNewMedia = prevMediaIdRef.current !== media.id;
+    prevMediaIdRef.current = media.id;
+    setPosterUrl(media.posterUrl || '');
+    setBackdropUrl(media.backdropUrl || '');
+    if (!isNewMedia) return;
+
     setTitle(media.title);
     setSubtitle(media.subtitle);
     setDescription(media.description);
@@ -207,6 +247,8 @@ export function EditMediaModal({
             .map((a) => a.trim())
             .filter(Boolean),
           trailerMediaId,
+          posterUrl: posterUrl.trim(),
+          backdropUrl: backdropUrl.trim(),
         }),
       });
       const data = (await res.json()) as { item?: MediaItem; error?: string };
@@ -223,15 +265,79 @@ export function EditMediaModal({
     }
   };
 
-  const handleCoverUpload = async (file: File | null) => {
-    if (!file) return;
+  const applyArtworkUrl = async (target: 'cover' | 'backdrop', rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (trimmed.startsWith('data:image/')) {
+      const converted = dataUrlToImageFile(trimmed, target === 'cover' ? 'pasted-cover' : 'pasted-backdrop');
+      if (converted) {
+        if (target === 'cover') await handleCoverUpload(converted);
+        else await handleBackdropUpload(converted);
+        return;
+      }
+    }
+
+    const parsedUrl = trimmed === '' ? '' : parseImageUrlCandidate(trimmed);
+    if (trimmed !== '' && !parsedUrl) {
+      setError('Lien d’image invalide. Utilisez un lien http(s):// ou collez une image.');
+      return;
+    }
+
+    const cleanUrl = parsedUrl || '';
+    if (target === 'cover') {
+      setPosterUrl(cleanUrl);
+      setUploadingCover(true);
+    } else {
+      setBackdropUrl(cleanUrl);
+      setUploadingBackdrop(true);
+    }
+    setError('');
+    setFeedback('');
+
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const body =
+        target === 'cover' ? { posterUrl: cleanUrl } : { backdropUrl: cleanUrl };
+      const res = await fetch(`/api/media/${encodeURIComponent(media.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      if (!res.ok || !data.item) {
+        setError(data.error || 'Impossible d’appliquer le lien de l’image.');
+        return;
+      }
+      onSaved(data.item);
+      setFeedback(
+        cleanUrl
+          ? target === 'cover'
+            ? 'Lien du cover art appliqué au catalogue.'
+            : 'Lien de la bannière 16:9 appliqué au catalogue.'
+          : target === 'cover'
+            ? 'Cover art retiré.'
+            : 'Bannière retirée.'
+      );
+    } catch {
+      setError('Erreur réseau lors de la mise à jour du lien.');
+    } finally {
+      if (target === 'cover') setUploadingCover(false);
+      else setUploadingBackdrop(false);
+    }
+  };
+
+  const handleCoverUpload = async (rawFile: File | null) => {
+    if (!rawFile) return;
+    const file = normalizeImageFileForUpload(rawFile, 'cover');
     setUploadingCover(true);
     setError('');
+    setFeedback('');
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/octet-stream',
         'X-Cover-Filename': encodeURIComponent(file.name),
       };
+      if (file.type) headers['X-Cover-Content-Type'] = file.type;
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
       const res = await fetch(`/api/media/${encodeURIComponent(media.id)}/cover`, {
@@ -239,13 +345,22 @@ export function EditMediaModal({
         headers,
         body: file,
       });
-      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      const data = (await res.json()) as {
+        item?: MediaItem;
+        sourceUpdated?: boolean;
+        error?: string;
+      };
       if (!res.ok || !data.item) {
         setError(data.error || 'Échec de l’import de la jaquette.');
         return;
       }
+      setPosterUrl(data.item.posterUrl);
       onSaved(data.item);
-      setFeedback('Cover art mis à jour (fichier média d’origine intact).');
+      setFeedback(
+        data.sourceUpdated
+          ? 'Cover art mis à jour (catalogue et fichier source).'
+          : 'Cover art mis à jour dans le catalogue (fichier média d’origine intact).'
+      );
     } catch {
       setError('Erreur lors de l’envoi de l’image.');
     } finally {
@@ -253,15 +368,18 @@ export function EditMediaModal({
     }
   };
 
-  const handleBackdropUpload = async (file: File | null) => {
-    if (!file) return;
+  const handleBackdropUpload = async (rawFile: File | null) => {
+    if (!rawFile) return;
+    const file = normalizeImageFileForUpload(rawFile, 'backdrop');
     setUploadingBackdrop(true);
     setError('');
+    setFeedback('');
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/octet-stream',
         'X-Backdrop-Filename': encodeURIComponent(file.name),
       };
+      if (file.type) headers['X-Backdrop-Content-Type'] = file.type;
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
       const res = await fetch(`/api/media/${encodeURIComponent(media.id)}/backdrop`, {
@@ -274,6 +392,7 @@ export function EditMediaModal({
         setError(data.error || 'Échec de l’import de la bannière.');
         return;
       }
+      setBackdropUrl(data.item.backdropUrl || '');
       onSaved(data.item);
       setFeedback('Bannière 16:9 mise à jour (fichier média d’origine intact).');
     } catch {
@@ -281,6 +400,78 @@ export function EditMediaModal({
     } finally {
       setUploadingBackdrop(false);
     }
+  };
+
+  const handleArtworkPasteClick = async (target: 'cover' | 'backdrop') => {
+    setError('');
+    setFeedback('');
+    const result = await readImageOrUrlFromNavigatorClipboard(
+      target === 'cover' ? 'pasted-cover' : 'pasted-backdrop'
+    );
+    if (result.kind === 'file') {
+      if (target === 'cover') await handleCoverUpload(result.file);
+      else await handleBackdropUpload(result.file);
+      return;
+    }
+    if (result.kind === 'url') {
+      await applyArtworkUrl(target, result.url);
+      return;
+    }
+    if (result.reason === 'permission' || result.reason === 'unsupported') {
+      setError(
+        'Le navigateur bloque la lecture directe du presse-papiers. Faites clic droit → Coller (ou Ctrl+V) dans la zone d’aperçu ou le champ lien.'
+      );
+      return;
+    }
+    setError('Aucune image ou lien d’image trouvé dans le presse-papiers.');
+  };
+
+  const handleArtworkPasteEvent = (
+    target: 'cover' | 'backdrop',
+    event: ReactClipboardEvent<HTMLElement>,
+    allowDefaultTextInInput = false
+  ) => {
+    const result = extractImageFromDataTransfer(
+      event.clipboardData,
+      target === 'cover' ? 'pasted-cover' : 'pasted-backdrop'
+    );
+    if (result.kind === 'file') {
+      event.preventDefault();
+      if (target === 'cover') void handleCoverUpload(result.file);
+      else void handleBackdropUpload(result.file);
+      return;
+    }
+    if (result.kind === 'url') {
+      event.preventDefault();
+      void applyArtworkUrl(target, result.url);
+      return;
+    }
+    if (!allowDefaultTextInInput) {
+      setError('Aucune image ou lien valide détecté dans le collage.');
+    }
+  };
+
+  const handleArtworkDrop = (
+    target: 'cover' | 'backdrop',
+    event: ReactDragEvent<HTMLElement>
+  ) => {
+    event.preventDefault();
+    if (target === 'cover') setCoverDragOver(false);
+    else setBackdropDragOver(false);
+    const result = extractImageFromDataTransfer(
+      event.dataTransfer,
+      target === 'cover' ? 'dropped-cover' : 'dropped-backdrop'
+    );
+    if (result.kind === 'file') {
+      if (target === 'cover') void handleCoverUpload(result.file);
+      else void handleBackdropUpload(result.file);
+      return;
+    }
+    if (result.kind === 'url') {
+      void applyArtworkUrl(target, result.url);
+      return;
+    }
+    setError('Déposez une image (JPEG, PNG, WebP, GIF, AVIF...) ou un lien d’image.');
   };
 
   const handleTrailerUpload = async (file: File | null) => {
@@ -679,14 +870,34 @@ export function EditMediaModal({
 
           {/* Cover Art, Banner & Trailer Controls */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-white/[0.08]">
-            <div className="space-y-3">
-              <div className="space-y-1.5">
+            <div className="space-y-4">
+              {/* Cover Art */}
+              <div
+                onPaste={(e) => handleArtworkPasteEvent('cover', e, true)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setCoverDragOver(true);
+                }}
+                onDragLeave={() => setCoverDragOver(false)}
+                onDrop={(e) => handleArtworkDrop('cover', e)}
+                className={`p-3 rounded-xl bg-[#090B10]/80 border transition-colors space-y-2.5 ${
+                  coverDragOver ? 'border-[#FB923C]' : 'border-white/[0.06]'
+                }`}
+              >
                 <p className="text-xs font-medium text-[#9AA3B2]">Cover Art (Affiche)</p>
                 <div className="flex items-center gap-3">
-                  <div className="w-12 h-16 rounded bg-[#090B10] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
-                    {media.posterUrl ? (
+                  <button
+                    type="button"
+                    disabled={uploadingCover}
+                    onPaste={(e) => handleArtworkPasteEvent('cover', e)}
+                    onClick={() => void handleArtworkPasteClick('cover')}
+                    title="Cliquez pour coller une image copiée (ou Ctrl+V / glisser-déposer)"
+                    aria-label="Aperçu Cover Art : cliquer pour coller une image"
+                    className="w-12 h-16 rounded bg-[#090B10] border border-white/10 hover:border-[#FB923C] overflow-hidden shrink-0 flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#FB923C] disabled:opacity-60"
+                  >
+                    {posterUrl ? (
                       <img
-                        src={getFastCoverUrl(media.posterUrl, 'thumb')}
+                        src={getFastCoverUrl(posterUrl, 'thumb')}
                         alt={media.title}
                         decoding="async"
                         referrerPolicy="no-referrer"
@@ -695,26 +906,98 @@ export function EditMediaModal({
                     ) : (
                       <ImageIcon className="w-4 h-4 text-[#6B7280]" />
                     )}
+                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <label className="px-2.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(e) => {
+                          void handleCoverUpload(e.target.files?.[0] || null);
+                          e.target.value = '';
+                        }}
+                      />
+                      {uploadingCover ? 'Envoi...' : 'Importer'}
+                    </label>
+                    <button
+                      type="button"
+                      disabled={uploadingCover}
+                      onClick={() => void handleArtworkPasteClick('cover')}
+                      title="Coller l’image ou le lien depuis le presse-papiers sans télécharger"
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+                    >
+                      <ClipboardPaste className="w-3.5 h-3.5" />
+                      <span>Coller</span>
+                    </button>
+                    {posterUrl && (
+                      <button
+                        type="button"
+                        disabled={uploadingCover}
+                        onClick={() => void applyArtworkUrl('cover', '')}
+                        title="Retirer le cover art"
+                        className="inline-flex items-center gap-1 px-2 py-2 rounded-lg text-xs text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
-                  <label className="px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Link2 className="w-3 h-3 text-[#6B7280] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
-                      type="file"
-                      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                      className="sr-only"
-                      onChange={(e) => handleCoverUpload(e.target.files?.[0] || null)}
+                      type="text"
+                      value={posterUrl}
+                      onChange={(e) => setPosterUrl(e.target.value)}
+                      onPaste={(e) => handleArtworkPasteEvent('cover', e, true)}
+                      placeholder="Lien de l’image ou clic droit → Coller..."
+                      aria-label="Lien du Cover Art"
+                      className="w-full pl-7 pr-2.5 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-[11px] font-mono text-[#D1D5DB] focus:outline-none focus:border-[#FB923C]"
                     />
-                    {uploadingCover ? 'Envoi...' : 'Importer cover art'}
-                  </label>
+                  </div>
+                  {posterUrl.trim() !== (media.posterUrl || '') && (
+                    <button
+                      type="button"
+                      disabled={uploadingCover}
+                      onClick={() => void applyArtworkUrl('cover', posterUrl)}
+                      title="Appliquer le lien du cover art"
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#FB923C]/15 border border-[#FB923C]/40 text-[11px] font-medium text-[#FDBA74] hover:bg-[#FB923C]/25 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>OK</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="space-y-1.5">
+              {/* Bannière 16:9 */}
+              <div
+                onPaste={(e) => handleArtworkPasteEvent('backdrop', e, true)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setBackdropDragOver(true);
+                }}
+                onDragLeave={() => setBackdropDragOver(false)}
+                onDrop={(e) => handleArtworkDrop('backdrop', e)}
+                className={`p-3 rounded-xl bg-[#090B10]/80 border transition-colors space-y-2.5 ${
+                  backdropDragOver ? 'border-[#FB923C]' : 'border-white/[0.06]'
+                }`}
+              >
                 <p className="text-xs font-medium text-[#9AA3B2]">Bannière (16:9)</p>
                 <div className="flex items-center gap-3">
-                  <div className="w-24 h-14 rounded bg-[#090B10] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
-                    {media.backdropUrl || media.posterUrl ? (
+                  <button
+                    type="button"
+                    disabled={uploadingBackdrop}
+                    onPaste={(e) => handleArtworkPasteEvent('backdrop', e)}
+                    onClick={() => void handleArtworkPasteClick('backdrop')}
+                    title="Cliquez pour coller une image copiée (ou Ctrl+V / glisser-déposer)"
+                    aria-label="Aperçu Bannière : cliquer pour coller une image"
+                    className="w-24 h-14 rounded bg-[#090B10] border border-white/10 hover:border-[#FB923C] overflow-hidden shrink-0 flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#FB923C] disabled:opacity-60"
+                  >
+                    {backdropUrl || posterUrl ? (
                       <img
-                        src={getFastCoverUrl(media.backdropUrl || media.posterUrl, 'thumb')}
+                        src={getFastCoverUrl(backdropUrl || posterUrl, 'thumb')}
                         alt={media.title}
                         decoding="async"
                         referrerPolicy="no-referrer"
@@ -723,18 +1006,73 @@ export function EditMediaModal({
                     ) : (
                       <ImageIcon className="w-4 h-4 text-[#6B7280]" />
                     )}
+                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <label className="px-2.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(e) => {
+                          void handleBackdropUpload(e.target.files?.[0] || null);
+                          e.target.value = '';
+                        }}
+                      />
+                      {uploadingBackdrop ? 'Envoi...' : 'Importer'}
+                    </label>
+                    <button
+                      type="button"
+                      disabled={uploadingBackdrop}
+                      onClick={() => void handleArtworkPasteClick('backdrop')}
+                      title="Coller l’image ou le lien depuis le presse-papiers sans télécharger"
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+                    >
+                      <ClipboardPaste className="w-3.5 h-3.5" />
+                      <span>Coller</span>
+                    </button>
+                    {backdropUrl && (
+                      <button
+                        type="button"
+                        disabled={uploadingBackdrop}
+                        onClick={() => void applyArtworkUrl('backdrop', '')}
+                        title="Retirer la bannière"
+                        className="inline-flex items-center gap-1 px-2 py-2 rounded-lg text-xs text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
-                  <label className="px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Link2 className="w-3 h-3 text-[#6B7280] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
-                      type="file"
-                      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                      className="sr-only"
-                      onChange={(e) => handleBackdropUpload(e.target.files?.[0] || null)}
+                      type="text"
+                      value={backdropUrl}
+                      onChange={(e) => setBackdropUrl(e.target.value)}
+                      onPaste={(e) => handleArtworkPasteEvent('backdrop', e, true)}
+                      placeholder="Lien de la bannière ou clic droit → Coller..."
+                      aria-label="Lien de la Bannière"
+                      className="w-full pl-7 pr-2.5 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-[11px] font-mono text-[#D1D5DB] focus:outline-none focus:border-[#FB923C]"
                     />
-                    {uploadingBackdrop ? 'Envoi...' : 'Importer bannière'}
-                  </label>
+                  </div>
+                  {backdropUrl.trim() !== (media.backdropUrl || '') && (
+                    <button
+                      type="button"
+                      disabled={uploadingBackdrop}
+                      onClick={() => void applyArtworkUrl('backdrop', backdropUrl)}
+                      title="Appliquer le lien de la bannière"
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#FB923C]/15 border border-[#FB923C]/40 text-[11px] font-medium text-[#FDBA74] hover:bg-[#FB923C]/25 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>OK</span>
+                    </button>
+                  )}
                 </div>
               </div>
+              <p className="text-[11px] text-[#7C8798]">
+                Astuce : copiez une image sur le Web puis cliquez sur <strong className="text-[#D1D5DB]">Coller</strong> (ou faites clic droit → Coller / glisser-déposer) sans la télécharger.
+              </p>
             </div>
 
             <div className="space-y-2">

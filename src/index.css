@@ -146,6 +146,14 @@ html, body, *, *::before, *::after {
   display: none;
 }
 
+.playon-scroll-x {
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
 /* Opening Splash Collision Animation — GPU-composited (Mobile, Windows, macOS & Browser) */
 @keyframes playon-splash-glow {
   0% {

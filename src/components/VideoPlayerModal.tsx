@@ -25,6 +25,8 @@ import {
   RotateCcw,
   RotateCw,
   Send,
+  SkipBack,
+  SkipForward,
   SlidersHorizontal,
   Square,
   Tv,
@@ -73,6 +75,7 @@ import {
 } from '../utils/watchPartySync';
 import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
+import { resolveAdjacentMediaItems } from '../utils/playerQueue';
 
 type AirPlayVideoElement = HTMLMediaElement & {
   webkitShowPlaybackTargetPicker?: () => void;
@@ -767,29 +770,13 @@ export function VideoPlayerModal({
   const [partyCopied, setPartyCopied] = useState(false);
   const [chatText, setChatText] = useState('');
 
-  const nextSeriesEpisode = useMemo<MediaItem | null>(() => {
-    if (!media || !isSeriesMediaItem(media) || catalog.length === 0) return null;
-    const normalizedSeries = (media.seriesName || '').trim().toLowerCase();
-    if (!normalizedSeries) return null;
-    const episodes = catalog
-      .filter(
-        (item) =>
-          isSeriesMediaItem(item) &&
-          (item.seriesName || '').trim().toLowerCase() === normalizedSeries
-      )
-      .sort((a, b) => {
-        const sa = a.seasonNumber || 1;
-        const sb = b.seasonNumber || 1;
-        if (sa !== sb) return sa - sb;
-        const ea = a.episodeNumber || 0;
-        const eb = b.episodeNumber || 0;
-        if (ea !== eb) return ea - eb;
-        return a.title.localeCompare(b.title);
-      });
-    const idx = episodes.findIndex((ep) => ep.id === media.id);
-    if (idx === -1 || idx + 1 >= episodes.length) return null;
-    return episodes[idx + 1] || null;
-  }, [catalog, media]);
+  const { previousMedia: previousPlaylistItem, nextMedia: nextPlaylistItem } = useMemo(
+    () => resolveAdjacentMediaItems(media, catalog),
+    [catalog, media]
+  );
+
+  const nextSeriesEpisode =
+    media && isSeriesMediaItem(media) ? nextPlaylistItem : null;
 
   const knownDuration =
     media && media.durationSec > 0 ? media.durationSec : probedDurationSec;
@@ -2102,6 +2089,50 @@ export function VideoPlayerModal({
     };
   }, [media?.id, isMiniMode, handleClosePlayer]);
 
+  const handlePreviousMedia = useCallback(() => {
+    revealControls();
+    if (!trailerMode && previousPlaylistItem && onSwitchMedia) {
+      if (watchParty) {
+        onSyncWatchParty({
+          mediaId: previousPlaylistItem.id,
+          status: 'playing',
+          positionSec: 0,
+        }).catch(() => {});
+      }
+      onSwitchMedia(previousPlaylistItem);
+      return;
+    }
+    handleSeek(0);
+  }, [
+    handleSeek,
+    onSwitchMedia,
+    onSyncWatchParty,
+    previousPlaylistItem,
+    revealControls,
+    trailerMode,
+    watchParty,
+  ]);
+
+  const handleNextMedia = useCallback(() => {
+    revealControls();
+    if (trailerMode || !nextPlaylistItem || !onSwitchMedia) return;
+    if (watchParty) {
+      onSyncWatchParty({
+        mediaId: nextPlaylistItem.id,
+        status: 'playing',
+        positionSec: 0,
+      }).catch(() => {});
+    }
+    onSwitchMedia(nextPlaylistItem);
+  }, [
+    nextPlaylistItem,
+    onSwitchMedia,
+    onSyncWatchParty,
+    revealControls,
+    trailerMode,
+    watchParty,
+  ]);
+
   // Sync OS / Hardware MediaSession keys (Android notification, Windows media keys, headphones)
   useEffect(() => {
     if (!media || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -2137,6 +2168,14 @@ export function VideoPlayerModal({
       ms.setActionHandler('seekforward', (details) => {
         handleSeek(getActualCurrentTime() + (details.seekOffset ?? 10));
       });
+      ms.setActionHandler(
+        'previoustrack',
+        previousPlaylistItem ? () => handlePreviousMedia() : null
+      );
+      ms.setActionHandler(
+        'nexttrack',
+        nextPlaylistItem ? () => handleNextMedia() : null
+      );
     } catch {
       // Ignore unsupported mediaSession actions
     }
@@ -2148,6 +2187,8 @@ export function VideoPlayerModal({
         ms.setActionHandler('seekto', null);
         ms.setActionHandler('seekbackward', null);
         ms.setActionHandler('seekforward', null);
+        ms.setActionHandler('previoustrack', null);
+        ms.setActionHandler('nexttrack', null);
       } catch {
         // Ignore
       }
@@ -2161,8 +2202,12 @@ export function VideoPlayerModal({
     media?.posterUrl,
     attemptPlay,
     getActualCurrentTime,
+    handleNextMedia,
+    handlePreviousMedia,
     handleSeek,
     handleStopPlayer,
+    nextPlaylistItem,
+    previousPlaylistItem,
   ]);
 
   useEffect(() => {
@@ -4818,8 +4863,27 @@ export function VideoPlayerModal({
                 />
               </div>
 
-              {/* Center: Reculer (-10s), Pause/Play, Avancer (+10s), Stop */}
-              <div className="flex items-center gap-1.5 sm:gap-3">
+              {/* Center: Revenir, Reculer (-10s), Pause/Play, Avancer (+10s), Suivant, Stop */}
+              <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2.5">
+                <button
+                  type="button"
+                  onClick={handlePreviousMedia}
+                  aria-label={
+                    !trailerMode && previousPlaylistItem
+                      ? `Revenir : ${previousPlaylistItem.title}`
+                      : 'Revenir au début'
+                  }
+                  title={
+                    !trailerMode && previousPlaylistItem
+                      ? `Revenir : ${previousPlaylistItem.title}`
+                      : 'Revenir au début'
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <SkipBack className="w-4 h-4" />
+                  <span className="hidden sm:inline">Revenir</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => handleSkipBy(-SKIP_SECONDS)}
@@ -4850,7 +4914,7 @@ export function VideoPlayerModal({
                   onClick={() => handleSkipBy(SKIP_SECONDS)}
                   aria-label={`Avancer de ${SKIP_SECONDS} secondes`}
                   title={`Avancer (${SKIP_SECONDS}s)`}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
                 >
                   <span>+{SKIP_SECONDS}s</span>
                   <RotateCw className="w-4 h-4" />
@@ -4858,10 +4922,30 @@ export function VideoPlayerModal({
 
                 <button
                   type="button"
+                  onClick={handleNextMedia}
+                  disabled={trailerMode || !nextPlaylistItem || !onSwitchMedia}
+                  aria-label={
+                    !trailerMode && nextPlaylistItem
+                      ? `Suivant : ${nextPlaylistItem.title}`
+                      : 'Aucun média suivant'
+                  }
+                  title={
+                    !trailerMode && nextPlaylistItem
+                      ? `Suivant : ${nextPlaylistItem.title}`
+                      : 'Aucun média suivant'
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:hover:bg-white/10 disabled:cursor-not-allowed"
+                >
+                  <span className="hidden sm:inline">Suivant</span>
+                  <SkipForward className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleStopPlayer}
                   aria-label="Stop"
                   title="Arrêter et revenir à la fiche"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/10 hover:bg-[#EF4444]/85 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-[#EF4444]/85 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
                   <span>Stop</span>
