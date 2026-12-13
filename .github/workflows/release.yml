@@ -327,11 +327,24 @@ jobs:
     needs: prepare-release-sources
     runs-on: macos-15-intel
     steps:
-      - name: Download extracted macOS client sources
-        uses: actions/download-artifact@v8
+      - name: Checkout repository
+        uses: actions/checkout@v6
         with:
-          name: release-sources
-          path: release-sources
+          ref: ${{ needs.prepare-release-sources.outputs.commit_sha }}
+          fetch-depth: 1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Prepare macOS client sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install
+          npx tsx scripts/bump-version.ts --set "${{ needs.prepare-release-sources.outputs.version }}" >/dev/null
+          npx tsx scripts/build-releases.ts --extract-sources --no-zips
 
       - name: Build Universal macOS Player (.dmg)
         shell: bash

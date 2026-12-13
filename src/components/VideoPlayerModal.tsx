@@ -3123,6 +3123,7 @@ export function VideoPlayerModal({
     setCastFeedback('');
     try {
       await onCastToCode(cleaned, media);
+      userPausedRef.current = true;
       mediaElRef.current?.pause();
       setCastFeedback(`Flux envoyé vers l'écran TV (${cleaned}).`);
     } catch {
@@ -3726,7 +3727,6 @@ export function VideoPlayerModal({
               onPause={() => {
                 const el = mediaElRef.current;
                 if (el && !el.ended && !internalReloadingRef.current && !isClosedOrUnmountedRef.current) {
-                  userPausedRef.current = true;
                   clearHideTimer();
                 }
                 if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -3869,7 +3869,6 @@ export function VideoPlayerModal({
             onPause={() => {
               const el = mediaElRef.current;
               if (el && !el.ended && !internalReloadingRef.current && !isClosedOrUnmountedRef.current) {
-                userPausedRef.current = true;
                 clearHideTimer();
               }
               if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
