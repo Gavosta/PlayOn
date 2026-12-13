@@ -388,7 +388,29 @@ export function getUnsyncedLocalProgressEntries(
     if (!entry || (entry.positionSec < 1 && typeof entry.watched !== 'boolean')) continue;
     if (validMediaIds && !validMediaIds.has(mediaId)) continue;
     const serverEntry = serverMap?.[mediaId];
-    if (!serverEntry || (entry.updatedAt || 0) > (serverEntry.updatedAt || 0) + 1000) {
+    if (!serverEntry) {
+      out.push(entry);
+      continue;
+    }
+    const localClientTs = entry.clientUpdatedAt || 0;
+    const serverClientTs = serverEntry.clientUpdatedAt || 0;
+    if (localClientTs > 0 && serverClientTs > 0) {
+      if (
+        localClientTs > serverClientTs &&
+        (entry.positionSec !== serverEntry.positionSec || entry.watched !== serverEntry.watched)
+      ) {
+        out.push(entry);
+      }
+      continue;
+    }
+    const localUpdated = entry.updatedAt || 0;
+    const serverUpdated = serverEntry.updatedAt || 0;
+    if (
+      localUpdated > serverUpdated + 1000 ||
+      (localUpdated > serverUpdated &&
+        (Math.abs((entry.positionSec || 0) - (serverEntry.positionSec || 0)) >= 2 ||
+          entry.watched !== serverEntry.watched))
+    ) {
       out.push(entry);
     }
   }
@@ -412,7 +434,21 @@ export function mergeServerProgressMap(
   for (const [mediaId, entry] of Object.entries(serverMap || {})) {
     if (validMediaIds && !validMediaIds.has(mediaId)) continue;
     const existing = merged[mediaId];
-    if (!existing || (entry.updatedAt || 0) >= (existing.updatedAt || 0)) {
+    if (!existing) {
+      merged[mediaId] = entry;
+      continue;
+    }
+    const localClientTs = existing.clientUpdatedAt || 0;
+    const serverClientTs = entry.clientUpdatedAt || 0;
+    if (
+      localClientTs > 0 &&
+      serverClientTs > 0 &&
+      serverClientTs < localClientTs &&
+      Math.abs((entry.updatedAt || 0) - (existing.updatedAt || 0)) < 5000
+    ) {
+      continue;
+    }
+    if ((entry.updatedAt || 0) >= (existing.updatedAt || 0)) {
       merged[mediaId] = entry;
     }
   }
@@ -470,7 +506,8 @@ export function saveWatchProgress(
   profileId = getActiveProfileId(),
   mediaSnapshot?: Partial<MediaItem>,
   accountId = getActiveProgressAccountId(),
-  watchedOverride?: boolean
+  watchedOverride?: boolean,
+  updatedAtOverride?: number
 ): WatchProgressEntry | null {
   if (disabled && watchedOverride === undefined) return null;
   const safeAccount = normalizeAccountScope(accountId);
@@ -478,6 +515,10 @@ export function saveWatchProgress(
   const safePos = Math.max(0, Math.floor(seconds));
   const safeDur = Math.max(0, Math.floor(durationSec || 0));
   const reachedCredits = isPlaybackAtCredits(safePos, safeDur);
+  const resolvedUpdatedAt =
+    typeof updatedAtOverride === 'number' && Number.isFinite(updatedAtOverride) && updatedAtOverride > 0
+      ? Math.floor(updatedAtOverride)
+      : Date.now();
 
   try {
     const map = getProgressMap(safeProfile, safeAccount);
@@ -495,7 +536,8 @@ export function saveWatchProgress(
       mediaId,
       positionSec: safePos,
       durationSec: safeDur || prev?.durationSec || 0,
-      updatedAt: Date.now(),
+      updatedAt: resolvedUpdatedAt,
+      clientUpdatedAt: resolvedUpdatedAt,
       ...(typeof resolvedWatched === 'boolean' ? { watched: resolvedWatched } : {}),
       ...(mediaSnapshot
         ? {
@@ -520,7 +562,8 @@ export function saveWatchProgress(
     mediaId,
     positionSec: safePos,
     durationSec: safeDur,
-    updatedAt: Date.now(),
+    updatedAt: resolvedUpdatedAt,
+    clientUpdatedAt: resolvedUpdatedAt,
     ...(typeof watchedOverride === 'boolean'
       ? { watched: watchedOverride }
       : reachedCredits

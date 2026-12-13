@@ -65,6 +65,7 @@ import {
   getPlayerPreferences,
   getProgressMap,
   getSeriesEpisodesForItem,
+  getUnsyncedLocalProgressEntries,
   getWatchlist,
   isMediaInFavorites,
   isMediaInWatchlist,
@@ -467,6 +468,9 @@ export default function App() {
   const [progressMap, setProgressMap] = useState<Record<string, WatchProgressEntry>>(() =>
     getProgressMap(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
+  const progressMapRef = useRef(progressMap);
+  progressMapRef.current = progressMap;
+  const lastProgressFocusRefreshRef = useRef<number>(0);
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() =>
     getWatchlist(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
@@ -526,6 +530,39 @@ export default function App() {
     }
   };
 
+  const syncUnsyncedLocalProgress = async (
+    serverMap: Record<string, WatchProgressEntry>,
+    profileId = activeProfileId,
+    accountId = authState.user?.id,
+    tokenOverride?: string | null,
+    skipHistory = Boolean(privacy?.disableHistory)
+  ) => {
+    if (skipHistory) return;
+    const unsynced = getUnsyncedLocalProgressEntries(serverMap, profileId, accountId);
+    if (unsynced.length === 0) return;
+    const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+    await Promise.all(
+      unsynced.map((entry) =>
+        fetch('/api/progress', {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          keepalive: true,
+          body: JSON.stringify({
+            profileId: profileId || 'default',
+            mediaId: entry.mediaId,
+            positionSec: Math.floor(entry.positionSec || 0),
+            durationSec: Math.floor(entry.durationSec || 0),
+            clientUpdatedAt: entry.clientUpdatedAt || entry.updatedAt || Date.now(),
+            ...(typeof entry.watched === 'boolean' ? { watched: entry.watched } : {}),
+          }),
+        }).catch(() => {})
+      )
+    );
+  };
+
   const refreshProgress = async (
     profileId = activeProfileId,
     tokenOverride?: string | null,
@@ -538,12 +575,14 @@ export default function App() {
     try {
       const res = await fetch(
         `/api/progress?profileId=${encodeURIComponent(profileId || 'default')}`,
-        { headers, cache: 'no-store' }
+        { headers, credentials: 'include', cache: 'no-store' }
       );
       if (res.ok) {
         const data = (await res.json()) as { progress: Record<string, WatchProgressEntry> };
-        const merged = mergeServerProgressMap(data.progress || {}, profileId, resolvedAccount);
+        const serverMap = data.progress || {};
+        const merged = mergeServerProgressMap(serverMap, profileId, resolvedAccount);
         setProgressMap(merged);
+        void syncUnsyncedLocalProgress(serverMap, profileId, resolvedAccount, activeTok);
         return;
       }
     } catch {
@@ -630,7 +669,7 @@ export default function App() {
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     await fetch(
       `/api/progress?profileId=${encodeURIComponent(activeProfileId)}&mediaId=${encodeURIComponent(mediaId)}`,
-      { method: 'DELETE', headers }
+      { method: 'DELETE', headers, credentials: 'include' }
     ).catch(() => {});
   };
 
@@ -641,7 +680,7 @@ export default function App() {
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     await fetch(
       `/api/progress?profileId=${encodeURIComponent(activeProfileId)}`,
-      { method: 'DELETE', headers }
+      { method: 'DELETE', headers, credentials: 'include' }
     ).catch(() => {});
   };
 
@@ -767,7 +806,11 @@ export default function App() {
       setActiveProgressAccountId(resolvedAuth?.user?.id || null);
 
       if (netRes.ok) setNetwork((await netRes.json()) as NetworkStatus);
-      if (privRes.ok) setPrivacy((await privRes.json()) as PrivacyConfig);
+      let loadedPrivacy: PrivacyConfig | null = null;
+      if (privRes.ok) {
+        loadedPrivacy = (await privRes.json()) as PrivacyConfig;
+        setPrivacy(loadedPrivacy);
+      }
       if (authRes.ok) {
         const authJson = (await authRes.json()) as { locked: boolean; unlocked: boolean };
         setIsLocked(authJson.locked && !authJson.unlocked);
@@ -792,7 +835,11 @@ export default function App() {
       const [mediaRes, famRes, progRes, wlRes, favRes] = await Promise.all([
         fetch('/api/media', { headers: effectiveHeaders, cache: 'no-store' }),
         fetch('/api/family/profiles', { headers: effectiveHeaders, cache: 'no-store' }),
-        fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers: effectiveHeaders, cache: 'no-store' }),
+        fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, {
+          headers: effectiveHeaders,
+          credentials: 'include',
+          cache: 'no-store',
+        }),
         fetch(`/api/watchlist?profileId=${encodeURIComponent(currentProf)}`, { headers: effectiveHeaders, cache: 'no-store' }),
         fetch(`/api/favorites?profileId=${encodeURIComponent(currentProf)}`, { headers: effectiveHeaders, cache: 'no-store' }),
       ]);
@@ -834,7 +881,15 @@ export default function App() {
       } else {
         if (progRes.ok) {
           const progJson = (await progRes.json()) as { progress: Record<string, WatchProgressEntry> };
-          setProgressMap(mergeServerProgressMap(progJson.progress || {}, currentProf, resolvedAccountId));
+          const serverMap = progJson.progress || {};
+          setProgressMap(mergeServerProgressMap(serverMap, currentProf, resolvedAccountId));
+          void syncUnsyncedLocalProgress(
+            serverMap,
+            currentProf,
+            resolvedAccountId,
+            effectiveTok,
+            Boolean(loadedPrivacy?.disableHistory)
+          );
         } else {
           setProgressMap(getProgressMap(currentProf, resolvedAccountId));
         }
@@ -993,13 +1048,30 @@ export default function App() {
       }
     };
     const timer = window.setInterval(checkCatalogVersion, 15_000);
+    const syncProgressIfIdle = () => {
+      if (playingMediaIdRef.current) return;
+      if (authState.requireAuthForMedia && !authState.user) return;
+      const now = Date.now();
+      if (now - lastProgressFocusRefreshRef.current < 3000) return;
+      lastProgressFocusRefreshRef.current = now;
+      refreshProgress().catch(() => {});
+    };
     const onFocus = () => {
       checkCatalogVersion().catch(() => {});
+      syncProgressIfIdle();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkCatalogVersion().catch(() => {});
+        syncProgressIfIdle();
+      }
     };
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [authToken, activeProfileId, authState.requireAuthForMedia, authState.user]);
 
@@ -1176,6 +1248,11 @@ export default function App() {
       setActiveTab('home');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (!effectiveDisableHistory) {
+      window.setTimeout(() => {
+        void refreshProgress();
+      }, 450);
+    }
   };
 
   const handleSaveToVault = async (item: MediaItem) => {
@@ -1960,17 +2037,7 @@ export default function App() {
               onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
               onOpenUpdates={() => setUpdateModalOpen(true)}
               onSwitchProfile={() => setSplashOpen(true)}
-              onProgressUpdated={(entry) => {
-                const nextMap = { ...progressMap, [entry.mediaId]: entry };
-                setProgressMap(nextMap);
-                const mediaItem = catalog.find((m) => m.id === entry.mediaId);
-                if (
-                  entry.watched ||
-                  isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
-                ) {
-                  pruneCompletedFromWatchlist(entry.mediaId, nextMap);
-                }
-              }}
+              onProgressUpdated={handlePlayerProgressUpdated}
               onToggleWatched={handleToggleWatched}
               onToggleWatchlist={handleToggleWatchlist}
               onExitTvMode={() => {
@@ -3227,17 +3294,7 @@ export default function App() {
               resetPlayerPreferencesLocal(activeProfileId, playerPreferencesAccountId);
               setPlayerPreferences(null);
             }}
-            onProgressUpdated={(entry) => {
-              const nextMap = { ...progressMap, [entry.mediaId]: entry };
-              setProgressMap(nextMap);
-              const mediaItem = catalog.find((m) => m.id === entry.mediaId);
-              if (
-                entry.watched ||
-                isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
-              ) {
-                pruneCompletedFromWatchlist(entry.mediaId, nextMap);
-              }
-            }}
+            onProgressUpdated={handlePlayerProgressUpdated}
             watchParty={watchParty}
             watchPartyUserName={partyUserName}
             onClose={() => {
@@ -3249,6 +3306,11 @@ export default function App() {
               setPlayingTicketLoading(false);
               setPlayTrailerInitial(false);
               setPlayStartFromBeginning(false);
+              if (!effectiveDisableHistory) {
+                window.setTimeout(() => {
+                  void refreshProgress();
+                }, 450);
+              }
             }}
             onStop={handleStopPlayer}
             onSwitchMedia={(next) => openMediaPlayer(next, { startFromBeginning: true })}
@@ -3364,6 +3426,26 @@ export default function App() {
     );
     if (pruned.length !== watchlist.length) {
       void syncWatchlistItems(pruned);
+    }
+  };
+
+  const handlePlayerProgressUpdated = (entry: WatchProgressEntry) => {
+    setProgressMap((prev) => {
+      const existing = prev[entry.mediaId];
+      if (existing && (existing.updatedAt || 0) > (entry.updatedAt || 0)) {
+        return prev;
+      }
+      return { ...prev, [entry.mediaId]: entry };
+    });
+    const mediaItem = catalog.find((m) => m.id === entry.mediaId);
+    if (
+      entry.watched ||
+      isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
+    ) {
+      pruneCompletedFromWatchlist(entry.mediaId, {
+        ...progressMapRef.current,
+        [entry.mediaId]: entry,
+      });
     }
   };
 
@@ -3520,6 +3602,7 @@ export default function App() {
         fetch('/api/progress', {
           method: 'POST',
           headers,
+          credentials: 'include',
           body: JSON.stringify({
             profileId: activeProfileId,
             mediaId: target.id,

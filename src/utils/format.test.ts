@@ -90,3 +90,57 @@ test('completed playback is not resumed from a stale partial position', () => {
     }
   }
 });
+
+test('monotonic timestamps, unsynced local detection, and server merge preserve exit position', async () => {
+  const { getUnsyncedLocalProgressEntries, mergeServerProgressMap } = await import('./format');
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    },
+  });
+
+  try {
+    const saved = saveWatchProgress(
+      'film-1',
+      2450,
+      false,
+      5400,
+      'default',
+      undefined,
+      'test-account',
+      false,
+      1_700_000_005_001
+    );
+    assert.equal(saved?.updatedAt, 1_700_000_005_001);
+    assert.equal(saved?.clientUpdatedAt, 1_700_000_005_001);
+
+    // Same-second server entry with older position must be detected as unsynced and preserved on merge
+    const staleServerMap = {
+      'film-1': {
+        mediaId: 'film-1',
+        positionSec: 2440,
+        durationSec: 5400,
+        updatedAt: 1_700_000_005_500,
+        clientUpdatedAt: 1_700_000_005_000,
+        watched: false,
+      },
+    };
+    const unsynced = getUnsyncedLocalProgressEntries(staleServerMap, 'default', 'test-account');
+    assert.equal(unsynced.length, 1);
+    assert.equal(unsynced[0]?.positionSec, 2450);
+
+    const merged = mergeServerProgressMap(staleServerMap, 'default', 'test-account');
+    assert.equal(merged['film-1']?.positionSec, 2450);
+  } finally {
+    if (originalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    } else {
+      Reflect.deleteProperty(globalThis, 'localStorage');
+    }
+  }
+});
+

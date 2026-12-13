@@ -159,6 +159,12 @@ export function TvReceiverScreen({
   const tvCodecCaps = useMemo(() => detectTvCodecCaps(), []);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTvSyncRef = useRef<number>(0);
+  const lastTvUpdatedAtRef = useRef<number>(0);
+  const flushedTvMediaIdRef = useRef<string>('');
+  const isTvStoppingRef = useRef<boolean>(false);
+  const lastTvPlaybackByMediaRef = useRef<
+    Record<string, { media: MediaItem; posSec: number; durSec: number; ended: boolean }>
+  >({});
   const isLiveTranscodeRef = useRef(false);
   const pointerScrubbingRef = useRef(false);
 
@@ -232,6 +238,8 @@ export function TvReceiverScreen({
     setCurrentTime(0);
     setProbedDurationSec(0);
     setScrubTime(null);
+    isTvStoppingRef.current = false;
+    flushedTvMediaIdRef.current = '';
     isLiveTranscodeRef.current = false;
     setDuration(localMedia?.durationSec && localMedia.durationSec > 0 ? localMedia.durationSec : 0);
 
@@ -239,6 +247,12 @@ export function TvReceiverScreen({
       setTicketLoading(false);
       return;
     }
+    lastTvPlaybackByMediaRef.current[localMedia.id] = {
+      media: localMedia,
+      posSec: 0,
+      durSec: localMedia.durationSec > 0 ? localMedia.durationSec : 0,
+      ended: false,
+    };
 
     let active = true;
     const device = getClientDeviceMeta();
@@ -295,9 +309,20 @@ export function TvReceiverScreen({
   }, [localMedia?.id, localMedia?.durationSec, authToken]);
 
   const syncTvProgress = useCallback(
-    (mediaItem: MediaItem, posSec: number, durSec: number, force = false) => {
+    (mediaItem: MediaItem, posSec: number, durSec: number, force = false, ended = false) => {
       if (disableHistory || !Number.isFinite(posSec) || posSec < 1) return;
-      const safeDur = Number.isFinite(durSec) && durSec > 0 ? durSec : 0;
+      const safeDur = Number.isFinite(durSec) && durSec > 0 ? durSec : mediaItem.durationSec || 0;
+      lastTvPlaybackByMediaRef.current[mediaItem.id] = {
+        media: mediaItem,
+        posSec: Math.max(0, posSec),
+        durSec: safeDur,
+        ended,
+      };
+      const pausedBeforeEnd = force && !ended && safeDur > 0 && posSec < safeDur;
+      const watchedOverride = ended ? true : pausedBeforeEnd ? false : undefined;
+      const now = Date.now();
+      const clientUpdatedAt = Math.max(now, lastTvUpdatedAtRef.current + 1);
+      lastTvUpdatedAtRef.current = clientUpdatedAt;
       const entry = saveWatchProgress(
         mediaItem.id,
         posSec,
@@ -305,22 +330,31 @@ export function TvReceiverScreen({
         safeDur,
         activeProfileId,
         mediaItem,
-        activeAccountId
+        activeAccountId,
+        watchedOverride,
+        clientUpdatedAt
       );
       if (entry) onProgressUpdated?.(entry);
-      const now = Date.now();
-      if (force || now - lastTvSyncRef.current >= 4000) {
+      if (force || ended || now - lastTvSyncRef.current >= 4000) {
         lastTvSyncRef.current = now;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         fetch('/api/progress', {
           method: 'POST',
           headers,
+          credentials: 'include',
+          keepalive: force || ended,
           body: JSON.stringify({
             profileId: activeProfileId,
             mediaId: mediaItem.id,
             positionSec: Math.floor(posSec),
-            durationSec: Math.floor(safeDur || mediaItem.durationSec || 0),
+            durationSec: Math.floor(safeDur),
+            clientUpdatedAt: entry?.updatedAt || clientUpdatedAt,
+            ...(typeof watchedOverride === 'boolean'
+              ? { watched: watchedOverride }
+              : entry?.watched === true
+                ? { watched: true }
+                : {}),
           }),
         }).catch(() => {});
       }
@@ -328,8 +362,64 @@ export function TvReceiverScreen({
     [activeAccountId, activeProfileId, authToken, disableHistory, onProgressUpdated]
   );
 
-  const tvTimeHelpersRef = useRef({ getActualCurrentTime, getEffectiveDuration });
-  tvTimeHelpersRef.current = { getActualCurrentTime, getEffectiveDuration };
+  const tvTimeHelpersRef = useRef({
+    getActualCurrentTime,
+    getEffectiveDuration,
+    syncTvProgress,
+  });
+  tvTimeHelpersRef.current = {
+    getActualCurrentTime,
+    getEffectiveDuration,
+    syncTvProgress,
+  };
+
+  useEffect(() => {
+    if (!localMedia) return;
+    const capturedMedia = localMedia;
+    const flushWhileMounted = (markFlushed: boolean) => {
+      if (flushedTvMediaIdRef.current === capturedMedia.id) return;
+      const el = videoRef.current;
+      const recorded = lastTvPlaybackByMediaRef.current[capturedMedia.id];
+      const pos =
+        el && (el.currentTime > 0 || el.ended)
+          ? tvTimeHelpersRef.current.getActualCurrentTime()
+          : recorded?.posSec ?? 0;
+      const dur = tvTimeHelpersRef.current.getEffectiveDuration() || recorded?.durSec || 0;
+      const ended = Boolean(el?.ended ?? recorded?.ended);
+      if (pos >= 1) {
+        tvTimeHelpersRef.current.syncTvProgress(capturedMedia, pos, dur, true, ended);
+      }
+      if (markFlushed) {
+        flushedTvMediaIdRef.current = capturedMedia.id;
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushWhileMounted(false);
+    };
+    const onPageLeave = () => {
+      flushWhileMounted(true);
+    };
+    window.addEventListener('pagehide', onPageLeave);
+    window.addEventListener('beforeunload', onPageLeave);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', onPageLeave);
+      window.removeEventListener('beforeunload', onPageLeave);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (flushedTvMediaIdRef.current === capturedMedia.id) return;
+      flushedTvMediaIdRef.current = capturedMedia.id;
+      const recorded = lastTvPlaybackByMediaRef.current[capturedMedia.id];
+      if (recorded && recorded.posSec >= 1) {
+        tvTimeHelpersRef.current.syncTvProgress(
+          capturedMedia,
+          recorded.posSec,
+          recorded.durSec,
+          true,
+          recorded.ended
+        );
+      }
+    };
+  }, [localMedia?.id]);
 
   useEffect(() => {
     if (!localMedia) return;
@@ -341,6 +431,7 @@ export function TvReceiverScreen({
       fetch('/api/playback/heartbeat', {
         method: 'POST',
         headers,
+        credentials: 'include',
         body: JSON.stringify({
           mediaId: localMedia.id,
           profileId: activeProfileId,
@@ -363,7 +454,9 @@ export function TvReceiverScreen({
       fetch('/api/playback/stop', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ profileId: activeProfileId, deviceId: device.deviceId }),
+        credentials: 'include',
+        keepalive: true,
+        body: JSON.stringify({ mediaId: localMedia.id, profileId: activeProfileId, deviceId: device.deviceId }),
       }).catch(() => {});
     };
   }, [localMedia?.id, activeProfileId, authToken]);
@@ -492,10 +585,18 @@ export function TvReceiverScreen({
 
   const handleStopTvPlayback = useCallback(() => {
     if (!localMedia) return;
-    const pos = getActualCurrentTime();
-    const dur = getEffectiveDuration();
-    if (pos >= 1) {
-      syncTvProgress(localMedia, pos, dur, true);
+    isTvStoppingRef.current = true;
+    const el = videoRef.current;
+    const recorded = lastTvPlaybackByMediaRef.current[localMedia.id];
+    const pos =
+      el && (el.currentTime > 0 || el.ended)
+        ? getActualCurrentTime()
+        : recorded?.posSec ?? getActualCurrentTime();
+    const dur = getEffectiveDuration() || recorded?.durSec || 0;
+    const ended = Boolean(el?.ended ?? recorded?.ended);
+    flushedTvMediaIdRef.current = localMedia.id;
+    if (pos >= 1 || ended) {
+      syncTvProgress(localMedia, pos, dur, true, ended);
     }
     const stopped = localMedia;
     setLocalMedia(null);
@@ -936,13 +1037,21 @@ export function TvReceiverScreen({
             }}
             onTimeUpdate={() => {
               const el = videoRef.current;
+              if (!el || isTvStoppingRef.current) return;
               const pos = getActualCurrentTime();
               const dur = getEffectiveDuration();
               if (!pointerScrubbingRef.current) setCurrentTime(pos);
               if (dur > 0 && dur !== duration) setDuration(dur);
-              syncTvProgress(localMedia, pos, dur, false);
+              if (el.currentTime > 0 || el.ended) {
+                lastTvPlaybackByMediaRef.current[localMedia.id] = {
+                  media: localMedia,
+                  posSec: pos,
+                  durSec: dur,
+                  ended: Boolean(el.ended),
+                };
+              }
+              syncTvProgress(localMedia, pos, dur, false, Boolean(el.ended));
               if (
-                el &&
                 localMedia.mediaKind !== 'audio' &&
                 fallbackLevel === 0 &&
                 !el.paused &&
@@ -955,7 +1064,23 @@ export function TvReceiverScreen({
             }}
             onPause={() => {
               setIsPlaying(false);
-              syncTvProgress(localMedia, getActualCurrentTime(), getEffectiveDuration(), true);
+              if (isTvStoppingRef.current || flushedTvMediaIdRef.current === localMedia.id) return;
+              const el = videoRef.current;
+              if (el && (el.currentTime > 0 || el.ended)) {
+                syncTvProgress(
+                  localMedia,
+                  getActualCurrentTime(),
+                  getEffectiveDuration(),
+                  true,
+                  Boolean(el.ended)
+                );
+              }
+            }}
+            onEnded={() => {
+              setIsPlaying(false);
+              const dur = getEffectiveDuration() || Math.max(1, getActualCurrentTime());
+              flushedTvMediaIdRef.current = localMedia.id;
+              syncTvProgress(localMedia, dur, dur, true, true);
             }}
             className="w-full flex-1 min-h-0 max-h-[calc(100dvh-14.5rem)] object-contain rounded-xl bg-black"
           />

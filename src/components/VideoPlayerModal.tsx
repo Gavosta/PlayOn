@@ -385,6 +385,12 @@ export function VideoPlayerModal({
   const playAttemptTokenRef = useRef(0);
   const internalReloadingRef = useRef(false);
   const isClosedOrUnmountedRef = useRef(false);
+  const hasExitedAndFlushedRef = useRef(false);
+  const flushedMediaIdRef = useRef('');
+  const lastClientUpdatedAtRef = useRef(0);
+  const lastKnownPlaybackByMediaRef = useRef<
+    Record<string, { media: MediaItem; posSec: number; durSec: number; ended: boolean }>
+  >({});
   const controlsWereHiddenOnTouchRef = useRef(false);
   const hasMediaStartedRef = useRef(false);
   const airPlayTargetActiveRef = useRef(false);
@@ -1036,37 +1042,67 @@ export function VideoPlayerModal({
 
   const creditsMarkedMediaRef = useRef<string>('');
 
-  const persistProgress = useCallback(
-    (posSec: number, durSec: number, forceServer = false, watchedOverride?: boolean) => {
-      if (!media || trailerMode || disableHistory) return;
-      const safePos = Number.isFinite(posSec) ? Math.max(0, posSec) : 0;
-      const safeDur =
+  const recordLastKnownPlayback = useCallback(
+    (targetMedia: MediaItem | null | undefined, posSec: number, durSec: number, ended = false) => {
+      if (!targetMedia || !Number.isFinite(posSec) || posSec < 0) return;
+      const existing = lastKnownPlaybackByMediaRef.current[targetMedia.id];
+      const resolvedDur =
         Number.isFinite(durSec) && durSec > 0
           ? durSec
-          : knownDuration > 0
-            ? knownDuration
+          : existing?.durSec || (targetMedia.durationSec > 0 ? targetMedia.durationSec : 0);
+      lastKnownPlaybackByMediaRef.current[targetMedia.id] = {
+        media: targetMedia,
+        posSec: Math.max(0, posSec),
+        durSec: Math.max(0, resolvedDur),
+        ended: Boolean(ended),
+      };
+    },
+    []
+  );
+
+  const persistProgressForMedia = useCallback(
+    (
+      targetMedia: MediaItem | null | undefined,
+      posSec: number,
+      durSec: number,
+      forceServer = false,
+      watchedOverride?: boolean
+    ) => {
+      if (!targetMedia || trailerMode || disableHistory) return;
+      const safePos = Number.isFinite(posSec) ? Math.max(0, posSec) : 0;
+      const fallbackDur =
+        targetMedia.id === media?.id && knownDuration > 0
+          ? knownDuration
+          : targetMedia.durationSec > 0
+            ? targetMedia.durationSec
             : 0;
+      const safeDur =
+        Number.isFinite(durSec) && durSec > 0 ? durSec : fallbackDur;
       const reachedCredits = isPlaybackAtCredits(safePos, safeDur);
       const justReachedCredits =
-        (reachedCredits || watchedOverride === true) && creditsMarkedMediaRef.current !== media.id;
+        (reachedCredits || watchedOverride === true) && creditsMarkedMediaRef.current !== targetMedia.id;
       if (justReachedCredits) {
-        creditsMarkedMediaRef.current = media.id;
+        creditsMarkedMediaRef.current = targetMedia.id;
       }
 
+      const now = Date.now();
+      const clientUpdatedAt = Math.max(now, lastClientUpdatedAtRef.current + 1);
+      lastClientUpdatedAtRef.current = clientUpdatedAt;
+
       const entry = saveWatchProgress(
-        media.id,
+        targetMedia.id,
         safePos,
         disableHistory,
         safeDur,
         activeProfileId,
-        media,
+        targetMedia,
         activeAccountId,
-        watchedOverride ?? (reachedCredits ? true : undefined)
+        watchedOverride ?? (reachedCredits ? true : undefined),
+        clientUpdatedAt
       );
       if (entry) {
         onProgressUpdated?.(entry);
       }
-      const now = Date.now();
       const shouldForce = forceServer || justReachedCredits;
       if (shouldForce || now - lastServerSyncRef.current >= 3000) {
         lastServerSyncRef.current = now;
@@ -1075,13 +1111,14 @@ export function VideoPlayerModal({
         fetch('/api/progress', {
           method: 'POST',
           headers,
+          credentials: 'include',
           keepalive: shouldForce,
           body: JSON.stringify({
             profileId: activeProfileId,
-            mediaId: media.id,
+            mediaId: targetMedia.id,
             positionSec: Math.floor(safePos),
             durationSec: Math.floor(safeDur),
-            clientUpdatedAt: entry?.updatedAt || now,
+            clientUpdatedAt: entry?.updatedAt || clientUpdatedAt,
             ...(typeof watchedOverride === 'boolean'
               ? { watched: watchedOverride }
               : reachedCredits
@@ -1093,17 +1130,37 @@ export function VideoPlayerModal({
         }).catch(() => {});
       }
     },
-    [media, trailerMode, disableHistory, knownDuration, activeAccountId, activeProfileId, authToken, onProgressUpdated]
+    [media?.id, trailerMode, disableHistory, knownDuration, activeAccountId, activeProfileId, authToken, onProgressUpdated]
+  );
+
+  const persistProgress = useCallback(
+    (posSec: number, durSec: number, forceServer = false, watchedOverride?: boolean) => {
+      persistProgressForMedia(media, posSec, durSec, forceServer, watchedOverride);
+    },
+    [media, persistProgressForMedia]
+  );
+
+  const persistPausedProgressForMedia = useCallback(
+    (targetMedia: MediaItem | null | undefined, posSec: number, durSec: number, ended = false) => {
+      if (!targetMedia || posSec < 1) return;
+      const fallbackDur =
+        targetMedia.id === media?.id && knownDuration > 0
+          ? knownDuration
+          : targetMedia.durationSec > 0
+            ? targetMedia.durationSec
+            : 0;
+      const effectiveDur = durSec > 0 ? durSec : fallbackDur;
+      const pausedBeforeEnd = !ended && effectiveDur > 0 && posSec < effectiveDur;
+      persistProgressForMedia(targetMedia, posSec, effectiveDur, true, pausedBeforeEnd ? false : undefined);
+    },
+    [knownDuration, media?.id, persistProgressForMedia]
   );
 
   const persistPausedProgress = useCallback(
     (posSec: number, durSec: number, ended = false) => {
-      if (posSec < 1) return;
-      const effectiveDur = durSec > 0 ? durSec : knownDuration;
-      const pausedBeforeEnd = !ended && effectiveDur > 0 && posSec < effectiveDur;
-      persistProgress(posSec, durSec, true, pausedBeforeEnd ? false : undefined);
+      persistPausedProgressForMedia(media, posSec, durSec, ended);
     },
-    [knownDuration, persistProgress]
+    [media, persistPausedProgressForMedia]
   );
 
   const sendPlaybackHeartbeat = useCallback(
@@ -1117,6 +1174,7 @@ export function VideoPlayerModal({
       fetch('/api/playback/heartbeat', {
         method: 'POST',
         headers,
+        credentials: 'include',
         body: JSON.stringify({
           mediaId: media.id,
           profileId: activeProfileId,
@@ -1132,16 +1190,17 @@ export function VideoPlayerModal({
     [media, trailerMode, activeProfileId, authToken, getActualCurrentTime, getEffectiveDuration]
   );
 
-  const sendPlaybackStop = useCallback(() => {
+  const sendPlaybackStop = useCallback((mediaIdOverride?: string) => {
     const device = getClientDeviceMeta();
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     fetch('/api/playback/stop', {
       method: 'POST',
       headers,
+      credentials: 'include',
       keepalive: true,
       body: JSON.stringify({
-        mediaId: media?.id,
+        mediaId: mediaIdOverride ?? media?.id,
         profileId: activeProfileId,
         deviceId: device.deviceId,
       }),
@@ -1159,24 +1218,122 @@ export function VideoPlayerModal({
     };
   }, [media?.id, trailerMode, isPlaying, sendPlaybackHeartbeat]);
 
-  const flushOnLeaveRef = useRef<() => void>(() => {});
-  flushOnLeaveRef.current = () => {
-    isClosedOrUnmountedRef.current = true;
-    const actualPos = getActualCurrentTime();
-    const effectiveDur = getEffectiveDuration();
-    persistPausedProgress(actualPos, effectiveDur, Boolean(mediaElRef.current?.ended));
-    sendPlaybackStop();
+  const resolveLiveExitSnapshot = useCallback(
+    (targetMedia: MediaItem) => {
+      const el = mediaElRef.current;
+      const recorded = lastKnownPlaybackByMediaRef.current[targetMedia.id];
+      const fallbackDur =
+        getEffectiveDuration() ||
+        recorded?.durSec ||
+        (targetMedia.durationSec > 0 ? targetMedia.durationSec : 0);
+      if (
+        seekLockUntilRef.current > Date.now() &&
+        targetSeekTimeRef.current !== null &&
+        Number.isFinite(targetSeekTimeRef.current)
+      ) {
+        return {
+          posSec: Math.max(0, targetSeekTimeRef.current),
+          durSec: fallbackDur,
+          ended: Boolean(el?.ended ?? recorded?.ended),
+        };
+      }
+      if (
+        el &&
+        el.getAttribute('src') &&
+        !internalReloadingRef.current &&
+        (hasMediaStartedRef.current || el.currentTime > 0 || el.ended)
+      ) {
+        return {
+          posSec: Math.max(0, getActualCurrentTime()),
+          durSec: fallbackDur,
+          ended: Boolean(el.ended),
+        };
+      }
+      return {
+        posSec: recorded?.posSec ?? 0,
+        durSec: fallbackDur,
+        ended: Boolean(recorded?.ended),
+      };
+    },
+    [getActualCurrentTime, getEffectiveDuration]
+  );
+
+  const lifecycleSyncRef = useRef({
+    media,
+    persistPausedProgressForMedia,
+    recordLastKnownPlayback,
+    resolveLiveExitSnapshot,
+    sendPlaybackStop,
+  });
+  lifecycleSyncRef.current = {
+    media,
+    persistPausedProgressForMedia,
+    recordLastKnownPlayback,
+    resolveLiveExitSnapshot,
+    sendPlaybackStop,
   };
 
   useEffect(() => {
     if (!media) return;
-    const flushHandler = () => flushOnLeaveRef.current();
-    window.addEventListener('pagehide', flushHandler);
-    window.addEventListener('beforeunload', flushHandler);
+    const capturedMedia = media;
+
+    const flushWhileMounted = (markLeave: boolean) => {
+      const {
+        media: activeMedia,
+        persistPausedProgressForMedia: persistForMedia,
+        recordLastKnownPlayback: recordSnapshot,
+        resolveLiveExitSnapshot: resolveSnapshot,
+        sendPlaybackStop: sendStop,
+      } = lifecycleSyncRef.current;
+      if (flushedMediaIdRef.current === capturedMedia.id) {
+        return;
+      }
+      const snapshot =
+        activeMedia?.id === capturedMedia.id
+          ? resolveSnapshot(capturedMedia)
+          : lastKnownPlaybackByMediaRef.current[capturedMedia.id];
+      if (snapshot) {
+        recordSnapshot(capturedMedia, snapshot.posSec, snapshot.durSec, snapshot.ended);
+        persistForMedia(capturedMedia, snapshot.posSec, snapshot.durSec, snapshot.ended);
+      }
+      if (markLeave) {
+        isClosedOrUnmountedRef.current = true;
+        hasExitedAndFlushedRef.current = true;
+        flushedMediaIdRef.current = capturedMedia.id;
+        sendStop(capturedMedia.id);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushWhileMounted(false);
+      }
+    };
+    const handlePageLeave = () => {
+      flushWhileMounted(true);
+    };
+
+    window.addEventListener('pagehide', handlePageLeave);
+    window.addEventListener('beforeunload', handlePageLeave);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
-      window.removeEventListener('pagehide', flushHandler);
-      window.removeEventListener('beforeunload', flushHandler);
-      flushHandler();
+      window.removeEventListener('pagehide', handlePageLeave);
+      window.removeEventListener('beforeunload', handlePageLeave);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (flushedMediaIdRef.current === capturedMedia.id) {
+        return;
+      }
+      flushedMediaIdRef.current = capturedMedia.id;
+      const recorded = lastKnownPlaybackByMediaRef.current[capturedMedia.id];
+      if (recorded) {
+        lifecycleSyncRef.current.persistPausedProgressForMedia(
+          capturedMedia,
+          recorded.posSec,
+          recorded.durSec,
+          recorded.ended
+        );
+      }
+      lifecycleSyncRef.current.sendPlaybackStop(capturedMedia.id);
     };
   }, [media?.id]);
 
@@ -1205,34 +1362,41 @@ export function VideoPlayerModal({
     setIsBuffering(false);
   }, []);
 
-  const stopAndSaveBeforeExit = useCallback(() => {
+  const stopAndSaveBeforeExit = useCallback((keepFullscreen = false) => {
     isClosedOrUnmountedRef.current = true;
-    const actualPos = getActualCurrentTime();
-    const effectiveDur = getEffectiveDuration();
-    persistPausedProgress(actualPos, effectiveDur, Boolean(mediaElRef.current?.ended));
-    teardownMediaElement();
-    sendPlaybackStop();
-    clearHideTimer();
-    if (isNativeWebView) {
-      const nativeBridge = (
-        window as Window & { PlayOnNative?: { setFullscreen?: (enabled: boolean) => void } }
-      ).PlayOnNative;
-      try {
-        nativeBridge?.setFullscreen?.(false);
-      } catch {
-        // Ignore native bridge error
-      }
-      setIsNativeFullscreen(false);
+    hasExitedAndFlushedRef.current = true;
+    if (media && flushedMediaIdRef.current !== media.id) {
+      flushedMediaIdRef.current = media.id;
+      const { posSec, durSec, ended } = resolveLiveExitSnapshot(media);
+      recordLastKnownPlayback(media, posSec, durSec, ended);
+      persistPausedProgressForMedia(media, posSec, durSec, ended);
     }
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
+    teardownMediaElement();
+    sendPlaybackStop(media?.id);
+    clearHideTimer();
+    if (!keepFullscreen) {
+      if (isNativeWebView) {
+        const nativeBridge = (
+          window as Window & { PlayOnNative?: { setFullscreen?: (enabled: boolean) => void } }
+        ).PlayOnNative;
+        try {
+          nativeBridge?.setFullscreen?.(false);
+        } catch {
+          // Ignore native bridge error
+        }
+        setIsNativeFullscreen(false);
+      }
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
     }
   }, [
     clearHideTimer,
-    getActualCurrentTime,
-    getEffectiveDuration,
     isNativeWebView,
-    persistPausedProgress,
+    media,
+    persistPausedProgressForMedia,
+    recordLastKnownPlayback,
+    resolveLiveExitSnapshot,
     sendPlaybackStop,
     teardownMediaElement,
   ]);
@@ -1246,8 +1410,10 @@ export function VideoPlayerModal({
       return;
     }
     isClosedOrUnmountedRef.current = false;
+    hasExitedAndFlushedRef.current = false;
     return () => {
       isClosedOrUnmountedRef.current = true;
+      hasExitedAndFlushedRef.current = true;
       teardownMediaElement();
     };
   }, [media?.id, teardownMediaElement]);
@@ -1548,6 +1714,8 @@ export function VideoPlayerModal({
     recentLocalPauseUntilRef.current = 0;
     internalReloadingRef.current = false;
     isClosedOrUnmountedRef.current = false;
+    hasExitedAndFlushedRef.current = false;
+    flushedMediaIdRef.current = '';
     hasMediaStartedRef.current = false;
     bufferingStartedAtRef.current = null;
     stallTimestampsRef.current = [];
@@ -1584,6 +1752,12 @@ export function VideoPlayerModal({
         ? getSavedProgress(media.id, activeProfileId, activeAccountId)
         : 0;
     const validResume = saved > 2 && (initialDur <= 0 || saved < initialDur - 2);
+    lastKnownPlaybackByMediaRef.current[media.id] = {
+      media,
+      posSec: validResume ? saved : 0,
+      durSec: initialDur,
+      ended: false,
+    };
     const needsLiveTranscode =
       initialVideoQuality !== 'original' ||
       initialTrackIdx > 0 ||
@@ -1744,6 +1918,7 @@ export function VideoPlayerModal({
       targetSeekTimeRef.current = clamped;
       revealControls();
       setCurrentTime(clamped);
+      recordLastKnownPlayback(media, clamped, maxDur, false);
       syncMediaSessionPosition(clamped);
       persistProgress(clamped, maxDur, true);
       emitPartySync({ positionSec: clamped });
@@ -1783,7 +1958,9 @@ export function VideoPlayerModal({
       emitPartySync,
       getActualCurrentTime,
       getEffectiveDuration,
-      persistPausedProgress,
+      media,
+      persistProgress,
+      recordLastKnownPlayback,
       revealControls,
       syncMediaSessionPosition,
       transcodeStartSec,
@@ -2092,6 +2269,11 @@ export function VideoPlayerModal({
   const handlePreviousMedia = useCallback(() => {
     revealControls();
     if (!trailerMode && previousPlaylistItem && onSwitchMedia) {
+      try {
+        stopAndSaveBeforeExit(true);
+      } catch {
+        // Never block media switch
+      }
       if (watchParty) {
         onSyncWatchParty({
           mediaId: previousPlaylistItem.id,
@@ -2109,6 +2291,7 @@ export function VideoPlayerModal({
     onSyncWatchParty,
     previousPlaylistItem,
     revealControls,
+    stopAndSaveBeforeExit,
     trailerMode,
     watchParty,
   ]);
@@ -2116,6 +2299,11 @@ export function VideoPlayerModal({
   const handleNextMedia = useCallback(() => {
     revealControls();
     if (trailerMode || !nextPlaylistItem || !onSwitchMedia) return;
+    try {
+      stopAndSaveBeforeExit(true);
+    } catch {
+      // Never block media switch
+    }
     if (watchParty) {
       onSyncWatchParty({
         mediaId: nextPlaylistItem.id,
@@ -2129,6 +2317,7 @@ export function VideoPlayerModal({
     onSwitchMedia,
     onSyncWatchParty,
     revealControls,
+    stopAndSaveBeforeExit,
     trailerMode,
     watchParty,
   ]);
@@ -2431,6 +2620,15 @@ export function VideoPlayerModal({
       if (el && !pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
         const pos = getActualCurrentTime();
         const totalDuration = getEffectiveDuration();
+        if (
+          !internalReloadingRef.current &&
+          !isClosedOrUnmountedRef.current &&
+          !hasExitedAndFlushedRef.current &&
+          el.getAttribute('src') &&
+          (hasMediaStartedRef.current || el.currentTime > 0)
+        ) {
+          recordLastKnownPlayback(media, pos, totalDuration, Boolean(el.ended));
+        }
         if (totalDuration > 0) {
           const progress = `${Math.max(0, Math.min(1, pos / totalDuration)) * 100}%`;
           if (mainProgressFillRef.current) {
@@ -2664,9 +2862,15 @@ export function VideoPlayerModal({
     const dur = getEffectiveDuration();
     if (!trailerMode) {
       const finalDur = dur > 0 ? dur : Math.max(1, getActualCurrentTime());
+      recordLastKnownPlayback(media, finalDur, finalDur, true);
       persistProgress(finalDur, finalDur, true, true);
+      if (media) flushedMediaIdRef.current = media.id;
     }
     if (!trailerMode && watchParty && watchParty.autoPlayNextEpisode && nextSeriesEpisode) {
+      isClosedOrUnmountedRef.current = true;
+      hasExitedAndFlushedRef.current = true;
+      teardownMediaElement();
+      sendPlaybackStop(media?.id);
       onSyncWatchParty({
         mediaId: nextSeriesEpisode.id,
         status: 'playing',
@@ -2675,11 +2879,16 @@ export function VideoPlayerModal({
       onSwitchMedia?.(nextSeriesEpisode);
     }
   }, [
+    getActualCurrentTime,
     getEffectiveDuration,
+    media,
     nextSeriesEpisode,
     onSwitchMedia,
     onSyncWatchParty,
     persistProgress,
+    recordLastKnownPlayback,
+    sendPlaybackStop,
+    teardownMediaElement,
     trailerMode,
     watchParty,
   ]);
@@ -2871,6 +3080,7 @@ export function VideoPlayerModal({
       const target = pendingNativeSeekRef.current;
       pendingNativeSeekRef.current = null;
       hasAppliedInitialResumeRef.current = true;
+      recordLastKnownPlayback(media, target, resolvedDuration, false);
       if (!isLive) {
         seekLockUntilRef.current = Date.now() + 850;
         el.currentTime = target;
@@ -2888,6 +3098,7 @@ export function VideoPlayerModal({
       if (!disableHistory && !trailerMode && !startFromBeginning && !watchParty) {
         const saved = getSavedProgress(media.id, activeProfileId, activeAccountId);
         if (saved > 2 && (resolvedDuration <= 0 || saved < resolvedDuration - 2)) {
+          recordLastKnownPlayback(media, saved, resolvedDuration, false);
           if (!isLive) {
             el.currentTime = saved;
             setCurrentTime(saved);
@@ -2916,7 +3127,7 @@ export function VideoPlayerModal({
 
   const handleTimeUpdate = () => {
     const el = mediaElRef.current;
-    if (!el) return;
+    if (!el || isClosedOrUnmountedRef.current || hasExitedAndFlushedRef.current) return;
     const rawTime = Number.isFinite(el.currentTime) ? el.currentTime : 0;
     if (!el.paused && el.readyState >= 2 && (rawTime > lastAdvancingTimeRef.current + 0.05 || el.readyState >= 3)) {
       lastAdvancingTimeRef.current = rawTime;
@@ -2931,11 +3142,19 @@ export function VideoPlayerModal({
     if (effectiveDur > 0 && effectiveDur !== duration) {
       setDuration(effectiveDur);
     }
+    if (
+      !internalReloadingRef.current &&
+      el.getAttribute('src') &&
+      (hasMediaStartedRef.current || rawTime > 0 || el.ended) &&
+      Date.now() >= seekLockUntilRef.current
+    ) {
+      recordLastKnownPlayback(media, actualPos, effectiveDur, Boolean(el.ended));
+    }
     if (!pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
       setCurrentTime(actualPos);
       syncMediaSessionPosition();
     }
-    if (!trailerMode && actualPos >= 1) {
+    if (!trailerMode && actualPos >= 1 && !internalReloadingRef.current) {
       persistProgress(actualPos, effectiveDur, false);
     }
     const isHlsStream = Boolean(streamUrl && streamUrl.includes('/hls/index.m3u8'));
@@ -3737,7 +3956,16 @@ export function VideoPlayerModal({
               }}
               onPause={() => {
                 const el = mediaElRef.current;
-                if (el && !el.ended && !internalReloadingRef.current && !isClosedOrUnmountedRef.current) {
+                if (
+                  isClosedOrUnmountedRef.current ||
+                  hasExitedAndFlushedRef.current ||
+                  internalReloadingRef.current
+                ) {
+                  setIsPlaying(false);
+                  setIsBuffering(false);
+                  return;
+                }
+                if (el && !el.ended) {
                   clearHideTimer();
                 }
                 if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -3749,12 +3977,12 @@ export function VideoPlayerModal({
                 }
                 setIsPlaying(false);
                 setIsBuffering(false);
-                const actualPos = getActualCurrentTime();
-                persistPausedProgress(
-                  actualPos,
-                  getEffectiveDuration(),
-                  Boolean(el?.ended)
-                );
+                if (el && el.getAttribute('src') && (hasMediaStartedRef.current || el.currentTime > 0 || el.ended)) {
+                  const actualPos = getActualCurrentTime();
+                  const effectiveDur = getEffectiveDuration();
+                  recordLastKnownPlayback(media, actualPos, effectiveDur, Boolean(el.ended));
+                  persistPausedProgress(actualPos, effectiveDur, Boolean(el.ended));
+                }
               }}
               onError={() => {
                 if (streamUrl && !isClosedOrUnmountedRef.current) triggerQualityFallback('audio');
@@ -3825,7 +4053,11 @@ export function VideoPlayerModal({
               seekLockUntilRef.current = 0;
               targetSeekTimeRef.current = null;
               setIsBuffering(false);
-              setCurrentTime(getActualCurrentTime());
+              const actualPos = getActualCurrentTime();
+              setCurrentTime(actualPos);
+              if (!internalReloadingRef.current && !isClosedOrUnmountedRef.current) {
+                recordLastKnownPlayback(media, actualPos, getEffectiveDuration(), Boolean(mediaElRef.current?.ended));
+              }
             }}
             onStalled={(e) => {
               if (!userPausedRef.current && e.currentTarget.readyState < 3) {
@@ -3881,7 +4113,16 @@ export function VideoPlayerModal({
             }}
             onPause={() => {
               const el = mediaElRef.current;
-              if (el && !el.ended && !internalReloadingRef.current && !isClosedOrUnmountedRef.current) {
+              if (
+                isClosedOrUnmountedRef.current ||
+                hasExitedAndFlushedRef.current ||
+                internalReloadingRef.current
+              ) {
+                setIsPlaying(false);
+                setIsBuffering(false);
+                return;
+              }
+              if (el && !el.ended) {
                 clearHideTimer();
               }
               if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -3893,12 +4134,12 @@ export function VideoPlayerModal({
               }
               setIsPlaying(false);
               setIsBuffering(false);
-              const actualPos = getActualCurrentTime();
-              persistPausedProgress(
-                actualPos,
-                getEffectiveDuration(),
-                Boolean(el?.ended)
-              );
+              if (el && el.getAttribute('src') && (hasMediaStartedRef.current || el.currentTime > 0 || el.ended)) {
+                const actualPos = getActualCurrentTime();
+                const effectiveDur = getEffectiveDuration();
+                recordLastKnownPlayback(media, actualPos, effectiveDur, Boolean(el.ended));
+                persistPausedProgress(actualPos, effectiveDur, Boolean(el.ended));
+              }
             }}
             onError={(e) => {
               const err = e.currentTarget.error;
