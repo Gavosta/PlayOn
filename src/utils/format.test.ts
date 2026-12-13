@@ -69,6 +69,19 @@ test('completed playback is not resumed from a stale partial position', () => {
     );
     assert.equal(replayProgress?.watched, false);
     assert.equal(getSavedProgress('movie', 'default', 'test-account'), 10);
+
+    const pausedNearEnd = saveWatchProgress(
+      'movie',
+      3450,
+      false,
+      3600,
+      'default',
+      undefined,
+      'test-account',
+      false
+    );
+    assert.equal(pausedNearEnd?.watched, false);
+    assert.equal(getSavedProgress('movie', 'default', 'test-account'), 3450);
   } finally {
     if (originalStorage) {
       Object.defineProperty(globalThis, 'localStorage', originalStorage);

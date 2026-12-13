@@ -1109,6 +1109,16 @@ export function VideoPlayerModal({
     [media, trailerMode, disableHistory, knownDuration, activeAccountId, activeProfileId, authToken, onProgressUpdated]
   );
 
+  const persistPausedProgress = useCallback(
+    (posSec: number, durSec: number, ended = false) => {
+      if (posSec < 1) return;
+      const effectiveDur = durSec > 0 ? durSec : knownDuration;
+      const pausedBeforeEnd = !ended && effectiveDur > 0 && posSec < effectiveDur;
+      persistProgress(posSec, durSec, true, pausedBeforeEnd ? false : undefined);
+    },
+    [knownDuration, persistProgress]
+  );
+
   const sendPlaybackHeartbeat = useCallback(
     (status: 'playing' | 'paused', posSec?: number, durSec?: number) => {
       if (!media || trailerMode || isClosedOrUnmountedRef.current) return;
@@ -1167,9 +1177,7 @@ export function VideoPlayerModal({
     isClosedOrUnmountedRef.current = true;
     const actualPos = getActualCurrentTime();
     const effectiveDur = getEffectiveDuration();
-    if (actualPos >= 1) {
-      persistProgress(actualPos, effectiveDur, true);
-    }
+    persistPausedProgress(actualPos, effectiveDur, Boolean(mediaElRef.current?.ended));
     sendPlaybackStop();
   };
 
@@ -1214,9 +1222,7 @@ export function VideoPlayerModal({
     isClosedOrUnmountedRef.current = true;
     const actualPos = getActualCurrentTime();
     const effectiveDur = getEffectiveDuration();
-    if (actualPos >= 1) {
-      persistProgress(actualPos, effectiveDur, true);
-    }
+    persistPausedProgress(actualPos, effectiveDur, Boolean(mediaElRef.current?.ended));
     teardownMediaElement();
     sendPlaybackStop();
     clearHideTimer();
@@ -1239,7 +1245,7 @@ export function VideoPlayerModal({
     getActualCurrentTime,
     getEffectiveDuration,
     isNativeWebView,
-    persistProgress,
+    persistPausedProgress,
     sendPlaybackStop,
     teardownMediaElement,
   ]);
@@ -1790,7 +1796,7 @@ export function VideoPlayerModal({
       emitPartySync,
       getActualCurrentTime,
       getEffectiveDuration,
-      persistProgress,
+      persistPausedProgress,
       revealControls,
       syncMediaSessionPosition,
       transcodeStartSec,
@@ -3699,9 +3705,11 @@ export function VideoPlayerModal({
                 setIsPlaying(false);
                 setIsBuffering(false);
                 const actualPos = getActualCurrentTime();
-                if (actualPos >= 1) {
-                  persistProgress(actualPos, getEffectiveDuration(), true);
-                }
+                persistPausedProgress(
+                  actualPos,
+                  getEffectiveDuration(),
+                  Boolean(el?.ended)
+                );
               }}
               onError={() => {
                 if (streamUrl && !isClosedOrUnmountedRef.current) triggerQualityFallback('audio');
@@ -3841,9 +3849,11 @@ export function VideoPlayerModal({
               setIsPlaying(false);
               setIsBuffering(false);
               const actualPos = getActualCurrentTime();
-              if (actualPos >= 1) {
-                persistProgress(actualPos, getEffectiveDuration(), true);
-              }
+              persistPausedProgress(
+                actualPos,
+                getEffectiveDuration(),
+                Boolean(el?.ended)
+              );
             }}
             onError={(e) => {
               const err = e.currentTarget.error;
