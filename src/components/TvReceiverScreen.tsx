@@ -63,6 +63,14 @@ import {
   getInstalledClientAppInfo,
 } from '../utils/clientVersion';
 import { handleTvVerticalKeyDown } from '../utils/tvRemoteNavigation';
+import {
+  buildTvCompatibleStreamParams,
+  isAppleWebKitUserAgent,
+  isFireTvUserAgent,
+  isPrematurePlaybackStop,
+  shouldUseNativeHlsTransport,
+  type TvClientCaps,
+} from '../utils/tvPlaybackStrategy';
 
 const TV_DIRECT_CONTAINER_EXTS = [
   '.mp4',
@@ -79,9 +87,12 @@ const TV_DIRECT_CONTAINER_EXTS = [
   '.opus',
 ];
 
-function detectTvCodecCaps() {
+function detectTvCodecCaps(): TvClientCaps {
   if (typeof document === 'undefined' || typeof navigator === 'undefined') {
     return {
+      isAppleWebKit: false,
+      isAndroidOrFireTv: false,
+      isFireTvDevice: false,
       supportsHevc8: false,
       supportsHevc10: false,
       supportsAc3: false,
@@ -91,10 +102,9 @@ function detectTvCodecCaps() {
     };
   }
   const ua = navigator.userAgent || '';
-  const isAppleWebKit =
-    /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(ua) ||
-    (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua) && !/android/i.test(ua));
-  const isAndroidOrFireTv = /PlayOnFireTV|PlayOnAndroid|Android/i.test(ua);
+  const isAppleWebKit = isAppleWebKitUserAgent(ua, navigator.maxTouchPoints || 0);
+  const isFireTvDevice = isFireTvUserAgent(ua);
+  const isAndroidOrFireTv = isFireTvDevice || /PlayOnAndroid|Android/i.test(ua);
   const v = document.createElement('video');
   const check = (mime: string) => {
     try {
@@ -103,18 +113,17 @@ function detectTvCodecCaps() {
       return false;
     }
   };
-  const supportsNativeHls =
-    isAppleWebKit ||
-    (isAndroidOrFireTv &&
-      (v.canPlayType('application/vnd.apple.mpegurl') !== '' ||
-        v.canPlayType('application/x-mpegurl') !== ''));
   return {
+    isAppleWebKit,
+    isAndroidOrFireTv,
+    isFireTvDevice,
     supportsHevc8: isAppleWebKit && (check('video/mp4; codecs="hvc1.1.6.L120.B0"') || check('video/mp4; codecs="hev1.1.6.L120.B0"')),
     supportsHevc10: isAppleWebKit && (check('video/mp4; codecs="hvc1.2.4.L120.B0"') || check('video/mp4; codecs="hev1.2.4.L120.B0"')),
     supportsAc3: isAppleWebKit && (check('audio/mp4; codecs="ac-3"') || check('video/mp4; codecs="ac-3"')),
     supportsEac3: isAppleWebKit && (check('audio/mp4; codecs="ec-3"') || check('video/mp4; codecs="ec-3"')),
     supportsAv1: false,
-    supportsNativeHls,
+    // Restrict native <video> HLS strictly to Apple WebKit; Android/Fire TV WebView NuPlayer stalls/stops around 30s on live event playlists
+    supportsNativeHls: isAppleWebKit,
   };
 }
 
@@ -253,6 +262,8 @@ export function TvReceiverScreen({
   const activeTvShuffleSeed = externalShuffleSeed ?? localTvShuffleSeed;
 
   const tvCodecCaps = useMemo(() => detectTvCodecCaps(), []);
+  const [safeMode, setSafeMode] = useState<boolean>(() => tvCodecCaps.isFireTvDevice);
+  const [streamRetryCount, setStreamRetryCount] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const tvRangeInputRef = useRef<HTMLInputElement | null>(null);
   const tvProgressFillRef = useRef<HTMLDivElement | null>(null);
@@ -283,6 +294,7 @@ export function TvReceiverScreen({
   const hasMediaStartedRef = useRef<boolean>(false);
   const userPausedRef = useRef<boolean>(false);
   const [retryNonce, setRetryNonce] = useState(0);
+  const lastStableResetPosRef = useRef<number>(0);
   const lastTvSyncRef = useRef<number>(0);
   const lastLocalProgressCommitRef = useRef<number>(0);
   const lastUiSyncMsRef = useRef<number>(0);
@@ -395,8 +407,11 @@ export function TvReceiverScreen({
   useEffect(() => {
     const activeMedia = localMediaRef.current;
     const activeTok = authTokenRef.current;
+    setSafeMode(tvCodecCaps.isFireTvDevice);
     setFallbackLevel(0);
+    setStreamRetryCount(0);
     setRetryNonce(0);
+    lastStableResetPosRef.current = 0;
     setPlaybackError('');
     setAutoplayMutedNotice(false);
     setNeedsPlaybackGesture(false);
@@ -427,7 +442,8 @@ export function TvReceiverScreen({
 
     const initialStart = Math.max(0, pendingStartPosRef.current ?? 0);
     pendingStartPosRef.current = null;
-    const autoTranscoded = isLikelyTvAutoTranscoded(activeMedia, tvCodecCaps);
+    const autoTranscoded =
+      tvCodecCaps.isFireTvDevice || isLikelyTvAutoTranscoded(activeMedia, tvCodecCaps);
     isLiveTranscodeRef.current = autoTranscoded;
 
     if (initialStart > 2) {
@@ -1054,39 +1070,86 @@ export function TvReceiverScreen({
       if (el.paused) {
         if (hasMediaStartedRef.current && el.readyState >= 2 && !needsPlaybackGesture) {
           void attemptTvPlayback(el);
+          return;
         }
-        return;
+        if (needsPlaybackGesture) {
+          stalledTicks = 0;
+          return;
+        }
       }
       const delta = lastTime >= 0 ? el.currentTime - lastTime : 0;
       lastTime = el.currentTime;
-      if (delta >= 0.25) {
+      if (!el.paused && delta >= 0.25) {
         stalledTicks = 0;
+        if (Math.abs(el.currentTime - lastStableResetPosRef.current) >= 15) {
+          lastStableResetPosRef.current = el.currentTime;
+          setStreamRetryCount((c) => (c > 0 ? 0 : c));
+        }
         return;
       }
-      if (hasMediaStartedRef.current && el.readyState < 3) {
+      if (hasMediaStartedRef.current) {
         stalledTicks += 1;
-        if (stalledTicks >= 8 && fallbackLevel < 2) {
+        if (stalledTicks >= 7) {
           stalledTicks = 0;
-          internalReloadingRef.current = true;
-          const pos = tvTimeHelpersRef.current.getActualCurrentTime();
-          setTranscodeStartSec(Math.floor(pos));
-          setRetryNonce((n) => n + 1);
-          setFallbackLevel((lvl) => (lvl < 2 ? ((lvl + 1) as 0 | 1 | 2) : 2));
+          const pos = Math.floor(tvTimeHelpersRef.current.getActualCurrentTime());
+          if (!safeMode) {
+            internalReloadingRef.current = true;
+            setSafeMode(true);
+            setFallbackLevel(1);
+            setTranscodeStartSec(pos);
+            setRetryNonce((n) => n + 1);
+          } else if (streamRetryCount < 5) {
+            internalReloadingRef.current = true;
+            setStreamRetryCount((c) => c + 1);
+            if (streamRetryCount >= 2 && fallbackLevel < 2) {
+              setFallbackLevel(2);
+            }
+            setTranscodeStartSec(pos);
+            setRetryNonce((n) => n + 1);
+          } else if (fallbackLevel < 2) {
+            internalReloadingRef.current = true;
+            setFallbackLevel(2);
+            setStreamRetryCount(0);
+            setTranscodeStartSec(pos);
+            setRetryNonce((n) => n + 1);
+          }
         }
       } else if (!hasMediaStartedRef.current && el.readyState === 0) {
         stalledTicks += 1;
-        if (stalledTicks >= 10 && fallbackLevel < 2) {
+        if (stalledTicks >= 10) {
           stalledTicks = 0;
-          internalReloadingRef.current = true;
-          const pos = tvTimeHelpersRef.current.getActualCurrentTime();
-          setTranscodeStartSec(Math.floor(pos));
-          setRetryNonce((n) => n + 1);
-          setFallbackLevel((lvl) => (lvl < 2 ? ((lvl + 1) as 0 | 1 | 2) : 2));
+          const pos = Math.floor(tvTimeHelpersRef.current.getActualCurrentTime());
+          if (!safeMode) {
+            internalReloadingRef.current = true;
+            setSafeMode(true);
+            setFallbackLevel(1);
+            setTranscodeStartSec(pos);
+            setRetryNonce((n) => n + 1);
+          } else if (fallbackLevel < 2) {
+            internalReloadingRef.current = true;
+            setFallbackLevel(2);
+            setTranscodeStartSec(pos);
+            setRetryNonce((n) => n + 1);
+          } else if (streamRetryCount < 3) {
+            internalReloadingRef.current = true;
+            setStreamRetryCount((c) => c + 1);
+            setTranscodeStartSec(pos);
+            setRetryNonce((n) => n + 1);
+          }
         }
       }
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [attemptTvPlayback, fallbackLevel, localMedia?.id, needsPlaybackGesture, playbackError, ticketLoading]);
+  }, [
+    attemptTvPlayback,
+    fallbackLevel,
+    localMedia?.id,
+    needsPlaybackGesture,
+    playbackError,
+    safeMode,
+    streamRetryCount,
+    ticketLoading,
+  ]);
 
   const closeTvOverlayRef = useRef<() => boolean>(() => false);
   closeTvOverlayRef.current = () => {
@@ -1343,42 +1406,36 @@ export function TvReceiverScreen({
   }, [catalog, tvSeriesGroups]);
 
   if (localMedia) {
-    // Lite mode caps Original progressive streams at 1080p/4.5 Mbps; fallbackLevel 1 enforces universal H.264 8-bit + AAC stereo;
-    // fallbackLevel 2 steps down to 720p when an older Fire TV Stick struggles with high-bitrate streams
+    // Lite mode caps Original progressive streams at 1080p/4.5 Mbps; safeMode enforces universal H.264 8-bit Main@L4.0 + AAC 2.0 stereo
+    // right from startup on Amazon Fire TV / Fire Stick; fallbackLevel 2 steps down to 720p if the stick still struggles.
     const activeQuality: TranscodeQuality =
       fallbackLevel >= 2 && quality === 'original' && localMedia.mediaKind !== 'audio'
         ? '720p'
         : quality;
 
-    const params = new URLSearchParams();
-    if (streamTicket) params.set('ticket', streamTicket);
-    if (activeQuality !== 'original') params.set('quality', activeQuality);
-    params.set('lite', '1');
-    if (fallbackLevel >= 1) {
-      params.set('safe', '1');
-      params.set('alayout', 'stereo');
-      params.set('bdepth', '8bit');
-    } else {
-      if (tvCodecCaps.supportsHevc8) params.set('hevc', '1');
-      if (tvCodecCaps.supportsHevc10) params.set('hevc10', '1');
-      if (tvCodecCaps.supportsAc3) params.set('ac3', '1');
-      if (tvCodecCaps.supportsEac3) params.set('eac3', '1');
-    }
-    if (transcodeStartSec > 0) params.set('t', String(Math.floor(transcodeStartSec)));
-    if (retryNonce > 0) params.set('r', String(retryNonce));
+    const params = buildTvCompatibleStreamParams({
+      ticket: streamTicket,
+      quality: activeQuality,
+      safeMode,
+      fallbackLevel,
+      transcodeStartSec,
+      retryNonce,
+      caps: tvCodecCaps,
+    });
 
     const needsTranscodeStream =
+      safeMode ||
       fallbackLevel >= 1 ||
       activeQuality !== 'original' ||
       isLikelyTvAutoTranscoded(localMedia, tvCodecCaps);
     needsTranscodeStreamRef.current = needsTranscodeStream;
     const activeTvStreamStartSec =
       needsTranscodeStream && transcodeStartSec > 0 ? Math.floor(transcodeStartSec) : 0;
-    const useHlsTransport = Boolean(
-      tvCodecCaps.supportsNativeHls &&
-        needsTranscodeStream &&
-        fallbackLevel === 0
-    );
+    const useHlsTransport = shouldUseNativeHlsTransport({
+      isAppleWebKit: tvCodecCaps.isAppleWebKit,
+      needsTranscodeStream,
+      fallbackLevel,
+    });
 
     const qs = params.toString();
     const streamPath = useHlsTransport
@@ -1389,7 +1446,7 @@ export function TvReceiverScreen({
       : qs
         ? `${streamPath}?${qs}`
         : streamPath;
-    const videoKey = `${localMedia.id}-${useHlsTransport ? 'hls' : 'mp4'}-f${fallbackLevel}-q${activeQuality}-s${Math.floor(transcodeStartSec)}-r${retryNonce}`;
+    const videoKey = `${localMedia.id}-${useHlsTransport ? 'hls' : 'mp4'}-${safeMode ? 'safe' : 'auto'}-f${fallbackLevel}-q${activeQuality}-s${Math.floor(transcodeStartSec)}-r${retryNonce}`;
 
     const qualityOptions: Array<{ id: TranscodeQuality; label: string }> =
       localMedia.mediaKind === 'audio'
@@ -1443,13 +1500,16 @@ export function TvReceiverScreen({
               type="button"
               onClick={() => setQualityOpen((v) => !v)}
               className={`inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
-                qualityOpen || activeQuality !== 'original'
+                qualityOpen || activeQuality !== 'original' || safeMode
                   ? 'playon-btn-primary'
                   : 'bg-[#171C28] border border-white/10 text-[#F4F5F7]'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>{activeQuality === 'original' ? 'Original' : activeQuality.toUpperCase()}</span>
+              <span>
+                {activeQuality === 'original' ? 'Original' : activeQuality.toUpperCase()}
+                {safeMode ? ' · Compatible' : ''}
+              </span>
             </button>
 
             {session && (
@@ -1657,16 +1717,26 @@ export function TvReceiverScreen({
                   lastTvPlaybackByMediaRef.current[localMedia.id]?.posSec ?? 0
                 )
               );
-              if (fallbackLevel === 0) {
+              if (!safeMode) {
                 internalReloadingRef.current = true;
-                setTranscodeStartSec(resumeAt);
-                setRetryNonce((n) => n + 1);
+                setSafeMode(true);
                 setFallbackLevel(1);
-              } else if (fallbackLevel === 1) {
-                internalReloadingRef.current = true;
                 setTranscodeStartSec(resumeAt);
                 setRetryNonce((n) => n + 1);
+              } else if (streamRetryCount < 5) {
+                internalReloadingRef.current = true;
+                setStreamRetryCount((c) => c + 1);
+                if (streamRetryCount >= 2 && fallbackLevel < 2) {
+                  setFallbackLevel(2);
+                }
+                setTranscodeStartSec(resumeAt);
+                setRetryNonce((n) => n + 1);
+              } else if (fallbackLevel < 2) {
+                internalReloadingRef.current = true;
                 setFallbackLevel(2);
+                setStreamRetryCount(0);
+                setTranscodeStartSec(resumeAt);
+                setRetryNonce((n) => n + 1);
               } else {
                 setPlaybackError('Flux vidéo incompatible sur cet appareil TV.');
               }
@@ -1699,6 +1769,7 @@ export function TvReceiverScreen({
               syncTvProgress(localMedia, pos, dur, false, Boolean(el.ended));
               if (
                 localMedia.mediaKind !== 'audio' &&
+                !safeMode &&
                 fallbackLevel === 0 &&
                 !el.paused &&
                 el.readyState >= 2 &&
@@ -1706,6 +1777,7 @@ export function TvReceiverScreen({
                 el.videoWidth === 0
               ) {
                 internalReloadingRef.current = true;
+                setSafeMode(true);
                 setTranscodeStartSec(Math.floor(pos));
                 setRetryNonce((n) => n + 1);
                 setFallbackLevel(1);
@@ -1730,12 +1802,30 @@ export function TvReceiverScreen({
               const el = videoRef.current;
               const pos = getActualCurrentTime();
               const dur = getEffectiveDuration();
-              // Guard against premature stream EOF on Fire TV WebView: resume from exact spot instead of marking ended
-              if (dur > 30 && pos > 1 && pos < dur - 15 && fallbackLevel < 2 && !isTvStoppingRef.current) {
+              // Guard against premature stream EOF on Fire TV WebView: resume from exact spot instead of stopping at ~30s
+              if (
+                isPrematurePlaybackStop({
+                  positionSec: pos,
+                  durationSec: dur,
+                  isUserStopping: isTvStoppingRef.current,
+                }) &&
+                (!safeMode || streamRetryCount < 5 || fallbackLevel < 2)
+              ) {
                 internalReloadingRef.current = true;
+                if (!safeMode) {
+                  setSafeMode(true);
+                  setFallbackLevel(1);
+                } else if (streamRetryCount < 5) {
+                  setStreamRetryCount((c) => c + 1);
+                  if (streamRetryCount >= 2 && fallbackLevel < 2) {
+                    setFallbackLevel(2);
+                  }
+                } else if (fallbackLevel < 2) {
+                  setFallbackLevel(2);
+                  setStreamRetryCount(0);
+                }
                 setTranscodeStartSec(Math.floor(pos));
                 setRetryNonce((n) => n + 1);
-                setFallbackLevel((lvl) => (lvl < 2 ? ((lvl + 1) as 0 | 1 | 2) : 2));
                 return;
               }
               setIsPlaying(false);
@@ -1758,8 +1848,13 @@ export function TvReceiverScreen({
                     const pos = getActualCurrentTime();
                     internalReloadingRef.current = true;
                     setFallbackLevel(0);
+                    setStreamRetryCount(0);
                     setRetryNonce((n) => n + 1);
-                    if (opt.id === 'original' && !isLikelyTvAutoTranscoded(localMedia, tvCodecCaps)) {
+                    const stayTranscoded =
+                      safeMode ||
+                      opt.id !== 'original' ||
+                      isLikelyTvAutoTranscoded(localMedia, tvCodecCaps);
+                    if (!stayTranscoded) {
                       pendingNativeSeekRef.current = pos;
                       setTranscodeStartSec(0);
                     } else {
@@ -1778,6 +1873,38 @@ export function TvReceiverScreen({
                   {opt.label}
                 </button>
               ))}
+              {localMedia.mediaKind !== 'audio' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pos = getActualCurrentTime();
+                    const nextSafe = !safeMode;
+                    internalReloadingRef.current = true;
+                    setSafeMode(nextSafe);
+                    setFallbackLevel(0);
+                    setStreamRetryCount(0);
+                    setRetryNonce((n) => n + 1);
+                    const willTranscode =
+                      nextSafe ||
+                      activeQuality !== 'original' ||
+                      isLikelyTvAutoTranscoded(localMedia, tvCodecCaps);
+                    if (!willTranscode) {
+                      pendingNativeSeekRef.current = pos;
+                      setTranscodeStartSec(0);
+                    } else {
+                      pendingNativeSeekRef.current = null;
+                      setTranscodeStartSec(Math.floor(pos));
+                    }
+                  }}
+                  className={`ml-auto px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                    safeMode
+                      ? 'playon-btn-primary'
+                      : 'bg-[#090B10] border border-white/10 text-[#D1D5DB]'
+                  }`}
+                >
+                  {safeMode ? 'Mode compatible H.264/AAC : Activé' : 'Mode compatible H.264/AAC : Désactivé'}
+                </button>
+              )}
             </div>
           )}
 

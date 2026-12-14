@@ -76,6 +76,7 @@ import {
 import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
 import { resolveAdjacentMediaItems } from '../utils/playerQueue';
+import { isFireTvUserAgent, isPrematurePlaybackStop } from '../utils/tvPlaybackStrategy';
 
 type AirPlayVideoElement = HTMLMediaElement & {
   webkitShowPlaybackTargetPicker?: () => void;
@@ -179,8 +180,7 @@ function detectClientCodecCaps(): ClientCodecCaps {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   const isNativeWebView =
     /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(ua);
-  const isFireTvDevice =
-    /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Silk|Fire TV/i.test(ua);
+  const isFireTvDevice = isFireTvUserAgent(ua);
   const isAndroidOrFireTv =
     isFireTvDevice || /PlayOnAndroid|Android/i.test(ua);
   const isAppleTouchMac =
@@ -419,6 +419,7 @@ export function VideoPlayerModal({
     mediaId: '',
     ticket: null,
   });
+  const prematureEofRetriesRef = useRef(0);
 
   const clientCaps = useMemo(() => detectClientCodecCaps(), []);
 
@@ -715,9 +716,13 @@ export function VideoPlayerModal({
   const userChangedQualityRef = useRef(false);
   const userChangedAudioRef = useRef(false);
   const [audioTrackIndex, setAudioTrackIndex] = useState(0);
-  const [audioLayout, setAudioLayout] = useState<TranscodeAudioLayout>('auto');
-  const [bitDepthMode, setBitDepthMode] = useState<TranscodeBitDepth>('auto');
-  const [safeMode, setSafeMode] = useState(false);
+  const [audioLayout, setAudioLayout] = useState<TranscodeAudioLayout>(() =>
+    clientCaps.isFireTvDevice ? 'stereo' : 'auto'
+  );
+  const [bitDepthMode, setBitDepthMode] = useState<TranscodeBitDepth>(() =>
+    clientCaps.isFireTvDevice ? '8bit' : 'auto'
+  );
+  const [safeMode, setSafeMode] = useState(() => clientCaps.isFireTvDevice);
   const [retryNonce, setRetryNonce] = useState(0);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -1724,14 +1729,21 @@ export function VideoPlayerModal({
       transcodeSettings,
       canChangeTranscode
     );
+    const startInFireTvCompatibleMode = Boolean(
+      media && media.mediaKind !== 'audio' && clientCaps.isFireTvDevice
+    );
     const initialAudioLayout: TranscodeAudioLayout =
       canChangeTranscode && playerPreferences?.audioLayout
         ? playerPreferences.audioLayout
-        : 'auto';
+        : startInFireTvCompatibleMode
+          ? 'stereo'
+          : 'auto';
     const initialBitDepth: TranscodeBitDepth =
       canChangeTranscode && playerPreferences?.bitDepthMode
         ? playerPreferences.bitDepthMode
-        : 'auto';
+        : startInFireTvCompatibleMode
+          ? '8bit'
+          : 'auto';
     const initialTracks = media?.audioTracks || [];
     const initialTrackIdx = resolvePreferredAudioTrackIndex(
       media,
@@ -1747,6 +1759,7 @@ export function VideoPlayerModal({
 
     userChangedQualityRef.current = false;
     userChangedAudioRef.current = false;
+    prematureEofRetriesRef.current = 0;
     setTrailerMode(initialTrailerMode);
     setTrailerTicket(null);
     setQuality(initialVideoQuality);
@@ -1755,7 +1768,7 @@ export function VideoPlayerModal({
     setBitDepthMode(initialBitDepth);
     setVolume(initialVol);
     setMuted(initialMuted);
-    setSafeMode(false);
+    setSafeMode(startInFireTvCompatibleMode);
     setRetryNonce(0);
     setIsBuffering(false);
     setIsPlaying(false);
@@ -1825,6 +1838,7 @@ export function VideoPlayerModal({
       ended: false,
     };
     const needsLiveTranscode =
+      startInFireTvCompatibleMode ||
       initialVideoQuality !== 'original' ||
       initialTrackIdx > 0 ||
       initialAudioLayout !== 'auto' ||
@@ -1837,7 +1851,7 @@ export function VideoPlayerModal({
       setTranscodeStartSec(Math.floor(saved));
       setCurrentTime(saved);
     } else {
-      isLiveTranscodeRef.current = initialVideoQuality !== 'original';
+      isLiveTranscodeRef.current = startInFireTvCompatibleMode || initialVideoQuality !== 'original';
       hasAppliedInitialResumeRef.current = false;
       setTranscodeStartSec(0);
       setCurrentTime(0);
@@ -1862,14 +1876,19 @@ export function VideoPlayerModal({
       }
     }
     if (!userChangedAudioRef.current) {
+      const fireTvCompat = media.mediaKind !== 'audio' && clientCaps.isFireTvDevice;
       const targetLayout: TranscodeAudioLayout =
         canChangeTranscode && playerPreferences?.audioLayout
           ? playerPreferences.audioLayout
-          : 'auto';
+          : fireTvCompat
+            ? 'stereo'
+            : 'auto';
       const targetBitDepth: TranscodeBitDepth =
         canChangeTranscode && playerPreferences?.bitDepthMode
           ? playerPreferences.bitDepthMode
-          : 'auto';
+          : fireTvCompat
+            ? '8bit'
+            : 'auto';
       setAudioLayout((prev) => (prev === targetLayout ? prev : targetLayout));
       setBitDepthMode((prev) => (prev === targetBitDepth ? prev : targetBitDepth));
 
@@ -2525,7 +2544,7 @@ export function VideoPlayerModal({
       }
       // Preserve the user's chosen resolution ('original' stays 'original') while activating universal CPU H.264 8-bit + AAC stereo
       const resumeAt = getActualCurrentTime();
-      if (snap.fallbackStep === 0) {
+      if (snap.fallbackStep === 0 && !snap.safeMode) {
         setFallbackStep(1);
         setSafeMode(true);
         setAudioLayout('stereo');
@@ -2848,6 +2867,9 @@ export function VideoPlayerModal({
       if (timeDeltaSinceTick >= 0.25 && !el.paused) {
         // Playback is actively advancing — never leave buffering banner stuck or trigger false stall fallback
         bufferingStartedAtRef.current = null;
+        if (el.currentTime >= 15) {
+          prematureEofRetriesRef.current = 0;
+        }
         if (isBufferingRef.current) {
           isBufferingRef.current = false;
           setIsBuffering(false);
@@ -2982,9 +3004,36 @@ export function VideoPlayerModal({
   }, [media?.id, streamUrl, ticketLoading, playbackError, attemptPlay, watchParty?.status]);
 
   const handlePlaybackEnded = useCallback(() => {
+    const pos = getActualCurrentTime();
     const dur = getEffectiveDuration();
+    if (
+      !trailerMode &&
+      !offlineBlobUrl &&
+      !isClosedOrUnmountedRef.current &&
+      isPrematurePlaybackStop({
+        positionSec: pos,
+        durationSec: dur,
+        isUserStopping: userPausedRef.current,
+      }) &&
+      (fallbackStep < 2 || prematureEofRetriesRef.current < 4)
+    ) {
+      prematureEofRetriesRef.current += 1;
+      internalReloadingRef.current = true;
+      setIsBuffering(true);
+      if (!safeMode) {
+        setSafeMode(true);
+        setAudioLayout('stereo');
+        setBitDepthMode('8bit');
+        setFallbackStep(1);
+      } else if (fallbackStep < 2 && prematureEofRetriesRef.current >= 2) {
+        setFallbackStep(2);
+      }
+      setTranscodeStartSec(Math.floor(pos));
+      setRetryNonce((n) => n + 1);
+      return;
+    }
     if (!trailerMode) {
-      const finalDur = dur > 0 ? dur : Math.max(1, getActualCurrentTime());
+      const finalDur = dur > 0 ? dur : Math.max(1, pos);
       recordLastKnownPlayback(media, finalDur, finalDur, true);
       persistProgress(finalDur, finalDur, true, true);
       if (media) flushedMediaIdRef.current = media.id;
@@ -3002,14 +3051,17 @@ export function VideoPlayerModal({
       onSwitchMedia?.(nextSeriesEpisode);
     }
   }, [
+    fallbackStep,
     getActualCurrentTime,
     getEffectiveDuration,
     media,
     nextSeriesEpisode,
+    offlineBlobUrl,
     onSwitchMedia,
     onSyncWatchParty,
     persistProgress,
     recordLastKnownPlayback,
+    safeMode,
     sendPlaybackStop,
     teardownMediaElement,
     trailerMode,

@@ -2697,12 +2697,16 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = getContentTypeForExt(ext);
   const isExplicitDownload = req.query.download === '1';
-  const MAX_STREAM_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB progressive streaming chunks for smooth WebKit/AVPlayer buffering
+  const rawUa = String(req.headers['user-agent'] || '');
+  const isAppleWebKitClient =
+    /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(rawUa) ||
+    (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(rawUa) && !/android/i.test(rawUa));
+  const MAX_WEBKIT_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB progressive chunks for Apple AVPlayer only
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
   res.setHeader('Content-Disposition', 'inline');
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
 
   if (req.method === 'HEAD') {
     res.status(200);
@@ -2722,8 +2726,13 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     let { end } = range;
 
     const isOpenEndedRange = /^bytes=\d+-$/i.test(rangeHeader.trim());
-    if (!isExplicitDownload && isOpenEndedRange && fileSize > MAX_STREAM_CHUNK_BYTES) {
-      end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
+    if (
+      !isExplicitDownload &&
+      isAppleWebKitClient &&
+      isOpenEndedRange &&
+      fileSize > MAX_WEBKIT_CHUNK_BYTES
+    ) {
+      end = Math.min(start + MAX_WEBKIT_CHUNK_BYTES - 1, fileSize - 1);
     }
 
     const chunkSize = end - start + 1;
@@ -2735,7 +2744,7 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     const destroyRangeStream = () => {
       stream.destroy();
     };
-    req.on('close', destroyRangeStream);
+    req.on('aborted', destroyRangeStream);
     res.on('close', destroyRangeStream);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
@@ -2748,7 +2757,7 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     const destroyFullStream = () => {
       stream.destroy();
     };
-    req.on('close', destroyFullStream);
+    req.on('aborted', destroyFullStream);
     res.on('close', destroyFullStream);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();

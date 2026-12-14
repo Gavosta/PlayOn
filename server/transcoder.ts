@@ -892,6 +892,7 @@ function selectVideoEncoderArgs(
     };
   }
 
+  const useUniversalMainProfile = _forceEvenScale || lightweight;
   return {
     engineUsed: 'cpu',
     args: [
@@ -899,9 +900,9 @@ function selectVideoEncoderArgs(
       '-c:v',
       'libx264',
       '-profile:v',
-      'high',
+      useUniversalMainProfile ? 'main' : 'high',
       '-level',
-      '4.1',
+      useUniversalMainProfile ? '4.0' : '4.1',
       '-preset',
       lightweight ? 'superfast' : 'veryfast',
       '-tune',
@@ -1024,6 +1025,7 @@ export function streamTranscodedMedia(
   }
   req.setTimeout?.(0);
   res.setTimeout?.(0);
+  req.socket?.setTimeout?.(0);
   req.socket?.setNoDelay?.(true);
 
   const caps = detectTranscodeCapabilities();
@@ -1153,7 +1155,6 @@ export function streamTranscodedMedia(
     });
 
     req.on('aborted', cleanup);
-    req.on('close', cleanup);
     res.on('close', cleanup);
     proc.on('exit', (code) => {
       if (!headersSent && !closed && !res.headersSent) {
@@ -1189,7 +1190,6 @@ export function streamTranscodedMedia(
     finishOnce();
   };
   req.on('aborted', cleanup);
-  req.on('close', cleanup);
   res.on('close', cleanup);
 
   const launchVideoTranscode = (forceSafeCpuFallback: boolean) => {
@@ -1246,12 +1246,16 @@ export function streamTranscodedMedia(
       ...audioArgs,
       '-avoid_negative_ts',
       'make_zero',
+      '-max_interleave_delta',
+      '0',
       '-max_muxing_queue_size',
       '512',
       '-flush_packets',
       '1',
       '-f',
       'mp4',
+      '-frag_duration',
+      '1000000',
       '-movflags',
       'frag_keyframe+empty_moov+default_base_moof',
       'pipe:1',

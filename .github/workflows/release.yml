@@ -338,7 +338,8 @@ jobs:
 
   build-macos-client:
     needs: prepare-release-sources
-    runs-on: macos-15-intel
+    runs-on: macos-14
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -396,8 +397,9 @@ jobs:
     needs:
       - prepare-release-sources
       - build-macos-client
-    if: ${{ always() && needs.prepare-release-sources.result == 'success' && needs.build-macos-client.result != 'success' }}
+    if: ${{ always() && !cancelled() && needs.prepare-release-sources.result == 'success' && needs.build-macos-client.result != 'success' }}
     runs-on: macos-15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -458,7 +460,7 @@ jobs:
       - build-windows-installers
       - build-macos-client
       - build-macos-client-fallback
-    if: ${{ always() && needs.prepare-release-sources.result == 'success' && needs.build-android-and-firetv-apks.result == 'success' && needs.build-windows-installers.result == 'success' && (needs.build-macos-client.result == 'success' || needs.build-macos-client-fallback.result == 'success') }}
+    if: ${{ always() && !cancelled() && needs.prepare-release-sources.result == 'success' && needs.build-android-and-firetv-apks.result == 'success' && needs.build-windows-installers.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -501,6 +503,12 @@ jobs:
         with:
           name: macos-dmg-releases-fallback
           path: release-assets
+
+      - name: Warn if macOS runner was unavailable
+        if: ${{ needs.build-macos-client.result != 'success' && needs.build-macos-client-fallback.result != 'success' }}
+        shell: bash
+        run: |
+          echo "::warning::macOS .dmg build did not complete (GitHub macOS runner unavailability or failure). Publishing Windows, Android, Fire TV, and Web OTA assets."
 
       - name: Download Android OTA web bundle
         uses: actions/download-artifact@v8
