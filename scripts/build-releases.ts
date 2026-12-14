@@ -151,23 +151,36 @@ for (const target of SOURCE_TARGETS) {
     }
 
     const appIcon192Src = path.join(publicDir, 'pwa-192x192.png');
+    const appIconMaskableSrc = path.join(publicDir, 'pwa-maskable-512x512.png');
 
     if ((target === 'android-apk' || target === 'firestick') && fs.existsSync(appIconSrc)) {
       const resDir = path.join(targetExtractRoot, 'app', 'src', 'main', 'res');
       const nodpiDir = path.join(resDir, 'drawable-nodpi');
       const mipmapXxxhdpiDir = path.join(resDir, 'mipmap-xxxhdpi');
       const mipmapXxhdpiDir = path.join(resDir, 'mipmap-xxhdpi');
+      const mipmapXhdpiDir = path.join(resDir, 'mipmap-xhdpi');
+      const mipmapHdpiDir = path.join(resDir, 'mipmap-hdpi');
       fs.mkdirSync(nodpiDir, { recursive: true });
       fs.mkdirSync(mipmapXxxhdpiDir, { recursive: true });
       fs.mkdirSync(mipmapXxhdpiDir, { recursive: true });
+      fs.mkdirSync(mipmapXhdpiDir, { recursive: true });
+      fs.mkdirSync(mipmapHdpiDir, { recursive: true });
 
-      fs.copyFileSync(appIconSrc, path.join(nodpiDir, 'ic_launcher_foreground.png'));
+      const foregroundIcon =
+        target === 'firestick' && fs.existsSync(appIconMaskableSrc)
+          ? appIconMaskableSrc
+          : appIconSrc;
+      fs.copyFileSync(foregroundIcon, path.join(nodpiDir, 'ic_launcher_foreground.png'));
       fs.copyFileSync(appIconSrc, path.join(mipmapXxxhdpiDir, 'ic_launcher.png'));
       fs.copyFileSync(appIconSrc, path.join(mipmapXxxhdpiDir, 'ic_launcher_round.png'));
 
       const icon192 = fs.existsSync(appIcon192Src) ? appIcon192Src : appIconSrc;
       fs.copyFileSync(icon192, path.join(mipmapXxhdpiDir, 'ic_launcher.png'));
       fs.copyFileSync(icon192, path.join(mipmapXxhdpiDir, 'ic_launcher_round.png'));
+      fs.copyFileSync(icon192, path.join(mipmapXhdpiDir, 'ic_launcher.png'));
+      fs.copyFileSync(icon192, path.join(mipmapXhdpiDir, 'ic_launcher_round.png'));
+      fs.copyFileSync(icon192, path.join(mipmapHdpiDir, 'ic_launcher.png'));
+      fs.copyFileSync(icon192, path.join(mipmapHdpiDir, 'ic_launcher_round.png'));
 
       const xmlIcon = path.join(resDir, 'drawable', 'ic_launcher_foreground.xml');
       if (fs.existsSync(xmlIcon)) fs.unlinkSync(xmlIcon);
@@ -180,8 +193,11 @@ for (const target of SOURCE_TARGETS) {
 
     if (target === 'firestick' && fs.existsSync(tvBannerSrc)) {
       const nodpiDir = path.join(targetExtractRoot, 'app', 'src', 'main', 'res', 'drawable-nodpi');
+      const xhdpiDir = path.join(targetExtractRoot, 'app', 'src', 'main', 'res', 'drawable-xhdpi');
       fs.mkdirSync(nodpiDir, { recursive: true });
+      fs.mkdirSync(xhdpiDir, { recursive: true });
       fs.copyFileSync(tvBannerSrc, path.join(nodpiDir, 'tv_banner.png'));
+      fs.copyFileSync(tvBannerSrc, path.join(xhdpiDir, 'tv_banner.png'));
       const xmlBanner = path.join(
         targetExtractRoot,
         'app',

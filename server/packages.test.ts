@@ -118,5 +118,46 @@ describe('Samsung Smart TV (Tizen) package', () => {
   });
 });
 
+describe('Amazon Fire TV Stick APK package', () => {
+  it('configures PlayOnTvTheme, LAUNCHER intent, SSL/boot watchdogs, and avoids LAYER_TYPE_HARDWARE', () => {
+    const built = buildPackageDetails({
+      target: 'firestick',
+      serverUrl: 'https://tv.playon.example',
+      lanUrl: 'http://192.168.1.25:3000',
+      externalUrl: 'https://tv.playon.example',
+      serverName: 'PlayOn',
+    });
+
+    const manifest = built.entries.find((e) => e.name.endsWith('/AndroidManifest.xml'))?.content;
+    const styles = built.entries.find((e) => e.name.endsWith('/res/values/styles.xml'))?.content;
+    const colors = built.entries.find((e) => e.name.endsWith('/res/values/colors.xml'))?.content;
+    const tvBanner = built.entries.find((e) => e.name.endsWith('/res/drawable/tv_banner.xml'))?.content;
+    const adaptiveIcon = built.entries.find((e) => e.name.endsWith('/res/mipmap-anydpi-v26/ic_launcher.xml'))?.content;
+    const activity = built.entries.find((e) => e.name.endsWith('/TvMainActivity.kt'))?.content;
+
+    assert.ok(manifest);
+    assert.ok(styles);
+    assert.ok(colors);
+    assert.ok(tvBanner);
+    assert.ok(adaptiveIcon);
+    assert.ok(activity);
+    assert.match(manifest, /android:theme="@style\/PlayOnTvTheme"/);
+    assert.match(manifest, /android:icon="@mipmap\/ic_launcher"/);
+    assert.match(manifest, /android:banner="@drawable\/tv_banner"/);
+    assert.match(manifest, /android\.intent\.category\.LAUNCHER/);
+    assert.match(manifest, /android\.intent\.category\.LEANBACK_LAUNCHER/);
+    assert.match(styles, /name="PlayOnTvTheme"/);
+    assert.match(styles, /#000000/);
+    assert.match(colors, /<color name="ic_launcher_background">#000000<\/color>/);
+    assert.match(tvBanner, /#000000/);
+    assert.doesNotMatch(tvBanner, /#12161F/);
+    assert.match(adaptiveIcon, /<adaptive-icon/);
+    assert.doesNotMatch(activity, /LAYER_TYPE_HARDWARE/);
+    assert.match(activity, /onReceivedSslError/);
+    assert.match(activity, /verifyWebAppBooted/);
+    assert.match(activity, /buildTvLoadingView/);
+  });
+});
+
 
 

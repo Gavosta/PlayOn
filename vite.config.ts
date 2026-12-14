@@ -97,6 +97,10 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      target: ['es2019', 'chrome79', 'safari13'],
+      cssTarget: 'chrome80',
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

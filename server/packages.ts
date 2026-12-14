@@ -5125,7 +5125,7 @@ zipStorePath=wrapper/dists
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#0B0D12" android:pathData="M0,0h108v108h-108z" />
+    <path android:fillColor="#000000" android:pathData="M0,0h108v108h-108z" />
     <path android:pathData="M54,18v16M37,30a26,26 0,1 0,34,0" android:strokeWidth="8" android:strokeLineCap="round" android:fillColor="#00000000">
         <aapt:attr name="android:strokeColor">
             <gradient android:startX="54" android:startY="18" android:endX="54" android:endY="86" android:type="linear">
@@ -6548,24 +6548,38 @@ zipStorePath=wrapper/dists
 </resources>
 `;
 
+      const colorsXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#000000</color>
+</resources>
+`;
+
+      const stylesXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="PlayOnTvTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:colorBackground">#000000</item>
+    </style>
+</resources>
+`;
+
       const tvBannerXml = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="320dp"
     android:height="180dp"
     android:viewportWidth="320"
     android:viewportHeight="180">
-    <path android:fillColor="#0B0D12" android:pathData="M0,0h320v180h-320z" />
-    <path android:fillColor="#12161F" android:pathData="M16,16h288v148h-288z" />
-    <path android:pathData="M160,44v20M139,58a30,30 0,1 0,42,0" android:strokeWidth="9" android:strokeLineCap="round" android:fillColor="#00000000">
+    <path android:fillColor="#000000" android:pathData="M0,0h320v180h-320z" />
+    <path android:pathData="M160,38v22M136,54a34,34 0,1 0,48,0" android:strokeWidth="10" android:strokeLineCap="round" android:fillColor="#00000000">
         <aapt:attr name="android:strokeColor">
-            <gradient android:startX="160" android:startY="44" android:endX="160" android:endY="122" android:type="linear">
+            <gradient android:startX="160" android:startY="38" android:endX="160" android:endY="128" android:type="linear">
                 <item android:offset="0" android:color="#FDE047" />
                 <item android:offset="0.55" android:color="#FB923C" />
                 <item android:offset="1" android:color="#FB7185" />
             </gradient>
         </aapt:attr>
     </path>
-    <path android:fillColor="#FB923C" android:pathData="M153,77L176,90L153,103Z" />
+    <path android:fillColor="#FB923C" android:pathData="M152,75L179,90L152,105Z" />
 </vector>
 `;
 
@@ -6575,18 +6589,25 @@ zipStorePath=wrapper/dists
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#0B0D12" android:pathData="M0,0h108v108h-108z" />
-    <path android:pathData="M54,18v16M37,30a26,26 0,1 0,34,0" android:strokeWidth="8" android:strokeLineCap="round" android:fillColor="#00000000">
+    <path android:fillColor="#000000" android:pathData="M0,0h108v108h-108z" />
+    <path android:pathData="M54,14v18M34,27a30,30 0,1 0,40,0" android:strokeWidth="9" android:strokeLineCap="round" android:fillColor="#00000000">
         <aapt:attr name="android:strokeColor">
-            <gradient android:startX="54" android:startY="18" android:endX="54" android:endY="86" android:type="linear">
+            <gradient android:startX="54" android:startY="14" android:endX="54" android:endY="90" android:type="linear">
                 <item android:offset="0" android:color="#FDE047" />
                 <item android:offset="0.55" android:color="#FB923C" />
                 <item android:offset="1" android:color="#FB7185" />
             </gradient>
         </aapt:attr>
     </path>
-    <path android:fillColor="#FB923C" android:pathData="M48,46L68,57L48,68Z" />
+    <path android:fillColor="#FB923C" android:pathData="M47,45L70,58L47,71Z" />
 </vector>
+`;
+
+      const adaptiveIconXml = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
 `;
 
       const networkSecurityXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -6607,19 +6628,22 @@ zipStorePath=wrapper/dists
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <uses-feature android:name="android.software.leanback" android:required="true" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <application
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
-        android:icon="@drawable/ic_launcher_foreground"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:largeHeap="true"
         android:networkSecurityConfig="@xml/network_security_config"
         android:hardwareAccelerated="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        android:theme="@style/PlayOnTvTheme">
         <activity
             android:name=".TvMainActivity"
+            android:banner="@drawable/tv_banner"
+            android:icon="@mipmap/ic_launcher"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|locale|layoutDirection|fontScale"
@@ -6628,6 +6652,7 @@ zipStorePath=wrapper/dists
             android:supportsPictureInPicture="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
@@ -6648,8 +6673,10 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -6662,10 +6689,12 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -6679,6 +6708,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 import java.io.FileInputStream
@@ -6689,8 +6720,11 @@ import java.util.concurrent.Executors
 
 class TvMainActivity : Activity() {
     private lateinit var webView: WebView
-    private lateinit var setupLayout: LinearLayout
-    private lateinit var reconnectLayout: LinearLayout
+    private var webViewReady = false
+    private lateinit var setupLayout: ScrollView
+    private lateinit var reconnectLayout: ScrollView
+    private lateinit var loadingLayout: LinearLayout
+    private lateinit var loadingStatusLabel: TextView
     private lateinit var reconnectUrlLabel: TextView
     private lateinit var reconnectStatusLabel: TextView
     private lateinit var retryBtn: Button
@@ -6708,6 +6742,8 @@ class TvMainActivity : Activity() {
     private var videoAspectRatio = 16f / 9f
     private val mainHandler = Handler(Looper.getMainLooper())
     private var retryRunnable: Runnable? = null
+    private var bootWatchdogRunnable: Runnable? = null
+    private var loadGeneration = 0
     private val updateExecutor = Executors.newSingleThreadExecutor()
     private var isUpdatingApk = false
     private var awaitingInstallPermission = false
@@ -6727,32 +6763,55 @@ class TvMainActivity : Activity() {
         }
 
         val root = FrameLayout(this)
-        root.setBackgroundColor(Color.parseColor("#0B0D12"))
+        root.setBackgroundColor(Color.parseColor("#090B10"))
+        val fullParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
 
-        webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0D12"))
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
-            isHorizontalScrollBarEnabled = false
-        }
         setupLayout = buildTvSetupView()
         reconnectLayout = buildTvReconnectView()
         reconnectLayout.visibility = View.GONE
+        loadingLayout = buildTvLoadingView()
+        loadingLayout.visibility = View.GONE
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
         }
-        root.addView(webView)
-        root.addView(setupLayout)
-        root.addView(reconnectLayout)
-        root.addView(fullscreenContainer)
+
+        try {
+            webView = WebView(this).apply {
+                setBackgroundColor(Color.parseColor("#090B10"))
+                overScrollMode = View.OVER_SCROLL_NEVER
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                isFocusable = true
+                isFocusableInTouchMode = true
+            }
+            webViewReady = true
+            root.addView(webView, fullParams)
+        } catch (_: Throwable) {
+            webViewReady = false
+        }
+
+        root.addView(setupLayout, fullParams)
+        root.addView(loadingLayout, fullParams)
+        root.addView(reconnectLayout, fullParams)
+        root.addView(fullscreenContainer, fullParams)
         setContentView(root)
+
+        val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
+        if (!webViewReady) {
+            loadingLayout.visibility = View.GONE
+            reconnectLayout.visibility = View.GONE
+            setupLayout.visibility = View.VISIBLE
+            urlInput.post { urlInput.requestFocus() }
+            return
+        }
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
 
-        val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
         val cachedVerCode = prefs.getInt("last_version_code", 0)
         upgradedThisLaunch = cachedVerCode != ${RELEASE_VERSION_CODE}
         if (upgradedThisLaunch) {
@@ -6766,8 +6825,9 @@ class TvMainActivity : Activity() {
             domStorageEnabled = true
             databaseEnabled = true
             allowFileAccess = false
+            allowContentAccess = true
             useWideViewPort = true
-            loadWithOverviewMode = true
+            loadWithOverviewMode = false
             textZoom = 100
             setSupportZoom(false)
             builtInZoomControls = false
@@ -6826,6 +6886,14 @@ class TvMainActivity : Activity() {
             }
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (reconnectLayout.visibility != View.VISIBLE && setupLayout.visibility != View.VISIBLE) {
+                    loadingStatusLabel.text = "Chargement de PlayOn TV..."
+                    loadingLayout.visibility = View.VISIBLE
+                }
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -6859,6 +6927,7 @@ class TvMainActivity : Activity() {
                         upgradedThisLaunch = false
                         webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
                     }
+                    verifyWebAppBooted(loadGeneration, 0)
                 }
             }
 
@@ -6882,6 +6951,19 @@ class TvMainActivity : Activity() {
             ) {
                 if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 500) {
                     handleTvMainFrameLoadFailure("HTTP " + errorResponse?.statusCode)
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: SslErrorHandler?,
+                error: SslError?
+            ) {
+                handler?.cancel()
+                val reqHost = try { Uri.parse(error?.url ?: activeTargetUrl ?: "").host } catch (_: Exception) { null }
+                val targetHost = activeServerHost
+                if (reqHost == null || targetHost == null || reqHost.equals(targetHost, ignoreCase = true)) {
+                    handleTvMainFrameLoadFailure("Certificat HTTPS non reconnu par ce Fire TV (essayez l'URL Wi-Fi http://)")
                 }
             }
 
@@ -6916,8 +6998,10 @@ class TvMainActivity : Activity() {
             loadTvUrl(appendCacheVersion(targetUrl))
         } else {
             webView.visibility = View.GONE
+            loadingLayout.visibility = View.GONE
             reconnectLayout.visibility = View.GONE
             setupLayout.visibility = View.VISIBLE
+            urlInput.post { urlInput.requestFocus() }
         }
     }
 
@@ -6927,11 +7011,61 @@ class TvMainActivity : Activity() {
         return clean + sep + "_po_v=${RELEASE_VERSION_CODE}"
     }
 
+    private fun normalizeTvServerBase(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        val lower = trimmed.lowercase()
+        val isLocal = lower.startsWith("192.168.") ||
+            lower.startsWith("10.") ||
+            lower.startsWith("172.") ||
+            lower.startsWith("100.") ||
+            lower.startsWith("localhost") ||
+            lower.startsWith("127.") ||
+            lower.contains(":3000")
+        return (if (isLocal) "http://" else "https://") + trimmed
+    }
+
     private fun loadTvUrl(url: String) {
+        if (!webViewReady) return
         cancelAutoRetry()
+        cancelBootWatchdog()
+        loadGeneration += 1
+        val gen = loadGeneration
         activeTargetUrl = url
         activeServerHost = try { Uri.parse(url).host?.lowercase() } catch (_: Exception) { null }
+        loadingStatusLabel.text = "Connexion a PlayOn TV..."
+        loadingLayout.visibility = View.VISIBLE
+        webView.visibility = View.VISIBLE
+        val watchdog = Runnable {
+            if (gen == loadGeneration && loadingLayout.visibility == View.VISIBLE && reconnectLayout.visibility != View.VISIBLE && setupLayout.visibility != View.VISIBLE) {
+                showTvReconnectOverlay("Delai de chargement depasse sur WebView")
+            }
+        }
+        bootWatchdogRunnable = watchdog
+        mainHandler.postDelayed(watchdog, 14000L)
         webView.loadUrl(url)
+    }
+
+    private fun verifyWebAppBooted(gen: Int, attempt: Int) {
+        if (!webViewReady || gen != loadGeneration) return
+        webView.evaluateJavascript(
+            "(function(){try{return Boolean(window.__playonBooted || (document.getElementById('root') && document.getElementById('root').children.length > 0 && document.body && document.body.innerText.trim().length > 0));}catch(e){return false;}})()"
+        ) { result ->
+            if (gen != loadGeneration) return@evaluateJavascript
+            if (result == "true") {
+                cancelBootWatchdog()
+                loadingLayout.visibility = View.GONE
+                webView.requestFocus()
+            } else if (attempt < 16) {
+                mainHandler.postDelayed({ verifyWebAppBooted(gen, attempt + 1) }, 500L)
+            } else {
+                cancelBootWatchdog()
+                showTvReconnectOverlay("L'interface Web ne repond pas sur ce Fire TV")
+            }
+        }
     }
 
     private fun cancelAutoRetry() {
@@ -6939,7 +7073,13 @@ class TvMainActivity : Activity() {
         retryRunnable = null
     }
 
+    private fun cancelBootWatchdog() {
+        bootWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        bootWatchdogRunnable = null
+    }
+
     private fun handleTvMainFrameLoadFailure(reason: String) {
+        cancelBootWatchdog()
         val savedPrefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
         val savedVerified = savedPrefs.getBoolean("server_verified", false) || !savedPrefs.getString("tv_url", null).isNullOrBlank()
         if (!triedFallback && fallbackTvEndpoint != defaultTvEndpoint && !fallbackTvEndpoint.contains("localhost")) {
@@ -6950,9 +7090,11 @@ class TvMainActivity : Activity() {
         } else {
             runOnUiThread {
                 cancelAutoRetry()
+                loadingLayout.visibility = View.GONE
                 reconnectLayout.visibility = View.GONE
                 webView.visibility = View.GONE
                 setupLayout.visibility = View.VISIBLE
+                urlInput.requestFocus()
             }
         }
     }
@@ -6989,7 +7131,7 @@ class TvMainActivity : Activity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        if (::webView.isInitialized) {
+        if (webViewReady) {
             val js =
                 "window.dispatchEvent(new CustomEvent('playon-native-pip-changed',{detail:{active:" +
                     isInPictureInPictureMode +
@@ -7000,6 +7142,7 @@ class TvMainActivity : Activity() {
 
     override fun onDestroy() {
         cancelAutoRetry()
+        cancelBootWatchdog()
         unregisterInstallReceiver()
         updateExecutor.shutdownNow()
         super.onDestroy()
@@ -7007,7 +7150,60 @@ class TvMainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun buildTvReconnectView(): LinearLayout {
+    private fun buildTvLoadingView(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#090B10"))
+            setPadding(dp(48), dp(32), dp(48), dp(32))
+        }
+        val title = TextView(this).apply {
+            text = "PlayOn TV"
+            textSize = 26f
+            setTextColor(Color.parseColor("#FB923C"))
+            setPadding(0, 0, 0, dp(14))
+        }
+        val spinner = ProgressBar(this).apply {
+            isIndeterminate = true
+            setPadding(0, 0, 0, dp(14))
+        }
+        loadingStatusLabel = TextView(this).apply {
+            text = "Chargement de PlayOn TV..."
+            textSize = 15f
+            setTextColor(Color.parseColor("#9AA3B2"))
+            setPadding(0, 0, 0, dp(22))
+        }
+        val changeBtn = Button(this).apply {
+            text = "Modifier l'adresse du serveur"
+            isFocusable = true
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setBackgroundColor(Color.parseColor("#171C28"))
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+            setOnFocusChangeListener { v, hasFocus ->
+                v.setBackgroundColor(Color.parseColor(if (hasFocus) "#263147" else "#171C28"))
+            }
+            setOnClickListener {
+                cancelAutoRetry()
+                cancelBootWatchdog()
+                loadingLayout.visibility = View.GONE
+                reconnectLayout.visibility = View.GONE
+                if (webViewReady) webView.visibility = View.GONE
+                setupLayout.visibility = View.VISIBLE
+                urlInput.requestFocus()
+            }
+        }
+        layout.addView(title)
+        layout.addView(spinner)
+        layout.addView(loadingStatusLabel)
+        layout.addView(changeBtn)
+        return layout
+    }
+
+    private fun buildTvReconnectView(): ScrollView {
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#090B10"))
+        }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -7019,7 +7215,7 @@ class TvMainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#11151E"))
             setPadding(dp(28), dp(24), dp(28), dp(24))
             layoutParams = LinearLayout.LayoutParams(
-                minOf(resources.displayMetrics.widthPixels - dp(96), dp(620)),
+                minOf(resources.displayMetrics.widthPixels - dp(96), dp(620)).coerceAtLeast(dp(280)),
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
@@ -7062,8 +7258,34 @@ class TvMainActivity : Activity() {
                 if (!target.isNullOrBlank()) {
                     reconnectLayout.visibility = View.GONE
                     setupLayout.visibility = View.GONE
-                    webView.visibility = View.VISIBLE
                     loadTvUrl(target)
+                }
+            }
+        }
+        val silkBtn = Button(this).apply {
+            text = "Ouvrir dans Amazon Silk (navigateur TV)"
+            isFocusable = true
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setBackgroundColor(Color.parseColor("#171C28"))
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+            setOnFocusChangeListener { v, hasFocus ->
+                v.setBackgroundColor(Color.parseColor(if (hasFocus) "#263147" else "#171C28"))
+            }
+            setOnClickListener {
+                val target = activeTargetUrl
+                    ?: getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).getString("tv_url", null)
+                if (!target.isNullOrBlank()) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (_: Exception) {}
                 }
             }
         }
@@ -7082,18 +7304,23 @@ class TvMainActivity : Activity() {
             }
             setOnClickListener {
                 cancelAutoRetry()
+                cancelBootWatchdog()
+                loadingLayout.visibility = View.GONE
                 reconnectLayout.visibility = View.GONE
-                webView.visibility = View.GONE
+                if (webViewReady) webView.visibility = View.GONE
                 setupLayout.visibility = View.VISIBLE
+                urlInput.requestFocus()
             }
         }
         card.addView(title)
         card.addView(reconnectUrlLabel)
         card.addView(reconnectStatusLabel)
         card.addView(retryBtn)
+        card.addView(silkBtn)
         card.addView(editBtn)
         layout.addView(card)
-        return layout
+        scroll.addView(layout)
+        return scroll
     }
 
     private fun showTvReconnectOverlay(reason: String) {
@@ -7104,7 +7331,8 @@ class TvMainActivity : Activity() {
         } else {
             "Serveur temporairement injoignable. Nouvelle tentative automatique..."
         }
-        webView.visibility = View.GONE
+        loadingLayout.visibility = View.GONE
+        if (webViewReady) webView.visibility = View.GONE
         setupLayout.visibility = View.GONE
         reconnectLayout.visibility = View.VISIBLE
         retryBtn.requestFocus()
@@ -7115,16 +7343,19 @@ class TvMainActivity : Activity() {
                     ?: if (current.isNotBlank()) appendCacheVersion(current) else null
                 if (!target.isNullOrBlank()) {
                     reconnectLayout.visibility = View.GONE
-                    webView.visibility = View.VISIBLE
                     loadTvUrl(target)
                 }
             }
         }
         retryRunnable = runnable
-        mainHandler.postDelayed(runnable, 3000L)
+        mainHandler.postDelayed(runnable, 5000L)
     }
 
-    private fun buildTvSetupView(): LinearLayout {
+    private fun buildTvSetupView(): ScrollView {
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#090B10"))
+        }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -7135,7 +7366,7 @@ class TvMainActivity : Activity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
-                minOf(resources.displayMetrics.widthPixels - dp(96), dp(620)),
+                minOf(resources.displayMetrics.widthPixels - dp(96), dp(620)).coerceAtLeast(dp(280)),
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
@@ -7148,16 +7379,19 @@ class TvMainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Entrez l'adresse de votre serveur Windows (ex: http://192.168.1.50:3000) :"
+            text = "Entrez l'adresse de votre serveur (Tailscale HTTPS ou Wi-Fi http://IP:3000) :"
             textSize = 15f
             setTextColor(Color.parseColor("#9AA3B2"))
             setPadding(0, 0, 0, dp(20))
         }
 
+        lateinit var connectBtn: Button
         urlInput = EditText(this).apply {
-            hint = "http://192.168.1.50:3000"
+            hint = "https://mon-pc.tailxxxx.ts.net ou http://192.168.1.50:3000"
             setText(getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).getString("server_base", "") ?: "")
             inputType = InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            isSingleLine = true
             isFocusable = true
             setTextColor(Color.parseColor("#F4F5F7"))
             setHintTextColor(Color.parseColor("#6B7280"))
@@ -7172,9 +7406,17 @@ class TvMainActivity : Activity() {
             setOnFocusChangeListener { v, hasFocus ->
                 v.setBackgroundColor(Color.parseColor(if (hasFocus) "#1A2233" else "#11151E"))
             }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    connectBtn.performClick()
+                    true
+                } else {
+                    false
+                }
+            }
         }
 
-        val connectBtn = Button(this).apply {
+        connectBtn = Button(this).apply {
             text = "Lancer Mode TV"
             isFocusable = true
             setTextColor(Color.parseColor("#090B10"))
@@ -7188,8 +7430,9 @@ class TvMainActivity : Activity() {
                 v.setBackgroundColor(Color.parseColor(if (hasFocus) "#FDE047" else "#FB923C"))
             }
             setOnClickListener {
-                val base = urlInput.text.toString().trim().trimEnd('/')
+                val base = normalizeTvServerBase(urlInput.text.toString())
                 if (base.startsWith("http://") || base.startsWith("https://")) {
+                    urlInput.setText(base)
                     val fullTvUrl = base + "/?mode=tv"
                     getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
                         .edit()
@@ -7199,8 +7442,15 @@ class TvMainActivity : Activity() {
                         .apply()
                     setupLayout.visibility = View.GONE
                     reconnectLayout.visibility = View.GONE
-                    webView.visibility = View.VISIBLE
-                    loadTvUrl(appendCacheVersion(fullTvUrl))
+                    if (webViewReady) {
+                        loadTvUrl(appendCacheVersion(fullTvUrl))
+                    } else {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fullTvUrl)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            })
+                        } catch (_: Exception) {}
+                    }
                 } else {
                     urlInput.error = "Adresse http:// ou https:// requise"
                 }
@@ -7212,7 +7462,8 @@ class TvMainActivity : Activity() {
         card.addView(urlInput)
         card.addView(connectBtn)
         layout.addView(card)
-        return layout
+        scroll.addView(layout)
+        return scroll
     }
 
     private fun isTrustedDownloadUrl(url: String): Boolean {
@@ -7490,6 +7741,7 @@ class TvMainActivity : Activity() {
     }
 
     private fun dispatchUpdateEvent(status: String, progress: Int, message: String) {
+        if (!webViewReady) return
         val safeMsg = message.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\r", " ").replace("\\n", " ")
         val js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'" + status + "',progress:" + progress + ",message:'" + safeMsg + "'}}));"
         runOnUiThread {
@@ -7498,11 +7750,21 @@ class TvMainActivity : Activity() {
     }
 
     private fun handleTvBackAction() {
-        if (customView != null) {
+        if (customView != null && webViewReady) {
             webView.webChromeClient?.onHideCustomView()
             return
         }
-        if (webView.visibility == View.VISIBLE) {
+        if (loadingLayout.visibility == View.VISIBLE || reconnectLayout.visibility == View.VISIBLE) {
+            cancelAutoRetry()
+            cancelBootWatchdog()
+            loadingLayout.visibility = View.GONE
+            reconnectLayout.visibility = View.GONE
+            if (webViewReady) webView.visibility = View.GONE
+            setupLayout.visibility = View.VISIBLE
+            urlInput.requestFocus()
+            return
+        }
+        if (webViewReady && webView.visibility == View.VISIBLE) {
             webView.evaluateJavascript(
                 "(function(){try{return Boolean(window.__playonCloseActivePlayer && window.__playonCloseActivePlayer());}catch(e){return false;}})()"
             ) { result ->
@@ -7516,13 +7778,6 @@ class TvMainActivity : Activity() {
             }
             return
         }
-        if (reconnectLayout.visibility == View.VISIBLE) {
-            cancelAutoRetry()
-            reconnectLayout.visibility = View.GONE
-            webView.visibility = View.GONE
-            setupLayout.visibility = View.VISIBLE
-            return
-        }
         finish()
     }
 
@@ -7534,28 +7789,40 @@ class TvMainActivity : Activity() {
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-toggle'))", null)
-                    return true
+                    if (webViewReady && webView.visibility == View.VISIBLE) {
+                        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-toggle'))", null)
+                        return true
+                    }
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown', {key:'MediaPlay'}))", null)
-                    return true
+                    if (webViewReady && webView.visibility == View.VISIBLE) {
+                        webView.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown', {key:'MediaPlay'}))", null)
+                        return true
+                    }
                 }
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown', {key:'MediaPause'}))", null)
-                    return true
+                    if (webViewReady && webView.visibility == View.VISIBLE) {
+                        webView.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown', {key:'MediaPause'}))", null)
+                        return true
+                    }
                 }
                 KeyEvent.KEYCODE_MEDIA_STOP -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown', {key:'MediaStop'}))", null)
-                    return true
+                    if (webViewReady && webView.visibility == View.VISIBLE) {
+                        webView.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown', {key:'MediaStop'}))", null)
+                        return true
+                    }
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-seek', {detail: 15}))", null)
-                    return true
+                    if (webViewReady && webView.visibility == View.VISIBLE) {
+                        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-seek', {detail: 15}))", null)
+                        return true
+                    }
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-seek', {detail: -15}))", null)
-                    return true
+                    if (webViewReady && webView.visibility == View.VISIBLE) {
+                        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-seek', {detail: -15}))", null)
+                        return true
+                    }
                 }
             }
         }
@@ -7689,9 +7956,15 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
           { name: `${root}/gradle/wrapper/gradle-wrapper.properties`, content: gradleWrapperProps },
           { name: `${root}/app/build.gradle.kts`, content: buildGradle },
           { name: `${root}/app/src/main/AndroidManifest.xml`, content: manifestXml },
+          { name: `${root}/app/src/main/res/values/colors.xml`, content: colorsXml },
           { name: `${root}/app/src/main/res/values/strings.xml`, content: stringsXml },
+          { name: `${root}/app/src/main/res/values/styles.xml`, content: stylesXml },
           { name: `${root}/app/src/main/res/drawable/tv_banner.xml`, content: tvBannerXml },
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: tvIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi/ic_launcher.xml`, content: tvIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi/ic_launcher_round.xml`, content: tvIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml`, content: adaptiveIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml`, content: adaptiveIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
           { name: `${root}/app/src/main/java/org/playon/tv/TvMainActivity.kt`, content: tvActivityKt },
           { name: `${root}/.github/workflows/build-firetv-release.yml`, content: githubWorkflow },
@@ -7744,7 +8017,7 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
       <stop offset="100%" stop-color="#FB7185" />
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="#0B0D12" />
+  <rect width="512" height="512" rx="112" fill="#000000" />
   <path d="M256 96V168" stroke="url(#playonGlow)" stroke-width="34" stroke-linecap="round" />
   <path d="M196 138C144 164 114 218 118 278C123 354 184 412 256 412C328 412 389 354 394 278C398 218 368 164 316 138" stroke="url(#playonGlow)" stroke-width="34" stroke-linecap="round" />
   <path d="M224 214L312 268L224 322C217 326 208 321 208 313V223C208 215 217 210 224 214Z" fill="url(#playonGlow)" />

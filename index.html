@@ -25,7 +25,12 @@
     <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
   </head>
   <body style="background-color:#090B10;color:#F4F5F7;" class="bg-[#090B10] text-[#F4F5F7] antialiased selection:bg-[#FB923C]/30 selection:text-[#F4F5F7]">
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#090B10;color:#F4F5F7;font-family:system-ui,-apple-system,sans-serif;text-align:center;padding:24px;">
+        <div style="font-size:28px;font-weight:700;letter-spacing:-0.02em;color:#FB923C;">PlayOn</div>
+        <div style="font-size:13px;color:#9AA3B2;">Chargement de l’interface…</div>
+      </div>
+    </div>
     <div
       id="playon-boot-fallback"
       style="display:none;position:fixed;inset:0;background:#090B10;color:#F4F5F7;font-family:system-ui,-apple-system,sans-serif;align-items:center;justify-content:center;padding:24px;text-align:center;z-index:9999;"
@@ -88,7 +93,7 @@
                 window.location.reload();
               } else if (msg && !reasonMsg) {
                 msg.textContent =
-                  'Le serveur PlayOn est en cours de démarrage ou le cache a été nettoyé. Cliquez sur Recharger.';
+                  'Le serveur PlayOn est en cours de démarrage ou ce navigateur TV nécessite une mise à jour WebView. Cliquez sur Recharger.';
               }
             } catch (e) {}
           });
@@ -96,16 +101,27 @@
         window.addEventListener(
           'error',
           function (event) {
-            var target = event.target;
-            if (!window.__playonBooted && target && target.tagName === 'SCRIPT') {
+            if (window.__playonBooted) return;
+            var target = event && event.target;
+            if (target && target.tagName === 'SCRIPT') {
               attemptCacheRecovery('Chargement du code interrompu — réparation du cache...');
+            } else if (event && event.message) {
+              attemptCacheRecovery('Erreur de démarrage : ' + String(event.message).slice(0, 140));
             }
           },
           true
         );
+        window.addEventListener('unhandledrejection', function (event) {
+          if (window.__playonBooted) return;
+          var reason = event && event.reason;
+          var text = reason && reason.message ? reason.message : String(reason || '');
+          if (text) {
+            attemptCacheRecovery('Erreur de chargement : ' + text.slice(0, 140));
+          }
+        });
         window.setTimeout(function () {
           attemptCacheRecovery('');
-        }, 20000);
+        }, 10000);
       })();
     </script>
   </body>
