@@ -72,6 +72,12 @@ export default defineConfig(() => {
         },
         injectManifest: {
           globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
+          globIgnores: [
+            '**/playon-welcome.png',
+            '**/guide-tailscale-playon.png',
+            '**/playon-tv-banner.png',
+            '**/playon-logo.jpg',
+          ],
         },
         devOptions: {
           enabled: true,

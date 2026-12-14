@@ -9,7 +9,6 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { ArrowLeft, KeyRound, Lock, Users } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
 import type { FamilyProfile } from '../types/media';
 
 export function PlayOnWordmark({
@@ -247,9 +246,26 @@ export function PlayOnWelcomeSplash({
   const [pinError, setPinError] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
   const [pinShakeKey, setPinShakeKey] = useState(0);
+  const [rendered, setRendered] = useState(open);
+  const [exiting, setExiting] = useState(false);
   const bubbleRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
   const autoCompleteFiredRef = useRef(false);
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setExiting(false);
+      return;
+    }
+    if (!rendered) return;
+    setExiting(true);
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+      setExiting(false);
+    }, 360);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
 
   const effectiveProfiles = useMemo<FamilyProfile[]>(() => {
     if (profiles.length > 0) return profiles;
@@ -488,25 +504,23 @@ export function PlayOnWelcomeSplash({
     }
   };
 
+  if (!rendered) return null;
+
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          key="playon-welcome-splash"
-          initial={{ opacity: 1 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0, scale: 1.04 }}
-          transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && pinTarget && !pinBusy) {
-              setPinTarget(null);
-              setPinInput('');
-              setPinError('');
-            }
-          }}
-          className="fixed inset-0 z-[100] bg-[#090B10] flex flex-col items-center justify-center pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] overflow-y-auto select-none"
-          aria-label="Écran d’accueil PlayOn"
-        >
+    <div
+      key="playon-welcome-splash"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && pinTarget && !pinBusy) {
+          setPinTarget(null);
+          setPinInput('');
+          setPinError('');
+        }
+      }}
+      className={`fixed inset-0 z-[100] bg-[#090B10] flex flex-col items-center justify-center pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] overflow-y-auto select-none transition-[opacity,transform] duration-300 ease-out ${
+        exiting ? 'opacity-0 scale-[1.03] pointer-events-none' : 'opacity-100 scale-100'
+      }`}
+      aria-label="Écran d’accueil PlayOn"
+    >
           <div className="relative w-full max-w-2xl flex flex-col items-center">
             <div
               key={`splash-lockup-${introCycle}`}
@@ -675,34 +689,22 @@ export function PlayOnWelcomeSplash({
 
             {/* Profile Selection Zone directly beneath the loading bar */}
             <div className="w-full mt-5 sm:mt-8 min-h-[168px] sm:min-h-[216px] flex flex-col items-center justify-start">
-              <AnimatePresence mode="wait">
-                {!stageReady ? (
-                  <motion.div
-                    key="splash-loading-label"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0, y: -6 }}
-                    transition={{ duration: 0.2 }}
-                    className="pt-2 text-xs text-[#9AA3B2]/80 tracking-wide"
+              {!stageReady ? (
+                <div
+                  key="splash-loading-label"
+                  className="pt-2 text-xs text-[#9AA3B2]/80 tracking-wide playon-splash-fade-in"
+                >
+                  Préparation de votre espace…
+                </div>
+              ) : showProfilePicker ? (
+                pinTarget ? (
+                  <form
+                    key={`pin-prompt-${pinTarget.id}-${pinShakeKey}`}
+                    onSubmit={handleSubmitPin}
+                    className={`w-full max-w-xs flex flex-col items-center gap-3.5 rounded-2xl bg-[#11151E]/95 border border-white/10 p-5 shadow-2xl ${
+                      pinShakeKey > 0 ? 'playon-splash-pin-shake' : 'playon-splash-panel-in'
+                    }`}
                   >
-                    Préparation de votre espace…
-                  </motion.div>
-                ) : showProfilePicker ? (
-                  pinTarget ? (
-                    <motion.form
-                      key={`pin-prompt-${pinTarget.id}-${pinShakeKey}`}
-                      onSubmit={handleSubmitPin}
-                      initial={{ opacity: 0, y: 12, scale: 0.96 }}
-                      animate={{
-                        opacity: 1,
-                        y: 0,
-                        scale: 1,
-                        x: pinShakeKey > 0 ? [0, -7, 7, -5, 5, 0] : 0,
-                      }}
-                      exit={{ opacity: 0, y: -8, scale: 0.97 }}
-                      transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-                      className="w-full max-w-xs flex flex-col items-center gap-3.5 rounded-2xl bg-[#11151E]/95 border border-white/10 p-5 shadow-2xl"
-                    >
                       <div className="flex flex-col items-center gap-2">
                         <div
                           className="w-16 h-16 rounded-full flex items-center justify-center text-xl font-display font-bold text-[#090B10] ring-2 ring-[#FB923C] shadow-lg"
@@ -762,15 +764,11 @@ export function PlayOnWelcomeSplash({
                           {pinBusy ? 'Vérification…' : 'Continuer'}
                         </button>
                       </div>
-                    </motion.form>
+                    </form>
                   ) : (
-                    <motion.div
+                    <div
                       key="profile-bubbles-stage"
-                      initial={{ opacity: 0, y: 14, scale: 0.97 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -10, scale: 0.97 }}
-                      transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
-                      className="w-full flex flex-col items-center gap-5"
+                      className="w-full flex flex-col items-center gap-5 playon-splash-panel-in"
                     >
                       <p className="text-xs sm:text-sm font-medium text-[#9AA3B2] tracking-wide">
                         Qui regarde ?
@@ -789,7 +787,7 @@ export function PlayOnWelcomeSplash({
                           const color = profile.avatarColor || '#FB923C';
 
                           return (
-                            <motion.button
+                            <button
                               key={profile.id}
                               ref={(el) => {
                                 bubbleRefs.current[idx] = el;
@@ -799,20 +797,14 @@ export function PlayOnWelcomeSplash({
                               disabled={Boolean(enteringProfileId)}
                               onClick={() => handleProfileClick(profile)}
                               onKeyDown={(e) => handleBubbleKeyDown(e, idx)}
-                              initial={{ opacity: 0, y: 14, scale: 0.88 }}
-                              animate={{
-                                opacity: enteringProfileId && !isEntering ? 0.35 : 1,
-                                y: 0,
-                                scale: isEntering ? 1.08 : 1,
-                              }}
-                              transition={{
-                                delay: enteringProfileId ? 0 : idx * 0.055,
-                                duration: 0.3,
-                                ease: [0.22, 1, 0.36, 1],
-                              }}
-                              whileHover={enteringProfileId ? undefined : { y: -4, scale: 1.06 }}
-                              whileTap={enteringProfileId ? undefined : { scale: 0.95 }}
-                              className="group relative flex flex-col items-center min-w-[78px] sm:min-w-[96px] focus:outline-none cursor-pointer disabled:cursor-default"
+                              style={{ animationDelay: `${idx * 55}ms` }}
+                              className={`group relative flex flex-col items-center min-w-[78px] sm:min-w-[96px] focus:outline-none cursor-pointer disabled:cursor-default playon-splash-bubble-in transition-[transform,opacity] duration-200 ${
+                                enteringProfileId
+                                  ? isEntering
+                                    ? 'scale-[1.08] opacity-100'
+                                    : 'opacity-35 scale-100'
+                                  : 'hover:-translate-y-1 hover:scale-[1.06] active:scale-95'
+                              }`}
                             >
                               <span className="relative flex items-center justify-center">
                                 {isEntering && (
@@ -854,7 +846,7 @@ export function PlayOnWelcomeSplash({
                                   Enfant
                                 </span>
                               )}
-                            </motion.button>
+                            </button>
                           );
                         })}
                       </div>
@@ -872,15 +864,12 @@ export function PlayOnWelcomeSplash({
                           <span>Gérer les profils</span>
                         </button>
                       )}
-                    </motion.div>
+                    </div>
                   )
                 ) : null}
-              </AnimatePresence>
             </div>
           </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        </div>
   );
 }
 

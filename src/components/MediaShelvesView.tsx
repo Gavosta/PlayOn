@@ -1231,8 +1231,8 @@ export function MediaShelvesView({
           key={shelf.id}
           className={
             isFeaturedShelf
-              ? 'relative space-y-4 overflow-hidden rounded-3xl border border-[#FB923C]/30 bg-gradient-to-br from-[#FB923C]/[0.16] via-[#261810]/85 to-[#0C1018] p-3.5 shadow-lg shadow-black/25 sm:space-y-5 sm:p-5'
-              : 'space-y-3'
+              ? 'playon-shelf-section relative space-y-4 overflow-hidden rounded-3xl border border-[#FB923C]/30 bg-gradient-to-br from-[#FB923C]/[0.16] via-[#261810]/85 to-[#0C1018] p-3.5 shadow-lg shadow-black/25 sm:space-y-5 sm:p-5'
+              : 'playon-shelf-section space-y-3'
           }
         >
           {isFeaturedShelf && (

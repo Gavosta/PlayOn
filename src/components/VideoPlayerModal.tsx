@@ -160,6 +160,7 @@ interface ClientCodecCaps {
   supportsAv1: boolean;
   isAppleWebKit: boolean;
   isAndroidOrFireTv: boolean;
+  isFireTvDevice: boolean;
 }
 
 function detectClientCodecCaps(): ClientCodecCaps {
@@ -172,13 +173,16 @@ function detectClientCodecCaps(): ClientCodecCaps {
       supportsAv1: false,
       isAppleWebKit: false,
       isAndroidOrFireTv: false,
+      isFireTvDevice: false,
     };
   }
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   const isNativeWebView =
     /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(ua);
+  const isFireTvDevice =
+    /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Silk|Fire TV/i.test(ua);
   const isAndroidOrFireTv =
-    /PlayOnFireTV|PlayOnAndroid|Android|\bAFT[A-Z0-9]*\b|Silk|Fire TV/i.test(ua);
+    isFireTvDevice || /PlayOnAndroid|Android/i.test(ua);
   const isAppleTouchMac =
     /Macintosh/i.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1;
   const isAppleWebKit =
@@ -213,6 +217,7 @@ function detectClientCodecCaps(): ClientCodecCaps {
     supportsAv1: !isNativeWebView && !isAppleWebKit && check('video/mp4; codecs="av01.0.04M.08"'),
     isAppleWebKit,
     isAndroidOrFireTv,
+    isFireTvDevice,
   };
 }
 
@@ -2555,7 +2560,7 @@ export function VideoPlayerModal({
   if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
   if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
   if (safeMode) streamParams.set('safe', '1');
-  if (clientCaps.isAndroidOrFireTv || safeMode || fallbackStep >= 1) {
+  if (clientCaps.isFireTvDevice || safeMode || fallbackStep >= 1) {
     streamParams.set('lite', '1');
   }
   if (transcodeStartSec > 0) {

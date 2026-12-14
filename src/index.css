@@ -482,6 +482,66 @@ html.playon-tv-perf .playon-update-icon-active {
   contain: layout style paint;
 }
 
+.playon-shelf-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
+@keyframes playon-splash-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes playon-splash-panel-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes playon-splash-bubble-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes playon-splash-pin-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-7px, 0, 0); }
+  40% { transform: translate3d(7px, 0, 0); }
+  60% { transform: translate3d(-5px, 0, 0); }
+  80% { transform: translate3d(5px, 0, 0); }
+}
+
+.playon-splash-fade-in {
+  animation: playon-splash-fade-in 200ms ease-out both;
+}
+
+.playon-splash-panel-in {
+  animation: playon-splash-panel-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.playon-splash-bubble-in {
+  animation: playon-splash-bubble-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.playon-splash-pin-shake {
+  animation: playon-splash-pin-shake 280ms ease-in-out both;
+}
+
 html.playon-tv-perf button:focus,
 html.playon-tv-perf a:focus,
 html.playon-tv-perf input:focus,

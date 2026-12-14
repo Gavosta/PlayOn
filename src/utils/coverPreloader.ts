@@ -1,6 +1,29 @@
-const MAX_TRACKED_URLS = 3000;
-const MAX_CONCURRENT_PRELOADS = 6;
-const MAX_BACKGROUND_QUEUE = 650;
+const MAX_TRACKED_URLS = 1500;
+
+interface NetworkInfoLike {
+  saveData?: boolean;
+  effectiveType?: string;
+}
+
+function getPreloadBudget(): { maxConcurrent: number; maxBackground: number } {
+  if (typeof navigator === 'undefined') {
+    return { maxConcurrent: 4, maxBackground: 60 };
+  }
+  const conn = (navigator as Navigator & { connection?: NetworkInfoLike }).connection;
+  if (conn?.saveData) {
+    return { maxConcurrent: 2, maxBackground: 0 };
+  }
+  const slowConn = conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g';
+  const lowMem = ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4) <= 2;
+  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  if (slowConn || lowMem) {
+    return { maxConcurrent: 2, maxBackground: 16 };
+  }
+  if (isMobileUa) {
+    return { maxConcurrent: 3, maxBackground: 32 };
+  }
+  return { maxConcurrent: 4, maxBackground: 72 };
+}
 
 const decodedCoverUrls = new Set<string>();
 const attemptedCoverUrls = new Set<string>();
@@ -109,14 +132,15 @@ function scheduleBackgroundPump(): void {
 
 function pumpPreloadQueues(): void {
   if (typeof window === 'undefined') return;
+  const { maxConcurrent } = getPreloadBudget();
 
-  while (activePreloads < MAX_CONCURRENT_PRELOADS) {
+  while (activePreloads < maxConcurrent) {
     let nextUrl: string | undefined;
     if (highPriorityQueue.length > 0) {
       nextUrl = highPriorityQueue.shift();
     } else if (backgroundQueue.length > 0) {
-      // Keep 2 slots free for urgent visible / high-priority requests
-      if (activePreloads >= MAX_CONCURRENT_PRELOADS - 2) break;
+      // Keep 1 slot free for urgent visible / high-priority requests
+      if (activePreloads >= Math.max(1, maxConcurrent - 1)) break;
       nextUrl = backgroundQueue.shift();
     }
 
@@ -138,7 +162,7 @@ function pumpPreloadQueues(): void {
     });
   }
 
-  if (backgroundQueue.length > 0 && activePreloads < MAX_CONCURRENT_PRELOADS - 2) {
+  if (backgroundQueue.length > 0 && activePreloads < Math.max(1, maxConcurrent - 1)) {
     scheduleBackgroundPump();
   }
 }
@@ -156,8 +180,10 @@ export function warmImmediateCoverUrls(urls: string[]): void {
   pumpPreloadQueues();
 }
 
-export function warmCoverUrls(urls: string[], priorityBatch = 36): void {
+export function warmCoverUrls(urls: string[], priorityBatch = 18): void {
   if (typeof window === 'undefined' || urls.length === 0) return;
+  const { maxBackground } = getPreloadBudget();
+  const cappedPriority = maxBackground === 0 ? Math.min(priorityBatch, 8) : Math.min(priorityBatch, 24);
 
   let addedHigh = 0;
   let addedBg = 0;
@@ -167,11 +193,11 @@ export function warmCoverUrls(urls: string[], priorityBatch = 36): void {
     if (!url || decodedCoverUrls.has(url) || attemptedCoverUrls.has(url) || queuedSet.has(url)) {
       continue;
     }
-    if (addedHigh < priorityBatch) {
+    if (addedHigh < cappedPriority) {
       queuedSet.add(url);
       highPriorityQueue.push(url);
       addedHigh += 1;
-    } else if (backgroundQueue.length + addedBg < MAX_BACKGROUND_QUEUE) {
+    } else if (backgroundQueue.length + addedBg < maxBackground) {
       queuedSet.add(url);
       backgroundQueue.push(url);
       addedBg += 1;

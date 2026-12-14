@@ -1,6 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import jsQR from 'jsqr';
-import QRCode from 'qrcode';
 import {
   Camera,
   Check,
@@ -111,15 +109,19 @@ export function QrCodeDisplay({
       setDataUrl('');
       return;
     }
-    QRCode.toDataURL(value, {
-      width: Math.max(240, size * 2),
-      margin: 2,
-      errorCorrectionLevel: 'M',
-      color: {
-        dark: '#090B10',
-        light: '#FFFFFF',
-      },
-    })
+    import('qrcode')
+      .then((mod) => {
+        const qrApi = (mod.default || mod) as typeof import('qrcode');
+        return qrApi.toDataURL(value, {
+          width: Math.max(240, size * 2),
+          margin: 2,
+          errorCorrectionLevel: 'M',
+          color: {
+            dark: '#090B10',
+            light: '#FFFFFF',
+          },
+        });
+      })
       .then((url) => {
         if (active) setDataUrl(url);
       })
@@ -163,8 +165,17 @@ export function QrCameraScanner({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const jsQrRef = useRef<typeof import('jsqr').default | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [scannerError, setScannerError] = useState('');
+
+  const loadJsQr = async () => {
+    if (jsQrRef.current) return jsQrRef.current;
+    const mod = await import('jsqr');
+    const fn = (mod.default || mod) as typeof import('jsqr').default;
+    jsQrRef.current = fn;
+    return fn;
+  };
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -191,14 +202,15 @@ export function QrCameraScanner({
       if (cancelled) return;
       const video = videoRef.current;
       const canvas = canvasRef.current;
-      if (video && canvas && video.readyState >= video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
+      const jsQrFn = jsQrRef.current;
+      if (video && canvas && jsQrFn && video.readyState >= video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
         canvas.width = video.videoWidth;
         canvas.height = video.videoHeight;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (ctx) {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
           const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const code = jsQR(imageData.data, imageData.width, imageData.height, {
+          const code = jsQrFn(imageData.data, imageData.width, imageData.height, {
             inversionAttempts: 'dontInvert',
           });
           if (code?.data) {
@@ -214,7 +226,11 @@ export function QrCameraScanner({
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    void loadJsQr().then(() => {
+      if (!cancelled) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    });
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
@@ -230,10 +246,13 @@ export function QrCameraScanner({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false,
-      });
+      const [stream] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        }),
+        loadJsQr(),
+      ]);
       streamRef.current = stream;
       setCameraActive(true);
       window.setTimeout(() => {
@@ -255,7 +274,10 @@ export function QrCameraScanner({
     if (!file) return;
     setScannerError('');
     try {
-      const bitmap = await createImageBitmap(file);
+      const [bitmap, jsQrFn] = await Promise.all([
+        createImageBitmap(file),
+        loadJsQr(),
+      ]);
       const canvas = document.createElement('canvas');
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
@@ -266,7 +288,7 @@ export function QrCameraScanner({
       }
       ctx.drawImage(bitmap, 0, 0);
       const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const code = jsQR(imgData.data, imgData.width, imgData.height, {
+      const code = jsQrFn(imgData.data, imgData.width, imgData.height, {
         inversionAttempts: 'attemptBoth',
       });
       if (!code?.data) {

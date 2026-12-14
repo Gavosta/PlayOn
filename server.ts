@@ -8,6 +8,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
   generateVAPIDKeys,
@@ -3548,6 +3549,148 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  });
+
+  // Lightweight gzip compression for JSON/HTML/JS/CSS/SVG responses (never touches video/audio streams or ranges)
+  app.use((req, res, next) => {
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (
+      req.method === 'HEAD' ||
+      req.headers.range ||
+      !/\bgzip\b/i.test(acceptEncoding) ||
+      req.path.startsWith('/api/stream/') ||
+      req.path.startsWith('/api/downloads/') ||
+      req.path.startsWith('/api/covers/')
+    ) {
+      next();
+      return;
+    }
+
+    const origWrite = res.write.bind(res) as Response['write'];
+    const origEnd = res.end.bind(res) as Response['end'];
+    let decided = false;
+    let gzipStream: zlib.Gzip | null = null;
+    let bufferedChunks: Buffer[] = [];
+    let bufferedBytes = 0;
+
+    const shouldCompressResponse = () => {
+      if (res.statusCode < 200 || res.statusCode >= 300 || res.statusCode === 204 || res.statusCode === 206) {
+        return false;
+      }
+      if (res.getHeader('content-encoding') || res.getHeader('content-range')) {
+        return false;
+      }
+      const cType = String(res.getHeader('content-type') || '');
+      if (!/^(?:text\/(?!event-stream)|application\/(?:json|javascript|ecmascript|manifest\+json)|image\/svg\+xml)/i.test(cType)) {
+        return false;
+      }
+      return true;
+    };
+
+    const startGzipStream = () => {
+      decided = true;
+      res.removeHeader('content-length');
+      res.setHeader('Content-Encoding', 'gzip');
+      const existingVary = String(res.getHeader('vary') || '');
+      if (!/\baccept-encoding\b/i.test(existingVary)) {
+        res.setHeader('Vary', existingVary ? `${existingVary}, Accept-Encoding` : 'Accept-Encoding');
+      }
+      const gz = zlib.createGzip({ level: 5 });
+      gzipStream = gz;
+      gz.on('data', (chunk: Buffer) => {
+        if (!res.destroyed && !res.writableEnded) {
+          origWrite(chunk);
+        }
+      });
+      gz.on('end', () => {
+        if (!res.destroyed && !res.writableEnded) {
+          origEnd();
+        }
+      });
+      gz.on('error', () => {
+        if (!res.destroyed && !res.writableEnded) {
+          origEnd();
+        }
+      });
+      res.once('close', () => {
+        gz.destroy();
+      });
+    };
+
+    const toBuffer = (chunk: unknown, encoding?: BufferEncoding): Buffer => {
+      if (Buffer.isBuffer(chunk)) return chunk;
+      if (typeof chunk === 'string') return Buffer.from(chunk, encoding || 'utf8');
+      if (chunk instanceof Uint8Array) return Buffer.from(chunk);
+      return Buffer.alloc(0);
+    };
+
+    res.write = ((chunk: unknown, encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void), cb?: (error: Error | null | undefined) => void) => {
+      const encoding = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
+      const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+      if (!decided) {
+        if (!shouldCompressResponse()) {
+          decided = true;
+          return origWrite(chunk as string, encoding as BufferEncoding, callback);
+        }
+        const buf = toBuffer(chunk, encoding);
+        bufferedChunks.push(buf);
+        bufferedBytes += buf.length;
+        if (bufferedBytes >= 1024) {
+          startGzipStream();
+          for (const queued of bufferedChunks) {
+            gzipStream!.write(queued);
+          }
+          bufferedChunks = [];
+          bufferedBytes = 0;
+        }
+        if (callback) callback(null);
+        return true;
+      }
+      if (gzipStream) {
+        return gzipStream.write(toBuffer(chunk, encoding), callback);
+      }
+      return origWrite(chunk as string, encoding as BufferEncoding, callback);
+    }) as Response['write'];
+
+    res.end = ((chunk?: unknown, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void) => {
+      const chunkIsCb = typeof chunk === 'function';
+      const encoding = !chunkIsCb && typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
+      const callback = chunkIsCb
+        ? (chunk as () => void)
+        : typeof encodingOrCb === 'function'
+          ? encodingOrCb
+          : cb;
+      const finalBuf = !chunkIsCb && chunk !== undefined && chunk !== null ? toBuffer(chunk, encoding) : null;
+
+      if (!decided) {
+        decided = true;
+        const totalSize = bufferedBytes + (finalBuf?.length ?? 0);
+        if (!shouldCompressResponse() || totalSize < 1024) {
+          if (bufferedChunks.length > 0) {
+            for (const queued of bufferedChunks) {
+              origWrite(queued);
+            }
+            bufferedChunks = [];
+          }
+          return finalBuf !== null ? origEnd(finalBuf, callback) : origEnd(callback);
+        }
+        startGzipStream();
+        for (const queued of bufferedChunks) {
+          gzipStream!.write(queued);
+        }
+        bufferedChunks = [];
+        if (callback) gzipStream!.once('end', callback);
+        return finalBuf !== null ? gzipStream!.end(finalBuf) : gzipStream!.end();
+      }
+
+      if (gzipStream) {
+        if (callback) gzipStream.once('end', callback);
+        return finalBuf !== null ? gzipStream.end(finalBuf) : gzipStream.end();
+      }
+      return finalBuf !== null ? origEnd(finalBuf, callback) : origEnd(callback);
+    }) as Response['end'];
+
     next();
   });
 
@@ -8136,7 +8279,7 @@ async function startServer() {
     const rawUa = String(req.headers['user-agent'] || '');
     const isLightweightClient =
       req.query.lite === '1' ||
-      /PlayOnFireTV|PlayOnAndroid|\bAFT[A-Z0-9]*\b|Silk|Fire TV/i.test(rawUa);
+      /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Silk|Fire TV/i.test(rawUa);
 
     const effectiveQuality: TranscodeQuality =
       requestedQuality === 'original' && item.mediaKind === 'audio' && (autoTranscodeNeeded || forceSafeCpu)
@@ -10920,6 +11063,8 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })

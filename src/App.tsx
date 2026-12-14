@@ -29,7 +29,6 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { AuthGatePanel } from './components/AuthGatePanel';
 import { AnnouncementBanner } from './components/AnnouncementBanner';
 import type { CreateWatchPartyOptions } from './components/CastView';
 import { PlayOnUpdateIcon, PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
@@ -123,6 +122,10 @@ import {
   getInstalledClientAppInfo,
 } from './utils/clientVersion';
 
+const LazyAuthGatePanel = lazy(async () => {
+  const module = await import('./components/AuthGatePanel');
+  return { default: module.AuthGatePanel };
+});
 const LazyCastView = lazy(async () => {
   const module = await import('./components/CastView');
   return { default: module.CastView };
@@ -197,6 +200,14 @@ function DeferredMediaPosterCard(props: ComponentProps<typeof LazyMediaPosterCar
       fallback={<div aria-hidden="true" className="aspect-[2/3] rounded-xl bg-[#11151E] animate-pulse" />}
     >
       <LazyMediaPosterCard {...props} />
+    </Suspense>
+  );
+}
+
+function DeferredAuthGatePanel(props: ComponentProps<typeof LazyAuthGatePanel>) {
+  return (
+    <Suspense fallback={<AppChunkFallback label="Chargement de la connexion…" />}>
+      <LazyAuthGatePanel {...props} />
     </Suspense>
   );
 }
@@ -2037,7 +2048,7 @@ export default function App() {
         {isBlockedByAuthGate ? (
           <div className="min-h-[100dvh] bg-[#090B10] text-[#F4F5F7] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6 flex items-center justify-center">
             <div className="w-full max-w-md space-y-4">
-              <AuthGatePanel
+              <DeferredAuthGatePanel
                 hasAdmin={authState.hasAdmin}
                 allowSelfRegistration={authState.allowSelfRegistration}
                 requireInviteCode={authState.requireInviteCode}
@@ -2141,7 +2152,7 @@ export default function App() {
           </header>
           <main className="flex-1 flex items-center justify-center pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] py-8">
             <div className="w-full max-w-md">
-              <AuthGatePanel
+              <DeferredAuthGatePanel
                 hasAdmin={false}
                 allowSelfRegistration={false}
                 forceClaimOnly={true}
@@ -2309,7 +2320,7 @@ export default function App() {
               >
                 <X className="w-5 h-5" />
               </button>
-              <AuthGatePanel
+              <DeferredAuthGatePanel
                 hasAdmin={authState.hasAdmin}
                 allowSelfRegistration={authState.allowSelfRegistration}
                 requireInviteCode={authState.requireInviteCode}
@@ -2542,7 +2553,7 @@ export default function App() {
         (activeTab === 'home' ||
           activeTab === 'discover' ||
           activeTab === 'cast') ? (
-          <AuthGatePanel
+          <DeferredAuthGatePanel
             hasAdmin={authState.hasAdmin}
             allowSelfRegistration={authState.allowSelfRegistration}
             requireInviteCode={authState.requireInviteCode}
@@ -3274,7 +3285,7 @@ export default function App() {
             >
               <X className="w-5 h-5" />
             </button>
-            <AuthGatePanel
+            <DeferredAuthGatePanel
               hasAdmin={authState.hasAdmin}
               allowSelfRegistration={authState.allowSelfRegistration}
               requireInviteCode={authState.requireInviteCode}
