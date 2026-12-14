@@ -263,6 +263,7 @@ export function HostRemoteUpdateCard({
                 version?: string;
                 pid?: number;
                 startedAt?: number;
+                uiReady?: boolean;
               };
               const elapsed = Date.now() - startedAt;
               const hasNewBoot = Boolean(
@@ -286,19 +287,25 @@ export function HostRemoteUpdateCard({
                       (baseline.version !== cleanTargetVer || sawOffline || hasNewBoot)
                     : sawOffline || hasNewBoot;
 
-              if (versionMatched) {
-                setPhase('done');
-                setMessage(
-                  mode === 'restart'
-                    ? `Serveur Host redémarré avec succès${health.version ? ` (v${health.version})` : ''}.`
-                    : `Mise à jour ${health.version ? `v${health.version}` : targetVersionLabel} appliquée et serveur redémarré.`
-                );
-                await checkUpdates(true);
-                await onUpdated?.();
-                setTimeout(() => {
-                  window.location.reload();
-                }, 900);
-                return;
+              if (versionMatched && health.uiReady !== false) {
+                const uiProbe = await fetch(`/?mode=host&ts=${Date.now()}`, {
+                  method: 'HEAD',
+                  cache: 'no-store',
+                }).catch(() => null);
+                if (uiProbe?.ok) {
+                  setPhase('done');
+                  setMessage(
+                    mode === 'restart'
+                      ? `Serveur Host redémarré avec succès${health.version ? ` (v${health.version})` : ''}.`
+                      : `Mise à jour ${health.version ? `v${health.version}` : targetVersionLabel} appliquée et serveur redémarré.`
+                  );
+                  await checkUpdates(true);
+                  await onUpdated?.();
+                  setTimeout(() => {
+                    window.location.reload();
+                  }, 900);
+                  return;
+                }
               }
 
               if (

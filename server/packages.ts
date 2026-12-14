@@ -1014,13 +1014,14 @@ namespace PlayOnHostAdmin
 
             string runningVer = "";
             int runningPid = 0;
-            if (ProbeHealthInfoSync(out runningVer, out runningPid))
+            bool runningUiReady = true;
+            if (ProbeHealthInfoSync(out runningVer, out runningPid, out runningUiReady))
             {
                 if (string.Equals(runningVer, "${RELEASE_VERSION}", StringComparison.OrdinalIgnoreCase))
                 {
                     attachedExisting = true;
                     SetServerReadyState("Serveur Hote v${RELEASE_VERSION} deja actif sur http://localhost:3000.");
-                    if (autoOpenBrowserPending)
+                    if (autoOpenBrowserPending && runningUiReady && ProbeRootPageReadySync("http://127.0.0.1:3000/"))
                     {
                         autoOpenBrowserPending = false;
                         OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
@@ -1099,12 +1100,12 @@ namespace PlayOnHostAdmin
 
         static void OpenApplicationFromTray()
         {
-            if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
+            if (ProbeHealthUrlSync("http://localhost:3000/api/health") && ProbeRootPageReadySync("http://localhost:3000/"))
             {
                 OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
                 HideToTray();
             }
-            else if (serverReady || ProbeHealthSync())
+            else if ((serverReady || ProbeHealthSync()) && ProbeRootPageReadySync("http://127.0.0.1:3000/"))
             {
                 OpenAdminBrowser("http://127.0.0.1:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
                 HideToTray();
@@ -1194,19 +1195,19 @@ namespace PlayOnHostAdmin
 
         static void OpenAdminConsoleFromUi()
         {
-            if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
+            if (ProbeHealthUrlSync("http://localhost:3000/api/health") && ProbeRootPageReadySync("http://localhost:3000/"))
             {
                 OpenAdminBrowser("http://localhost:3000/?mode=host");
                 HideToTray();
             }
-            else if (serverReady || ProbeHealthSync())
+            else if ((serverReady || ProbeHealthSync()) && ProbeRootPageReadySync("http://127.0.0.1:3000/"))
             {
                 OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
                 HideToTray();
             }
             else
             {
-                MessageBox.Show("Le serveur PlayOn demarre encore ou a rencontre une erreur. Consultez les logs pour plus de details.", "PlayOn Host Admin");
+                MessageBox.Show("Le serveur PlayOn demarre encore ou finalise son interface web. Reessayez dans quelques secondes ou consultez les logs.", "PlayOn Host Admin");
             }
         }
 
@@ -1258,7 +1259,29 @@ namespace PlayOnHostAdmin
                 using (var wc = new TimeoutWebClient(1500))
                 {
                     string h = wc.DownloadString(healthUrl);
-                    return h.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0;
+                    return h.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                           h.IndexOf("\\"uiReady\\":false", StringComparison.OrdinalIgnoreCase) < 0;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static bool ProbeRootPageReadySync(string rootUrl)
+        {
+            try
+            {
+                var req = WebRequest.Create(rootUrl) as HttpWebRequest;
+                if (req == null) return false;
+                req.Method = "HEAD";
+                req.Timeout = 1500;
+                req.ReadWriteTimeout = 1500;
+                req.AllowAutoRedirect = true;
+                using (var resp = req.GetResponse() as HttpWebResponse)
+                {
+                    return resp != null && resp.StatusCode == HttpStatusCode.OK;
                 }
             }
             catch
@@ -1269,8 +1292,15 @@ namespace PlayOnHostAdmin
 
         static bool ProbeHealthInfoSync(out string version, out int pid)
         {
+            bool uiReady;
+            return ProbeHealthInfoSync(out version, out pid, out uiReady);
+        }
+
+        static bool ProbeHealthInfoSync(out string version, out int pid, out bool uiReady)
+        {
             version = "";
             pid = 0;
+            uiReady = true;
             try
             {
                 using (var wc = new TimeoutWebClient(800))
@@ -1279,6 +1309,7 @@ namespace PlayOnHostAdmin
                     if (h.IndexOf("ok", StringComparison.OrdinalIgnoreCase) < 0) return false;
                     version = ExtractJsonString(h, "version");
                     pid = ExtractJsonInt(h, "pid");
+                    uiReady = h.IndexOf("\\"uiReady\\":false", StringComparison.OrdinalIgnoreCase) < 0;
                     return true;
                 }
             }
@@ -1721,7 +1752,8 @@ namespace PlayOnHostAdmin
 
                     string runningVer;
                     int runningPid;
-                    if (!ProbeHealthInfoSync(out runningVer, out runningPid))
+                    bool runningUiReady;
+                    if (!ProbeHealthInfoSync(out runningVer, out runningPid, out runningUiReady))
                     {
                         return;
                     }
@@ -1753,13 +1785,20 @@ namespace PlayOnHostAdmin
                         CheckAndInstallHostUpdateSync(true);
                     }
 
-                    bool shouldAutoOpen = autoOpenBrowserPending;
+                    bool uiReadyNow = runningUiReady && ProbeRootPageReadySync("http://127.0.0.1:3000/");
+                    bool shouldAutoOpen = autoOpenBrowserPending && uiReadyNow;
                     if (shouldAutoOpen) autoOpenBrowserPending = false;
 
                     if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
                     mainForm.BeginInvoke((Action)(() => {
                         if (!isUpdating)
                         {
+                            if (!uiReadyNow)
+                            {
+                                statusLabel.ForeColor = Color.FromArgb(251, 146, 60);
+                                statusLabel.Text = "Serveur demarre · verification de l'interface web PlayOn...";
+                                return;
+                            }
                             if (!string.IsNullOrEmpty(ext))
                             {
                                 urlBox.Text = ext;
@@ -2615,10 +2654,6 @@ Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
-Type: filesandordirs; Name: "{app}\\dist"
-Type: filesandordirs; Name: "{app}\\public"
-Type: files; Name: "{app}\\server.mjs"
-Type: files; Name: "{app}\\PlayOn-Host-Admin.exe"
 Type: files; Name: "{autodesktop}\\PlayOn Host Admin.lnk"
 Type: files; Name: "{userdesktop}\\PlayOn Host Admin.lnk"
 Type: files; Name: "{userprograms}\\PlayOn Host Admin.lnk"

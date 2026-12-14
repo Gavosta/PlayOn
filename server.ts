@@ -167,23 +167,97 @@ const cliPortArg = (() => {
   return null;
 })();
 const PORT = cliPortArg ?? Number(process.env.PLAYON_PORT || process.env.PORT || 3000);
+const SERVER_MODULE_DIR = (() => {
+  try {
+    return path.dirname(fileURLToPath(import.meta.url));
+  } catch {
+    return '';
+  }
+})();
+
 const APP_ROOT = (() => {
+  const candidates = [
+    process.env.PLAYON_HOST_APP_DIR ? path.resolve(process.env.PLAYON_HOST_APP_DIR) : '',
+    SERVER_MODULE_DIR,
+    process.cwd(),
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    try {
+      if (
+        fs.existsSync(dir) &&
+        (fs.existsSync(path.join(dir, 'dist', 'index.html')) ||
+          fs.existsSync(path.join(dir, 'package.json')))
+      ) {
+        return dir;
+      }
+    } catch {
+      // Ignore unreadable candidate
+    }
+  }
   if (process.env.PLAYON_HOST_APP_DIR && fs.existsSync(process.env.PLAYON_HOST_APP_DIR)) {
     return path.resolve(process.env.PLAYON_HOST_APP_DIR);
   }
-  try {
-    const dir = path.dirname(fileURLToPath(import.meta.url));
-    if (
-      fs.existsSync(path.join(dir, 'package.json')) ||
-      fs.existsSync(path.join(dir, 'dist', 'index.html'))
-    ) {
-      return dir;
-    }
-  } catch {
-    // Fallback to cwd
-  }
-  return process.cwd();
+  return SERVER_MODULE_DIR || process.cwd();
 })();
+
+function resolvePrebuiltDistDir(): string | null {
+  const candidates = [
+    path.resolve(APP_ROOT, 'dist'),
+    ...(SERVER_MODULE_DIR ? [path.resolve(SERVER_MODULE_DIR, 'dist')] : []),
+    path.resolve(process.cwd(), 'dist'),
+    ...(process.platform === 'win32' && process.env.LOCALAPPDATA
+      ? [path.resolve(process.env.LOCALAPPDATA, 'PlayOnHostAdmin', 'dist')]
+      : []),
+  ];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    try {
+      if (fs.existsSync(path.join(candidate, 'index.html'))) {
+        return candidate;
+      }
+    } catch {
+      // Ignore unreadable candidate
+    }
+  }
+  return null;
+}
+
+function sendMissingUiRecoveryPage(res: Response): void {
+  res
+    .status(503)
+    .setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+    .setHeader('Pragma', 'no-cache')
+    .setHeader('Expires', '0')
+    .setHeader('Content-Type', 'text/html; charset=utf-8')
+    .send(`<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PlayOn — Finalisation en cours</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #090b10; color: #f4f5f7; font-family: system-ui, -apple-system, Segoe UI, sans-serif; padding: 24px; }
+    .card { max-width: 460px; width: 100%; background: #11151e; border: 1px solid #262c3a; border-radius: 16px; padding: 28px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.5); }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: rgba(251,146,60,0.14); color: #fb923c; font-size: 12px; font-weight: 700; margin-bottom: 14px; }
+    h1 { margin: 0 0 10px; font-size: 20px; }
+    p { margin: 0 0 20px; color: #9aa3b2; font-size: 14px; line-height: 1.5; }
+    button { background: #fb923c; color: #090b10; border: 0; border-radius: 10px; padding: 10px 18px; font-weight: 700; font-size: 14px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">PlayOn Host Admin</div>
+    <h1>Finalisation de la mise à jour…</h1>
+    <p>Le serveur a redémarré et termine la préparation de l’interface web. Cette page se rechargera automatiquement dans quelques instants.</p>
+    <button type="button" onclick="window.location.reload()">Recharger maintenant</button>
+  </div>
+  <script>setTimeout(function(){ window.location.reload(); }, 2500);</script>
+</body>
+</html>`);
+}
 
 function getWindowsPowerShellExe(): string {
   const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
@@ -3267,6 +3341,7 @@ async function startServer() {
   httpServer.keepAliveTimeout = 65_000;
   let shuttingDown = false;
   let viteServer: { close: () => Promise<void> } | null = null;
+  let serverUiUsesViteDev = false;
   let releasingServerPromise: Promise<void> | null = null;
 
   async function releaseServerResourcesForExit(): Promise<void> {
@@ -3971,6 +4046,7 @@ async function startServer() {
       hostOs: detectHostOs(),
       startedAt: SERVER_STARTED_AT,
       startedAtIso: SERVER_STARTED_ISO,
+      uiReady: serverUiUsesViteDev || Boolean(resolvePrebuiltDistDir()),
     });
   });
 
@@ -11154,18 +11230,18 @@ async function startServer() {
     }
   );
 
-  const prebuiltDistDir = fs.existsSync(path.resolve(APP_ROOT, 'dist', 'index.html'))
-    ? path.resolve(APP_ROOT, 'dist')
-    : fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html'))
-      ? path.resolve(process.cwd(), 'dist')
-      : null;
+  const prebuiltDistDir = resolvePrebuiltDistDir();
   const hasVitePackage =
     fs.existsSync(path.resolve(APP_ROOT, 'node_modules', 'vite', 'package.json')) ||
+    (SERVER_MODULE_DIR
+      ? fs.existsSync(path.resolve(SERVER_MODULE_DIR, 'node_modules', 'vite', 'package.json'))
+      : false) ||
     fs.existsSync(path.resolve(process.cwd(), 'node_modules', 'vite', 'package.json'));
   const shouldUseViteDev =
     process.env.NODE_ENV !== 'production' && (hasVitePackage || !prebuiltDistDir);
 
   if (shouldUseViteDev) {
+    serverUiUsesViteDev = true;
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -11250,15 +11326,8 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = prebuiltDistDir || path.resolve(APP_ROOT, 'dist');
-    const srcAssetsDir = fs.existsSync(path.resolve(APP_ROOT, 'src', 'assets'))
-      ? path.resolve(APP_ROOT, 'src', 'assets')
-      : path.resolve(process.cwd(), 'src', 'assets');
-    if (fs.existsSync(srcAssetsDir)) {
-      app.use('/src/assets', express.static(srcAssetsDir));
-    }
-    app.use(
-      express.static(distDir, {
+    const createDistStaticMiddleware = (targetDir: string) =>
+      express.static(targetDir, {
         setHeaders: (res, filePath) => {
           const base = path.basename(filePath).toLowerCase();
           if (
@@ -11274,8 +11343,26 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
-      })
-    );
+      });
+
+    let activeDistDir = prebuiltDistDir || path.resolve(APP_ROOT, 'dist');
+    let activeStaticHandler = createDistStaticMiddleware(activeDistDir);
+    const srcAssetsDir = [
+      path.resolve(APP_ROOT, 'src', 'assets'),
+      ...(SERVER_MODULE_DIR ? [path.resolve(SERVER_MODULE_DIR, 'src', 'assets')] : []),
+      path.resolve(process.cwd(), 'src', 'assets'),
+    ].find((dir) => fs.existsSync(dir));
+    if (srcAssetsDir) {
+      app.use('/src/assets', express.static(srcAssetsDir));
+    }
+    app.use((req, res, next) => {
+      const resolved = resolvePrebuiltDistDir();
+      if (resolved && resolved !== activeDistDir) {
+        activeDistDir = resolved;
+        activeStaticHandler = createDistStaticMiddleware(activeDistDir);
+      }
+      activeStaticHandler(req, res, next);
+    });
     app.use(['/assets', '/src'], (_req, res) => {
       res.status(404).setHeader('Cache-Control', 'no-store').type('text/plain').send('Asset not found');
     });
@@ -11288,10 +11375,20 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
         res.status(404).json({ error: 'Endpoint introuvable.' });
         return;
       }
+      const currentDistDir = resolvePrebuiltDistDir() || activeDistDir;
+      const indexHtmlPath = path.join(currentDistDir, 'index.html');
+      if (!fs.existsSync(indexHtmlPath)) {
+        sendMissingUiRecoveryPage(res);
+        return;
+      }
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(indexHtmlPath, (err) => {
+        if (err && !res.headersSent) {
+          sendMissingUiRecoveryPage(res);
+        }
+      });
     });
   }
 

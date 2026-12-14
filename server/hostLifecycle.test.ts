@@ -28,6 +28,8 @@ describe('server hostLifecycle scripts', () => {
     assert.ok(!/\b(msedge|chrome|brave|firefox)\b/i.test(script));
     assert.ok(script.includes('PlayOn-Host-Remote-Update.request'));
     assert.ok(script.includes('PlayOn-Host-Remote-Restart.request'));
+    assert.ok(script.includes(".TrimEnd('\\')"));
+    assert.ok(script.includes('dist\\index.html'));
     assert.ok(script.indexOf('PlayOn-Host-Admin') < script.indexOf('$ServerPid -gt 0'));
   });
 

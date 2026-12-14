@@ -214,7 +214,26 @@ export function UpdateModal({
     }
   };
 
-  const waitForServerRestartAndReload = async () => {
+  const readServerHealthBaseline = async (): Promise<{
+    version?: string;
+    pid?: number;
+    startedAt?: number;
+  }> => {
+    try {
+      const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) {
+        return (await res.json()) as { version?: string; pid?: number; startedAt?: number };
+      }
+    } catch {
+      // Ignore baseline probe failure
+    }
+    return {};
+  };
+
+  const waitForServerRestartAndReload = async (
+    baseline: { version?: string; pid?: number; startedAt?: number } = {},
+    targetVersion = latestVersion
+  ) => {
     setApplyPhase('reloading');
     setApplyProgress(100);
     setApplyMessage(
@@ -222,29 +241,56 @@ export function UpdateModal({
     );
 
     const startedAt = Date.now();
+    let sawOffline = false;
+    const cleanTargetVer = (targetVersion || '').replace(/^v/i, '');
     // Wait briefly so the old process stops cleanly before probing health
     await new Promise((resolve) => setTimeout(resolve, 2500));
 
-    while (Date.now() - startedAt < 55_000) {
+    while (Date.now() - startedAt < 140_000) {
       try {
         const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
         if (res.ok) {
-          const health = (await res.json()) as { version?: string };
-          const elapsed = Date.now() - startedAt;
-          if (!health.version || health.version === latestVersion || elapsed > 30_000) {
-            setApplyPhase('done');
-            setApplyMessage(`Mise à jour v${health.version || latestVersion} installée. Rechargement de PlayOn...`);
-            await purgeClientCaches();
-            setTimeout(() => {
-              window.location.reload();
-            }, 500);
-            return;
+          const health = (await res.json()) as {
+            version?: string;
+            pid?: number;
+            startedAt?: number;
+            uiReady?: boolean;
+          };
+          const hasNewBoot = Boolean(
+            (baseline.startedAt &&
+              typeof health.startedAt === 'number' &&
+              health.startedAt !== baseline.startedAt) ||
+              (baseline.pid && typeof health.pid === 'number' && health.pid !== baseline.pid)
+          );
+          const versionMatched = cleanTargetVer
+            ? health.version === cleanTargetVer &&
+              (baseline.version !== cleanTargetVer || sawOffline || hasNewBoot)
+            : sawOffline || hasNewBoot;
+
+          if (versionMatched && health.uiReady !== false) {
+            const uiProbe = await fetch(`/?mode=host&ts=${Date.now()}`, {
+              method: 'HEAD',
+              cache: 'no-store',
+            }).catch(() => null);
+            if (uiProbe?.ok) {
+              setApplyPhase('done');
+              setApplyMessage(
+                `Mise à jour v${health.version || cleanTargetVer || latestVersion} installée. Rechargement de PlayOn...`
+              );
+              await purgeClientCaches();
+              setTimeout(() => {
+                window.location.reload();
+              }, 500);
+              return;
+            }
           }
+        } else {
+          sawOffline = true;
         }
       } catch {
-        // Server still restarting during Inno Setup update
+        sawOffline = true;
       }
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await new Promise((resolve) => setTimeout(resolve, 1300));
     }
 
     setApplying(false);
@@ -471,6 +517,7 @@ export function UpdateModal({
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const healthBaseline = await readServerHealthBaseline();
 
       let applyRes: Response | null = null;
       let initial: UpdateApplyStatusResponse | null = null;
@@ -615,7 +662,7 @@ export function UpdateModal({
             consecutiveFailures += 1;
             const stillUp = lastKnownProgress < 85 ? await isServerReachable() : false;
             if (!stillUp && (lastKnownProgress >= 85 || consecutiveFailures >= 4)) {
-              await waitForServerRestartAndReload();
+              await waitForServerRestartAndReload(healthBaseline, liveLatestVersion);
               return;
             }
             if (consecutiveFailures >= 6) {
@@ -635,7 +682,7 @@ export function UpdateModal({
           setApplyMessage(statusJson.message || 'Mise à jour en cours...');
 
           if (statusJson.state === 'installing') {
-            await waitForServerRestartAndReload();
+            await waitForServerRestartAndReload(healthBaseline, statusJson.version || liveLatestVersion);
             return;
           }
           if (statusJson.state === 'error') {
@@ -654,7 +701,7 @@ export function UpdateModal({
           consecutiveFailures += 1;
           const stillUp = lastKnownProgress < 85 ? await isServerReachable() : false;
           if (!stillUp && (lastKnownProgress >= 85 || consecutiveFailures >= 3)) {
-            await waitForServerRestartAndReload();
+            await waitForServerRestartAndReload(healthBaseline, liveLatestVersion);
             return;
           }
           if (consecutiveFailures >= 6) {

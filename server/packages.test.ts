@@ -83,11 +83,15 @@ describe('Windows Host Admin package', () => {
     assert.match(hostSource, /releases\/expanded_assets\//);
     assert.match(hostSource, /\[UpdateCheck-ERR\]/);
 
-    // Inno Setup & pre-update scripts wait for port release and clear signal files
+    // Inno Setup & pre-update scripts wait for port release, clear signal files, and never pre-delete dist/server files
     assert.match(issSource, /StartsWith\(\$appDir/);
     assert.match(issSource, /PlayOn-Host-Remote-Update\.request/);
     assert.match(issSource, /function InitializeSetup\(\): Boolean;\s*\nbegin\s*\n\s*KillPlayOnHostProcesses\(False\);/);
     assert.match(issSource, /function PrepareToInstall\(var NeedsRestart: Boolean\): String;\s*\nbegin\s*\n\s*Result := '';\s*\n\s*KillPlayOnHostProcesses\(True\);/);
+    assert.doesNotMatch(issSource, /Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\dist"/);
+    assert.doesNotMatch(issSource, /Type:\s*files;\s*Name:\s*"\{app\}\\server\.mjs"/);
+    assert.match(hostSource, /static bool ProbeRootPageReadySync\(string rootUrl\)/);
+    assert.match(hostSource, /ProbeRootPageReadySync\("http:\/\/127\.0\.0\.1:3000\/"\)/);
     assert.match(preUpdateSource, /PlayOn-InnoSetup-PreUpdate\.log/);
     assert.match(startPs1, /Length -gt 1024/);
   });
