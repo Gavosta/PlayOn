@@ -338,7 +338,7 @@ jobs:
 
   build-macos-client:
     needs: prepare-release-sources
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 25
     permissions:
       contents: read
@@ -398,7 +398,7 @@ jobs:
       - prepare-release-sources
       - build-macos-client
     if: ${{ always() && !cancelled() && needs.prepare-release-sources.result == 'success' && needs.build-macos-client.result != 'success' }}
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 25
     permissions:
       contents: read
