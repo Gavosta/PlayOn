@@ -61,6 +61,7 @@ import {
   compareSemverClient,
   getInstalledClientAppInfo,
 } from '../utils/clientVersion';
+import { handleTvVerticalKeyDown } from '../utils/tvRemoteNavigation';
 
 const TV_DIRECT_CONTAINER_EXTS = [
   '.mp4',
@@ -252,6 +253,10 @@ export function TvReceiverScreen({
 
   const tvCodecCaps = useMemo(() => detectTvCodecCaps(), []);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const tvRangeInputRef = useRef<HTMLInputElement | null>(null);
+  const tvProgressFillRef = useRef<HTMLDivElement | null>(null);
+  const tvCurrentTimeTextRef = useRef<HTMLSpanElement | null>(null);
+  const tvDurationTextRef = useRef<HTMLSpanElement | null>(null);
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
   const authTokenRef = useRef(authToken);
@@ -266,6 +271,10 @@ export function TvReceiverScreen({
   localMediaIdRef.current = localMedia?.id ?? null;
   const durationRef = useRef(duration);
   durationRef.current = duration;
+  const transcodeStartSecRef = useRef(transcodeStartSec);
+  transcodeStartSecRef.current = transcodeStartSec;
+  const scrubTimeRef = useRef<number | null>(scrubTime);
+  scrubTimeRef.current = scrubTime;
   const playbackOriginRef = useRef<'local' | 'cast' | null>(null);
   const lastAppliedCastUpdatedAtRef = useRef<number>(0);
   const pendingStartPosRef = useRef<number | null>(null);
@@ -275,9 +284,13 @@ export function TvReceiverScreen({
   const [retryNonce, setRetryNonce] = useState(0);
   const lastTvSyncRef = useRef<number>(0);
   const lastLocalProgressCommitRef = useRef<number>(0);
+  const lastUiSyncMsRef = useRef<number>(0);
   const lastTvUpdatedAtRef = useRef<number>(0);
   const flushedTvMediaIdRef = useRef<string>('');
   const isTvStoppingRef = useRef<boolean>(false);
+  const seekLockUntilRef = useRef<number>(0);
+  const internalReloadingRef = useRef<boolean>(false);
+  const needsTranscodeStreamRef = useRef<boolean>(false);
   const lastTvPlaybackByMediaRef = useRef<
     Record<string, { media: MediaItem; posSec: number; durSec: number; ended: boolean }>
   >({});
@@ -287,27 +300,40 @@ export function TvReceiverScreen({
   const knownDuration =
     localMedia && localMedia.durationSec > 0 ? localMedia.durationSec : probedDurationSec;
 
+  const getTvElementTranscodeOffset = useCallback((el: HTMLVideoElement | null) => {
+    if (el) {
+      const attr = el.getAttribute('data-transcode-start');
+      if (attr !== null) {
+        const parsed = Number(attr);
+        if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+      }
+    }
+    return isLiveTranscodeRef.current ? transcodeStartSecRef.current : 0;
+  }, []);
+
   const getActualCurrentTime = useCallback(() => {
     const el = videoRef.current;
     const raw = el && Number.isFinite(el.currentTime) ? el.currentTime : 0;
-    const offset = isLiveTranscodeRef.current ? transcodeStartSec : 0;
+    const offset = getTvElementTranscodeOffset(el);
     const total = offset + raw;
-    const maxDur = duration > 0 ? duration : knownDuration;
+    const maxDur = durationRef.current > 0 ? durationRef.current : knownDuration;
     return maxDur > 0 ? Math.min(total, maxDur) : total;
-  }, [duration, knownDuration, transcodeStartSec]);
+  }, [getTvElementTranscodeOffset, knownDuration]);
 
   const getEffectiveDuration = useCallback(() => {
     const el = videoRef.current;
     const nativeDur = el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-    if (isLiveTranscodeRef.current) {
+    const offset = getTvElementTranscodeOffset(el);
+    if (isLiveTranscodeRef.current || offset > 0) {
       if (knownDuration > 0) return knownDuration;
-      if (nativeDur > 0) return transcodeStartSec + nativeDur;
-      return duration > 0 ? duration : 0;
+      if (durationRef.current > 0) return durationRef.current;
+      if (nativeDur > 0) return offset + nativeDur;
+      return 0;
     }
     if (nativeDur > 0) return nativeDur;
     if (knownDuration > 0) return knownDuration;
-    return duration > 0 ? duration : 0;
-  }, [duration, knownDuration, transcodeStartSec]);
+    return durationRef.current > 0 ? durationRef.current : 0;
+  }, [getTvElementTranscodeOffset, knownDuration]);
 
   const startLocalTvPlayback = useCallback(
     (item: MediaItem, startFromBeginning = false) => {
@@ -378,6 +404,9 @@ export function TvReceiverScreen({
     setQualityOpen(false);
     setScrubTime(null);
     isTvStoppingRef.current = false;
+    internalReloadingRef.current = false;
+    seekLockUntilRef.current = 0;
+    lastUiSyncMsRef.current = 0;
     flushedTvMediaIdRef.current = '';
     hasMediaStartedRef.current = false;
     userPausedRef.current = false;
@@ -714,15 +743,32 @@ export function TvReceiverScreen({
       if (!el || !localMedia) return;
       const maxDur = getEffectiveDuration();
       const clamped = Math.max(0, maxDur > 0 ? Math.min(targetSec, maxDur) : targetSec);
+      const currentOffset = getTvElementTranscodeOffset(el);
+
+      if (tvCurrentTimeTextRef.current) {
+        tvCurrentTimeTextRef.current.textContent = formatPlayerTime(clamped);
+      }
+      if (tvRangeInputRef.current) {
+        const sliderLimit = maxDur > 0 ? maxDur : Math.max(clamped, 1);
+        tvRangeInputRef.current.max = String(sliderLimit);
+        tvRangeInputRef.current.value = String(Math.min(clamped, sliderLimit));
+      }
+      if (tvProgressFillRef.current) {
+        const sliderLimit = maxDur > 0 ? maxDur : Math.max(clamped, 1);
+        tvProgressFillRef.current.style.width = `${
+          sliderLimit > 0 ? Math.max(0, Math.min(100, (clamped / sliderLimit) * 100)) : 0
+        }%`;
+      }
       setCurrentTime(clamped);
       syncTvProgress(localMedia, clamped, maxDur, true);
 
-      if (!isLiveTranscodeRef.current) {
+      if (!isLiveTranscodeRef.current && currentOffset === 0) {
+        seekLockUntilRef.current = Date.now() + 850;
         el.currentTime = clamped;
         return;
       }
 
-      const localTarget = clamped - transcodeStartSec;
+      const localTarget = clamped - currentOffset;
       let insideSeekable = false;
       if (localTarget >= 0) {
         try {
@@ -738,12 +784,15 @@ export function TvReceiverScreen({
       }
 
       if (insideSeekable) {
+        seekLockUntilRef.current = Date.now() + 850;
         el.currentTime = localTarget;
       } else {
+        seekLockUntilRef.current = Date.now() + 1800;
+        internalReloadingRef.current = true;
         setTranscodeStartSec(Math.floor(clamped));
       }
     },
-    [getEffectiveDuration, localMedia, syncTvProgress, transcodeStartSec]
+    [getEffectiveDuration, getTvElementTranscodeOffset, localMedia, syncTvProgress]
   );
 
   const tvSeekHelperRef = useRef(handleSeekTv);
@@ -917,6 +966,63 @@ export function TvReceiverScreen({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [attemptTvPlayback, handleStopTvPlayback, localMedia?.id]);
 
+  // Smooth rAF sync for TV progress bar without spamming React state updates
+  useEffect(() => {
+    if (!localMedia || !isPlaying) return;
+    let rafId = 0;
+    let lastReactSyncMs = 0;
+    const tick = (nowMs: number) => {
+      const el = videoRef.current;
+      if (
+        el &&
+        !pointerScrubbingRef.current &&
+        scrubTimeRef.current === null &&
+        !internalReloadingRef.current &&
+        Date.now() >= seekLockUntilRef.current
+      ) {
+        const pos = getActualCurrentTime();
+        const dur = getEffectiveDuration();
+        const maxSlider = dur > 0 ? dur : Math.max(pos, 1);
+        const pct = maxSlider > 0 ? Math.max(0, Math.min(100, (pos / maxSlider) * 100)) : 0;
+
+        if (tvCurrentTimeTextRef.current) {
+          tvCurrentTimeTextRef.current.textContent = formatPlayerTime(pos);
+        }
+        if (tvDurationTextRef.current && dur > 0) {
+          tvDurationTextRef.current.textContent = formatPlayerTime(dur);
+        }
+        if (tvRangeInputRef.current) {
+          tvRangeInputRef.current.max = String(maxSlider);
+          tvRangeInputRef.current.value = String(Math.min(pos, maxSlider));
+        }
+        if (tvProgressFillRef.current) {
+          tvProgressFillRef.current.style.width = `${pct}%`;
+        }
+        if (nowMs - lastReactSyncMs >= 900) {
+          lastReactSyncMs = nowMs;
+          lastUiSyncMsRef.current = Date.now();
+          setCurrentTime(pos);
+          if (dur > 0 && Math.abs(dur - durationRef.current) >= 1) {
+            setDuration(dur);
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [localMedia?.id, isPlaying, getActualCurrentTime, getEffectiveDuration]);
+
+  // Fast Fire TV / Android TV D-pad vertical scrolling across catalog, detail & admin screens
+  useEffect(() => {
+    if (localMedia) return;
+    const onTvBrowseKeyDown = (e: KeyboardEvent) => {
+      handleTvVerticalKeyDown(e);
+    };
+    window.addEventListener('keydown', onTvBrowseKeyDown);
+    return () => window.removeEventListener('keydown', onTvBrowseKeyDown);
+  }, [localMedia]);
+
   // Stall recovery watchdog on Fire TV: rescue stuck/frozen streams while preserving current timestamp
   useEffect(() => {
     if (!localMedia || ticketLoading || playbackError) return;
@@ -924,7 +1030,14 @@ export function TvReceiverScreen({
     let stalledTicks = 0;
     const timer = window.setInterval(() => {
       const el = videoRef.current;
-      if (!el || userPausedRef.current || isTvStoppingRef.current || el.ended) {
+      if (
+        !el ||
+        userPausedRef.current ||
+        isTvStoppingRef.current ||
+        internalReloadingRef.current ||
+        Date.now() < seekLockUntilRef.current ||
+        el.ended
+      ) {
         stalledTicks = 0;
         return;
       }
@@ -944,6 +1057,7 @@ export function TvReceiverScreen({
         stalledTicks += 1;
         if (stalledTicks >= 8 && fallbackLevel < 2) {
           stalledTicks = 0;
+          internalReloadingRef.current = true;
           const pos = tvTimeHelpersRef.current.getActualCurrentTime();
           setTranscodeStartSec(Math.floor(pos));
           setRetryNonce((n) => n + 1);
@@ -953,6 +1067,7 @@ export function TvReceiverScreen({
         stalledTicks += 1;
         if (stalledTicks >= 10 && fallbackLevel < 2) {
           stalledTicks = 0;
+          internalReloadingRef.current = true;
           const pos = tvTimeHelpersRef.current.getActualCurrentTime();
           setTranscodeStartSec(Math.floor(pos));
           setRetryNonce((n) => n + 1);
@@ -1218,16 +1333,17 @@ export function TvReceiverScreen({
   }, [catalog, tvSeriesGroups]);
 
   if (localMedia) {
-    // Preserve Original quality by default; fallbackLevel 1 enables universal H.264 8-bit + AAC stereo;
-    // fallbackLevel 2 caps to 1080p/720p-safe if an older Fire TV Stick struggles with high-bitrate streams
+    // Lite mode caps Original progressive streams at 1080p/4.5 Mbps; fallbackLevel 1 enforces universal H.264 8-bit + AAC stereo;
+    // fallbackLevel 2 steps down to 720p when an older Fire TV Stick struggles with high-bitrate streams
     const activeQuality: TranscodeQuality =
       fallbackLevel >= 2 && quality === 'original' && localMedia.mediaKind !== 'audio'
-        ? '1080p'
+        ? '720p'
         : quality;
 
     const params = new URLSearchParams();
     if (streamTicket) params.set('ticket', streamTicket);
     if (activeQuality !== 'original') params.set('quality', activeQuality);
+    params.set('lite', '1');
     if (fallbackLevel >= 1) {
       params.set('safe', '1');
       params.set('alayout', 'stereo');
@@ -1245,6 +1361,9 @@ export function TvReceiverScreen({
       fallbackLevel >= 1 ||
       activeQuality !== 'original' ||
       isLikelyTvAutoTranscoded(localMedia, tvCodecCaps);
+    needsTranscodeStreamRef.current = needsTranscodeStream;
+    const activeTvStreamStartSec =
+      needsTranscodeStream && transcodeStartSec > 0 ? Math.floor(transcodeStartSec) : 0;
     const useHlsTransport = Boolean(
       tvCodecCaps.supportsNativeHls &&
         needsTranscodeStream &&
@@ -1279,7 +1398,15 @@ export function TvReceiverScreen({
           ];
 
     const displayedTime = scrubTime !== null ? scrubTime : currentTime;
-    const sliderMax = Number.isFinite(duration) && duration > 0 ? duration : Math.max(displayedTime, 1);
+    const effectiveDurForUi =
+      Number.isFinite(duration) && duration > 0
+        ? duration
+        : knownDuration > 0
+          ? knownDuration
+          : 0;
+    const sliderMax = effectiveDurForUi > 0 ? effectiveDurForUi : Math.max(displayedTime, 1);
+    const tvProgressPct =
+      sliderMax > 0 ? Math.max(0, Math.min(100, (displayedTime / sliderMax) * 100)) : 0;
 
     return (
       <div className="h-[100dvh] bg-black text-[#F4F5F7] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden">
@@ -1372,6 +1499,7 @@ export function TvReceiverScreen({
             key={videoKey}
             ref={videoRef}
             src={streamSrc || undefined}
+            data-transcode-start={activeTvStreamStartSec}
             poster={!isPlaying ? localMedia.backdropUrl || localMedia.posterUrl || undefined : undefined}
             autoPlay
             playsInline
@@ -1398,7 +1526,18 @@ export function TvReceiverScreen({
                 el.pause();
               }
             }}
+            onLoadedData={() => {
+              internalReloadingRef.current = false;
+              seekLockUntilRef.current = 0;
+              hasMediaStartedRef.current = true;
+            }}
+            onCanPlay={() => {
+              internalReloadingRef.current = false;
+              seekLockUntilRef.current = 0;
+              hasMediaStartedRef.current = true;
+            }}
             onLoadedMetadata={() => {
+              internalReloadingRef.current = false;
               const el = videoRef.current;
               if (!el) return;
               if (!autoplayMutedNotice) {
@@ -1406,9 +1545,11 @@ export function TvReceiverScreen({
                 el.volume = 1;
               }
               setPlaybackError('');
+              const offset = getTvElementTranscodeOffset(el);
               const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
               const isLive =
                 needsTranscodeStream ||
+                offset > 0 ||
                 !Number.isFinite(el.duration) ||
                 el.duration <= 0;
               isLiveTranscodeRef.current = isLive;
@@ -1419,6 +1560,7 @@ export function TvReceiverScreen({
                     : pendingNativeSeekRef.current;
                 pendingNativeSeekRef.current = null;
                 if (seekTarget > 2) {
+                  seekLockUntilRef.current = Date.now() + 850;
                   el.currentTime = seekTarget;
                   setCurrentTime(seekTarget);
                 }
@@ -1427,8 +1569,8 @@ export function TvReceiverScreen({
                 ? knownDuration > 0
                   ? knownDuration
                   : nativeDur > 0
-                    ? transcodeStartSec + nativeDur
-                    : 0
+                    ? Math.max(durationRef.current, offset + nativeDur)
+                    : durationRef.current
                 : nativeDur > 0
                   ? nativeDur
                   : knownDuration;
@@ -1442,9 +1584,11 @@ export function TvReceiverScreen({
             onDurationChange={() => {
               const el = videoRef.current;
               if (!el) return;
+              const offset = getTvElementTranscodeOffset(el);
               const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
               const isLive =
                 needsTranscodeStream ||
+                offset > 0 ||
                 !Number.isFinite(el.duration) ||
                 el.duration <= 0;
               isLiveTranscodeRef.current = isLive;
@@ -1452,8 +1596,8 @@ export function TvReceiverScreen({
                 ? knownDuration > 0
                   ? knownDuration
                   : nativeDur > 0
-                    ? transcodeStartSec + nativeDur
-                    : 0
+                    ? Math.max(durationRef.current, offset + nativeDur)
+                    : durationRef.current
                 : nativeDur > 0
                   ? nativeDur
                   : knownDuration;
@@ -1461,17 +1605,38 @@ export function TvReceiverScreen({
                 setDuration(resolvedDur);
               }
             }}
+            onSeeked={() => {
+              seekLockUntilRef.current = 0;
+              const pos = getActualCurrentTime();
+              const dur = getEffectiveDuration();
+              const maxSlider = dur > 0 ? dur : Math.max(pos, 1);
+              if (tvCurrentTimeTextRef.current) {
+                tvCurrentTimeTextRef.current.textContent = formatPlayerTime(pos);
+              }
+              if (tvRangeInputRef.current) {
+                tvRangeInputRef.current.max = String(maxSlider);
+                tvRangeInputRef.current.value = String(Math.min(pos, maxSlider));
+              }
+              if (tvProgressFillRef.current) {
+                tvProgressFillRef.current.style.width = `${
+                  maxSlider > 0 ? Math.max(0, Math.min(100, (pos / maxSlider) * 100)) : 0
+                }%`;
+              }
+              setCurrentTime(pos);
+            }}
             onPlay={() => {
               userPausedRef.current = false;
               setIsPlaying(true);
             }}
             onPlaying={() => {
+              internalReloadingRef.current = false;
+              seekLockUntilRef.current = 0;
               hasMediaStartedRef.current = true;
               userPausedRef.current = false;
               setIsPlaying(true);
             }}
             onError={() => {
-              if (!streamSrc || isTvStoppingRef.current) return;
+              if (!streamSrc || isTvStoppingRef.current || internalReloadingRef.current) return;
               const resumeAt = Math.floor(
                 Math.max(
                   getActualCurrentTime(),
@@ -1479,10 +1644,12 @@ export function TvReceiverScreen({
                 )
               );
               if (fallbackLevel === 0) {
+                internalReloadingRef.current = true;
                 setTranscodeStartSec(resumeAt);
                 setRetryNonce((n) => n + 1);
                 setFallbackLevel(1);
               } else if (fallbackLevel === 1) {
+                internalReloadingRef.current = true;
                 setTranscodeStartSec(resumeAt);
                 setRetryNonce((n) => n + 1);
                 setFallbackLevel(2);
@@ -1492,13 +1659,20 @@ export function TvReceiverScreen({
             }}
             onTimeUpdate={() => {
               const el = videoRef.current;
-              if (!el || isTvStoppingRef.current) return;
+              if (!el || isTvStoppingRef.current || internalReloadingRef.current) return;
               if (el.currentTime > 0.2) {
                 hasMediaStartedRef.current = true;
               }
+              if (Date.now() < seekLockUntilRef.current) return;
               const pos = getActualCurrentTime();
               const dur = getEffectiveDuration();
-              if (!pointerScrubbingRef.current) setCurrentTime(pos);
+              if (!pointerScrubbingRef.current && scrubTimeRef.current === null) {
+                const now = Date.now();
+                if (el.paused || now - lastUiSyncMsRef.current >= 900) {
+                  lastUiSyncMsRef.current = now;
+                  setCurrentTime(pos);
+                }
+              }
               if (dur > 0 && Math.abs(dur - durationRef.current) >= 1) setDuration(dur);
               if (el.currentTime > 0 || el.ended) {
                 lastTvPlaybackByMediaRef.current[localMedia.id] = {
@@ -1517,23 +1691,25 @@ export function TvReceiverScreen({
                 el.currentTime >= 4.5 &&
                 el.videoWidth === 0
               ) {
+                internalReloadingRef.current = true;
                 setTranscodeStartSec(Math.floor(pos));
                 setRetryNonce((n) => n + 1);
                 setFallbackLevel(1);
               }
             }}
             onPause={() => {
+              if (internalReloadingRef.current) {
+                setIsPlaying(false);
+                return;
+              }
               setIsPlaying(false);
               if (isTvStoppingRef.current || flushedTvMediaIdRef.current === localMedia.id) return;
               const el = videoRef.current;
               if (el && (el.currentTime > 0 || el.ended)) {
-                syncTvProgress(
-                  localMedia,
-                  getActualCurrentTime(),
-                  getEffectiveDuration(),
-                  true,
-                  Boolean(el.ended)
-                );
+                const pos = getActualCurrentTime();
+                const dur = getEffectiveDuration();
+                setCurrentTime(pos);
+                syncTvProgress(localMedia, pos, dur, true, Boolean(el.ended));
               }
             }}
             onEnded={() => {
@@ -1542,6 +1718,7 @@ export function TvReceiverScreen({
               const dur = getEffectiveDuration();
               // Guard against premature stream EOF on Fire TV WebView: resume from exact spot instead of marking ended
               if (dur > 30 && pos > 1 && pos < dur - 15 && fallbackLevel < 2 && !isTvStoppingRef.current) {
+                internalReloadingRef.current = true;
                 setTranscodeStartSec(Math.floor(pos));
                 setRetryNonce((n) => n + 1);
                 setFallbackLevel((lvl) => (lvl < 2 ? ((lvl + 1) as 0 | 1 | 2) : 2));
@@ -1565,6 +1742,7 @@ export function TvReceiverScreen({
                   type="button"
                   onClick={() => {
                     const pos = getActualCurrentTime();
+                    internalReloadingRef.current = true;
                     setFallbackLevel(0);
                     setRetryNonce((n) => n + 1);
                     if (opt.id === 'original' && !isLikelyTvAutoTranscoded(localMedia, tvCodecCaps)) {
@@ -1592,37 +1770,61 @@ export function TvReceiverScreen({
           {/* Synchronized TV Progress & Transport Bar (No speed selector, no mini-player) */}
           <div className="w-full max-w-5xl bg-[#090B10]/90 border border-white/10 rounded-2xl p-4 space-y-3">
             <div className="flex items-center gap-3">
-              <span className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem]">
+              <span
+                ref={tvCurrentTimeTextRef}
+                className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem]"
+              >
                 {formatPlayerTime(displayedTime)}
               </span>
-              <input
-                type="range"
-                min={0}
-                max={sliderMax}
-                step={0.5}
-                value={Math.min(displayedTime, sliderMax)}
-                onPointerDown={() => {
-                  pointerScrubbingRef.current = true;
-                  setScrubTime(currentTime);
-                }}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (pointerScrubbingRef.current) setScrubTime(val);
-                  else handleSeekTv(val);
-                }}
-                onPointerUp={(e) => {
-                  if (pointerScrubbingRef.current) {
-                    pointerScrubbingRef.current = false;
-                    const val = Number((e.target as HTMLInputElement).value);
-                    setScrubTime(null);
-                    handleSeekTv(val);
-                  }
-                }}
-                aria-label="Position de lecture TV"
-                className="w-full accent-[#FB923C] cursor-pointer h-1.5"
-              />
-              <span className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem] text-right">
-                {duration > 0 ? formatPlayerTime(duration) : '--:--'}
+              <div className="relative flex-1 flex items-center h-6">
+                <div className="pointer-events-none absolute inset-x-0 h-1.5 rounded-full bg-white/20 overflow-hidden">
+                  <div
+                    ref={tvProgressFillRef}
+                    className="h-full playon-gradient-bar rounded-full"
+                    style={{ width: `${tvProgressPct}%` }}
+                  />
+                </div>
+                <input
+                  ref={tvRangeInputRef}
+                  type="range"
+                  min={0}
+                  max={sliderMax}
+                  step={0.5}
+                  value={Math.min(displayedTime, sliderMax)}
+                  onPointerDown={() => {
+                    pointerScrubbingRef.current = true;
+                    setScrubTime(getActualCurrentTime());
+                  }}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (tvCurrentTimeTextRef.current) {
+                      tvCurrentTimeTextRef.current.textContent = formatPlayerTime(val);
+                    }
+                    if (tvProgressFillRef.current) {
+                      tvProgressFillRef.current.style.width = `${
+                        sliderMax > 0 ? Math.max(0, Math.min(100, (val / sliderMax) * 100)) : 0
+                      }%`;
+                    }
+                    if (pointerScrubbingRef.current) setScrubTime(val);
+                    else handleSeekTv(val);
+                  }}
+                  onPointerUp={(e) => {
+                    if (pointerScrubbingRef.current) {
+                      pointerScrubbingRef.current = false;
+                      const val = Number((e.target as HTMLInputElement).value);
+                      setScrubTime(null);
+                      handleSeekTv(val);
+                    }
+                  }}
+                  aria-label="Position de lecture TV"
+                  className="relative z-10 w-full accent-[#FB923C] bg-transparent cursor-pointer h-6"
+                />
+              </div>
+              <span
+                ref={tvDurationTextRef}
+                className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem] text-right"
+              >
+                {effectiveDurForUi > 0 ? formatPlayerTime(effectiveDurForUi) : '--:--'}
               </span>
             </div>
 

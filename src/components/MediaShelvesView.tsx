@@ -403,6 +403,7 @@ export function MediaPosterCard({
         {onToggleWatchlist && (
           <button
             type="button"
+            data-tv-card-action="true"
             onClick={(e) => {
               e.stopPropagation();
               onToggleWatchlist();
@@ -435,6 +436,7 @@ export function MediaPosterCard({
         {onToggleWatched ? (
           <button
             type="button"
+            data-tv-card-action="true"
             onClick={(e) => {
               e.stopPropagation();
               onToggleWatched();

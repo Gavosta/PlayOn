@@ -651,6 +651,8 @@ export interface TranscodeStreamOptions {
   hardwareMode: TranscodeHardwareMode;
   startSec?: number;
   forceSafeCpu?: boolean;
+  lightweight?: boolean;
+  sourceWidth?: number;
   sourceVideoCodec?: string;
   sourceAudioCodec?: string;
   sourceBitDepth?: number;
@@ -658,19 +660,34 @@ export interface TranscodeStreamOptions {
   clientCaps?: ClientStreamCapabilities;
 }
 
-function getScaleFilter(quality: TranscodeQuality): {
+function getScaleFilter(
+  quality: TranscodeQuality,
+  lightweight = false,
+  sourceWidth?: number
+): {
   filter?: string;
   videoBitrate: string;
   bufsize: string;
 } {
   if (quality === 'original' || !isVideoTranscodeQuality(quality)) {
-    return { videoBitrate: '10M', bufsize: '20M' };
+    if (lightweight) {
+      const cap1080 = !sourceWidth || sourceWidth > 1920;
+      return {
+        filter: cap1080
+          ? "scale='trunc(min(1920,iw)/2)*2':-2:flags=fast_bilinear,setsar=1"
+          : undefined,
+        videoBitrate: '4500k',
+        bufsize: '7000k',
+      };
+    }
+    return { videoBitrate: '7500k', bufsize: '12M' };
   }
   const preset = getVideoQualityPreset(quality);
+  const scaleFlags = lightweight ? ':flags=fast_bilinear' : '';
   return {
-    filter: `scale='trunc(min(${preset.maxWidth},iw)/2)*2':-2,setsar=1`,
+    filter: `scale='trunc(min(${preset.maxWidth},iw)/2)*2':-2${scaleFlags},setsar=1`,
     videoBitrate: preset.ffmpegBitrate,
-    bufsize: preset.ffmpegBufsize,
+    bufsize: lightweight ? `${Math.max(1000, Math.round(preset.bitrateKbps * 1.5))}k` : preset.ffmpegBufsize,
   };
 }
 
@@ -680,7 +697,8 @@ function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
   wantTenBit: boolean;
 } {
   const srcExt = path.extname(opts.filePath || '').toLowerCase();
-  const isMp4FamilyContainer = srcExt === '.mp4' || srcExt === '.m4v' || srcExt === '.mov';
+  const isRemuxableContainer =
+    srcExt === '.mp4' || srcExt === '.m4v' || srcExt === '.mov' || srcExt === '.mkv';
   const srcVc = (opts.sourceVideoCodec || '').toLowerCase();
   const srcIsH264 = srcVc.includes('h264') || srcVc.includes('avc') || srcVc.includes('h.264');
   const srcIsHevc = srcVc.includes('hevc') || srcVc.includes('h265') || srcVc.includes('h.265');
@@ -709,12 +727,14 @@ function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
 
   const hasSeekOffset = Boolean(opts.startSec && opts.startSec > 0);
   const isExoticProfile = /422|444|4:2:2|4:4:4|high 10|yuv420p10/.test(srcVc);
+  const exceedsLightCopyCap = Boolean(opts.lightweight && opts.sourceWidth && opts.sourceWidth > 1920);
 
   const canCopyH264 =
-    isMp4FamilyContainer &&
+    isRemuxableContainer &&
     srcIsH264 &&
     srcBitDepth === 8 &&
     !isExoticProfile &&
+    !exceedsLightCopyCap &&
     !hasSeekOffset &&
     !opts.forceSafeCpu &&
     opts.quality === 'original' &&
@@ -722,9 +742,10 @@ function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
     requestedBitDepth !== '10bit';
 
   const canCopyHevc =
-    isMp4FamilyContainer &&
+    isRemuxableContainer &&
     srcIsHevc &&
     !isExoticProfile &&
+    !exceedsLightCopyCap &&
     !hasSeekOffset &&
     !opts.forceSafeCpu &&
     opts.quality === 'original' &&
@@ -748,13 +769,14 @@ function selectVideoEncoderArgs(
   videoBitrate: string,
   scaleFilter?: string,
   _forceEvenScale = false,
-  bufsize = '16M'
+  bufsize = '12M',
+  lightweight = false
 ): { args: string[]; engineUsed: HardwareAccelEngine } {
   const wantHevc = targetCodec === 'h265';
   const allowGpu = hardwareMode !== 'cpu' && caps.gpuDetected && !(wantHevc && wantTenBit);
   const preferredGpu = caps.availableEngines.find((e) => e !== 'cpu');
   const effectiveScale =
-    scaleFilter || "scale='trunc(iw/2)*2':'trunc(ih/2)*2',setsar=1";
+    scaleFilter || (_forceEvenScale ? "scale='trunc(iw/2)*2':'trunc(ih/2)*2':flags=fast_bilinear,setsar=1" : undefined);
   const targetPixFmt =
     wantHevc && wantTenBit
       ? 'yuv420p10le'
@@ -881,19 +903,21 @@ function selectVideoEncoderArgs(
       '-level',
       '4.1',
       '-preset',
-      'veryfast',
+      lightweight ? 'superfast' : 'veryfast',
+      '-tune',
+      'zerolatency',
       '-bf',
-      '2',
+      '0',
       '-rc-lookahead',
-      '12',
+      '0',
       '-g',
-      '48',
+      '30',
       '-keyint_min',
-      '48',
+      '30',
       '-sc_threshold',
       '0',
       '-crf',
-      '21',
+      lightweight ? '24' : '22',
       '-maxrate',
       videoBitrate,
       '-bufsize',
@@ -908,8 +932,9 @@ function buildVideoOutputAudioArgs(
   videoWillBeCopied = false
 ): string[] {
   const syncFilter = ['-af', 'aresample=async=1:first_pts=0'];
+  const stereoBitrate = opts.lightweight ? '128k' : '160k';
   if (forceSafe) {
-    return [...syncFilter, '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
+    return [...syncFilter, '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', stereoBitrate];
   }
 
   const srcExt = path.extname(opts.filePath || '').toLowerCase();
@@ -984,7 +1009,7 @@ function buildVideoOutputAudioArgs(
   }
 
   // Default universal AAC 2.0 Duo stereo
-  return [...syncFilter, '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
+  return [...syncFilter, '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', stereoBitrate];
 }
 
 export function streamTranscodedMedia(
@@ -999,6 +1024,7 @@ export function streamTranscodedMedia(
   }
   req.setTimeout?.(0);
   res.setTimeout?.(0);
+  req.socket?.setNoDelay?.(true);
 
   const caps = detectTranscodeCapabilities();
   const isAudioStream =
@@ -1008,7 +1034,7 @@ export function streamTranscodedMedia(
     opts.quality === 'audio-ac3';
   const audioIdx = Math.max(0, Math.floor(opts.audioTrackIndex ?? 0));
 
-  const buildInputArgs = (noAccurateSeek = false) => {
+  const buildInputArgs = (noAccurateSeek = false, relaxedProbe = false) => {
     const args: string[] = [
       '-hide_banner',
       '-loglevel',
@@ -1016,9 +1042,9 @@ export function streamTranscodedMedia(
       '-threads',
       '0',
       '-analyzeduration',
-      '5M',
+      relaxedProbe ? '5M' : '1500000',
       '-probesize',
-      '5M',
+      relaxedProbe ? '5M' : '1500000',
       '-fflags',
       '+genpts+discardcorrupt',
     ];
@@ -1104,6 +1130,7 @@ export function streamTranscodedMedia(
       if (stderrText.length < 2000) stderrText += chunk.toString('utf8');
     });
 
+    let audioStdoutPaused = false;
     proc.stdout.on('data', (chunk: Buffer) => {
       if (closed || res.destroyed || res.writableEnded) return;
       if (!headersSent) {
@@ -1115,9 +1142,13 @@ export function streamTranscodedMedia(
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-PlayOn-Transcode', opts.forceSafeCpu ? 'audio-safe-cpu' : 'audio-cpu');
       }
-      if (!res.write(chunk)) {
+      if (!res.write(chunk) && !audioStdoutPaused) {
+        audioStdoutPaused = true;
         proc.stdout.pause();
-        res.once('drain', () => proc.stdout.resume());
+        res.once('drain', () => {
+          audioStdoutPaused = false;
+          if (!closed) proc.stdout.resume();
+        });
       }
     });
 
@@ -1183,7 +1214,11 @@ export function streamTranscodedMedia(
         : resolution.targetCodec;
       const wantTenBit = forceSafeCpuFallback ? false : resolution.wantTenBit;
       const targetHwMode: TranscodeHardwareMode = forceSafeCpuFallback ? 'cpu' : opts.hardwareMode;
-      const { filter, videoBitrate, bufsize } = getScaleFilter(opts.quality);
+      const { filter, videoBitrate, bufsize } = getScaleFilter(
+        opts.quality,
+        Boolean(opts.lightweight),
+        opts.sourceWidth
+      );
       const selected = selectVideoEncoderArgs(
         targetVideoCodec,
         wantTenBit,
@@ -1192,7 +1227,8 @@ export function streamTranscodedMedia(
         videoBitrate,
         filter,
         forceSafeCpuFallback,
-        bufsize
+        bufsize,
+        Boolean(opts.lightweight)
       );
       videoArgs = selected.args;
       engineUsed = selected.engineUsed;
@@ -1211,7 +1247,9 @@ export function streamTranscodedMedia(
       '-avoid_negative_ts',
       'make_zero',
       '-max_muxing_queue_size',
-      '1024',
+      '512',
+      '-flush_packets',
+      '1',
       '-f',
       'mp4',
       '-movflags',
@@ -1219,10 +1257,14 @@ export function streamTranscodedMedia(
       'pipe:1',
     ];
 
-    const proc = spawn(ffmpegBin, [...buildInputArgs(useVideoCopy), ...outputArgs], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    const proc = spawn(
+      ffmpegBin,
+      [...buildInputArgs(useVideoCopy, forceSafeCpuFallback), ...outputArgs],
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      }
+    );
     currentProc = proc;
 
     const alreadyCpuSafe =
@@ -1237,6 +1279,7 @@ export function streamTranscodedMedia(
     let preflightHasMdat = false;
     const MDAT_SIG = Buffer.from('mdat');
 
+    let videoStdoutPaused = false;
     const flushHeadersAndWrite = (chunksToSend: Buffer[]) => {
       if (closed || switchedToCpuFallback) return;
       if (!headersSent) {
@@ -1248,13 +1291,18 @@ export function streamTranscodedMedia(
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader(
           'X-PlayOn-Transcode',
-          `${useVideoCopy ? 'copy' : engineUsed}-${codecTag}-${opts.quality}`
+          `${useVideoCopy ? 'copy' : engineUsed}-${codecTag}-${opts.quality}${opts.lightweight ? '-lite' : ''}`
         );
+        res.flushHeaders?.();
       }
       for (const buf of chunksToSend) {
-        if (!res.write(buf)) {
+        if (!res.write(buf) && !videoStdoutPaused) {
+          videoStdoutPaused = true;
           proc.stdout?.pause();
-          res.once('drain', () => proc.stdout?.resume());
+          res.once('drain', () => {
+            videoStdoutPaused = false;
+            if (!closed && !switchedToCpuFallback) proc.stdout?.resume();
+          });
         }
       }
     };
@@ -1275,7 +1323,7 @@ export function streamTranscodedMedia(
             // Ignore
           }
           launchVideoTranscode(true);
-        }, 9000)
+        }, 5000)
       : null;
 
     proc.stderr?.on('data', (chunk: Buffer) => {
@@ -1294,7 +1342,7 @@ export function streamTranscodedMedia(
         if (!preflightHasMdat && chunk.includes(MDAT_SIG)) {
           preflightHasMdat = true;
         }
-        if ((preflightHasMdat && preflightBytes >= 65536) || preflightBytes >= 131072) {
+        if ((preflightHasMdat && preflightBytes >= 24576) || preflightBytes >= 65536) {
           if (preflightFallbackTimer) clearTimeout(preflightFallbackTimer);
           const buffered = preflightChunks.splice(0, preflightChunks.length);
           flushHeadersAndWrite(buffered);
@@ -1499,7 +1547,11 @@ export async function startOrServeHlsPlaylist(
     } else if (canCopyForTs) {
       videoArgs = ['-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb'];
     } else {
-      const { filter, videoBitrate, bufsize } = getScaleFilter(opts.quality);
+      const { filter, videoBitrate, bufsize } = getScaleFilter(
+        opts.quality,
+        Boolean(opts.lightweight),
+        opts.sourceWidth
+      );
       videoArgs = selectVideoEncoderArgs(
         'h264',
         false,
@@ -1508,7 +1560,8 @@ export async function startOrServeHlsPlaylist(
         videoBitrate,
         filter,
         true,
-        bufsize
+        bufsize,
+        Boolean(opts.lightweight)
       ).args.filter((a) => a !== 'hvc1');
     }
 

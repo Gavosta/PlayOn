@@ -8133,6 +8133,11 @@ async function startServer() {
         audioTrackIndex > 0 ||
         autoTranscodeNeeded);
 
+    const rawUa = String(req.headers['user-agent'] || '');
+    const isLightweightClient =
+      req.query.lite === '1' ||
+      /PlayOnFireTV|PlayOnAndroid|\bAFT[A-Z0-9]*\b|Silk|Fire TV/i.test(rawUa);
+
     const effectiveQuality: TranscodeQuality =
       requestedQuality === 'original' && item.mediaKind === 'audio' && (autoTranscodeNeeded || forceSafeCpu)
         ? 'audio-aac'
@@ -8154,6 +8159,8 @@ async function startServer() {
         hardwareMode: forceSafeCpu ? ('cpu' as TranscodeHardwareMode) : requestedHw,
         startSec,
         forceSafeCpu,
+        lightweight: isLightweightClient,
+        sourceWidth: item.width,
         sourceVideoCodec: item.videoCodec,
         sourceAudioCodec: selectedAudioTrack?.codec || item.audioCodec,
         sourceBitDepth: item.bitDepth,

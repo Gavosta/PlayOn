@@ -53,6 +53,7 @@ import type {
   WatchProgressEntry,
 } from './types/media';
 import { getPlayOnServerOrigin } from './utils/clientVersion';
+import { handleTvVerticalKeyDown } from './utils/tvRemoteNavigation';
 
 import {
   clearAllWatchProgress,
@@ -242,7 +243,7 @@ export default function App() {
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-    const isFireTvUa = /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Fire TV/i.test(ua);
+    const isFireTvUa = /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Fire TV|\bSilk\b/i.test(ua);
     const shouldEnableTvPerf = appMode === 'tv' || isFireTvUa;
     document.documentElement.classList.toggle('playon-tv-perf', shouldEnableTvPerf);
     return () => {
@@ -250,6 +251,19 @@ export default function App() {
         document.documentElement.classList.remove('playon-tv-perf');
       }
     };
+  }, [appMode]);
+
+  useEffect(() => {
+    if (appMode === 'tv') return;
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const isFireTvUa = /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Fire TV|\bSilk\b/i.test(ua);
+    if (!isFireTvUa) return;
+    const onRemoteKeyDown = (e: KeyboardEvent) => {
+      if (playingMediaIdRef.current) return;
+      handleTvVerticalKeyDown(e);
+    };
+    window.addEventListener('keydown', onRemoteKeyDown);
+    return () => window.removeEventListener('keydown', onRemoteKeyDown);
   }, [appMode]);
 
   const [authChecked, setAuthChecked] = useState(false);

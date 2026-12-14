@@ -159,6 +159,7 @@ interface ClientCodecCaps {
   supportsEac3: boolean;
   supportsAv1: boolean;
   isAppleWebKit: boolean;
+  isAndroidOrFireTv: boolean;
 }
 
 function detectClientCodecCaps(): ClientCodecCaps {
@@ -170,11 +171,14 @@ function detectClientCodecCaps(): ClientCodecCaps {
       supportsEac3: false,
       supportsAv1: false,
       isAppleWebKit: false,
+      isAndroidOrFireTv: false,
     };
   }
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   const isNativeWebView =
     /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(ua);
+  const isAndroidOrFireTv =
+    /PlayOnFireTV|PlayOnAndroid|Android|\bAFT[A-Z0-9]*\b|Silk|Fire TV/i.test(ua);
   const isAppleTouchMac =
     /Macintosh/i.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1;
   const isAppleWebKit =
@@ -208,6 +212,7 @@ function detectClientCodecCaps(): ClientCodecCaps {
     supportsEac3: isAppleWebKit && rawEac3,
     supportsAv1: !isNativeWebView && !isAppleWebKit && check('video/mp4; codecs="av01.0.04M.08"'),
     isAppleWebKit,
+    isAndroidOrFireTv,
   };
 }
 
@@ -415,6 +420,8 @@ export function VideoPlayerModal({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const controlsVisibleRef = useRef(true);
+  controlsVisibleRef.current = controlsVisible;
   const [isMiniMode, setIsMiniMode] = useState(false);
   const [isExternalPipActive, setIsExternalPipActive] = useState(false);
   const [isOsPipActive, setIsOsPipActive] = useState(false);
@@ -631,12 +638,20 @@ export function VideoPlayerModal({
 
   const scrubBarRef = useRef<HTMLDivElement | null>(null);
   const mainProgressFillRef = useRef<HTMLDivElement | null>(null);
+  const mainBufferedFillRef = useRef<HTMLDivElement | null>(null);
   const mainProgressThumbRef = useRef<HTMLDivElement | null>(null);
+  const mainCurrentTimeTextRef = useRef<HTMLSpanElement | null>(null);
   const miniProgressFillRef = useRef<HTMLDivElement | null>(null);
+  const miniBufferedFillRef = useRef<HTMLDivElement | null>(null);
+  const miniCurrentTimeTextRef = useRef<HTMLSpanElement | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [scrubTime, setScrubTime] = useState<number | null>(null);
   const [duration, setDuration] = useState(0);
+  const durationRef = useRef(0);
+  durationRef.current = duration;
+  const lastUiSyncMsRef = useRef(0);
+  const lastPersistMsRef = useRef(0);
   const [probedDurationSec, setProbedDurationSec] = useState(0);
   const [probedAudioTracks, setProbedAudioTracks] = useState<AudioTrackInfo[]>([]);
   const [probedBitDepth, setProbedBitDepth] = useState<number | undefined>(undefined);
@@ -701,6 +716,8 @@ export function VideoPlayerModal({
   const [retryNonce, setRetryNonce] = useState(0);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [isBuffering, setIsBuffering] = useState(false);
+  const isBufferingRef = useRef(false);
+  isBufferingRef.current = isBuffering;
   const [showBufferingIndicator, setShowBufferingIndicator] = useState(false);
   const [fallbackStep, setFallbackStep] = useState(0);
   const [playbackError, setPlaybackError] = useState('');
@@ -708,10 +725,25 @@ export function VideoPlayerModal({
   const [needsPlaybackGesture, setNeedsPlaybackGesture] = useState(false);
 
   useEffect(() => {
-    const timer = window.setTimeout(
-      () => setShowBufferingIndicator(isBuffering),
-      isBuffering ? 700 : 350
-    );
+    if (!isBuffering) {
+      const timer = window.setTimeout(() => setShowBufferingIndicator(false), 200);
+      return () => window.clearTimeout(timer);
+    }
+    const timer = window.setTimeout(() => {
+      const el = mediaElRef.current;
+      if (
+        el &&
+        !el.paused &&
+        !el.ended &&
+        el.readyState >= 3 &&
+        hasMediaStartedRef.current
+      ) {
+        setIsBuffering(false);
+        setShowBufferingIndicator(false);
+        return;
+      }
+      setShowBufferingIndicator(true);
+    }, hasMediaStartedRef.current ? 1200 : 750);
     return () => window.clearTimeout(timer);
   }, [isBuffering]);
 
@@ -787,27 +819,43 @@ export function VideoPlayerModal({
   const knownDuration =
     media && media.durationSec > 0 ? media.durationSec : probedDurationSec;
 
+  const getElementTranscodeOffset = useCallback(
+    (el: HTMLMediaElement | null) => {
+      if (el) {
+        const attr = el.getAttribute('data-transcode-start');
+        if (attr !== null) {
+          const parsed = Number(attr);
+          if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+        }
+      }
+      return isLiveTranscodeRef.current ? transcodeStartSec : 0;
+    },
+    [transcodeStartSec]
+  );
+
   const getActualCurrentTime = useCallback(() => {
     const el = mediaElRef.current;
     const raw = el && Number.isFinite(el.currentTime) ? el.currentTime : 0;
-    const offset = isLiveTranscodeRef.current ? transcodeStartSec : 0;
+    const offset = getElementTranscodeOffset(el);
     const total = offset + raw;
-    const maxDur = duration > 0 ? duration : knownDuration;
+    const maxDur = durationRef.current > 0 ? durationRef.current : knownDuration;
     return maxDur > 0 ? Math.min(total, maxDur) : total;
-  }, [duration, knownDuration, transcodeStartSec]);
+  }, [getElementTranscodeOffset, knownDuration]);
 
   const getEffectiveDuration = useCallback(() => {
     const el = mediaElRef.current;
     const nativeDur = el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+    const offset = getElementTranscodeOffset(el);
     if (isLiveTranscodeRef.current) {
       if (knownDuration > 0) return knownDuration;
-      if (nativeDur > 0) return transcodeStartSec + nativeDur;
-      return duration > 0 ? duration : 0;
+      if (durationRef.current > 0) return durationRef.current;
+      if (nativeDur > 0) return offset + nativeDur;
+      return 0;
     }
     if (nativeDur > 0) return nativeDur;
     if (knownDuration > 0) return knownDuration;
-    return duration > 0 ? duration : 0;
-  }, [duration, knownDuration, transcodeStartSec]);
+    return durationRef.current > 0 ? durationRef.current : 0;
+  }, [getElementTranscodeOffset, knownDuration]);
 
   const syncMediaSessionPosition = useCallback((positionOverride?: number) => {
     if (!media || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -898,8 +946,12 @@ export function VideoPlayerModal({
 
   const revealControls = useCallback(() => {
     setControlsVisible(true);
+    if (!pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current && !internalReloadingRef.current) {
+      const pos = getActualCurrentTime();
+      setCurrentTime((prev) => (Math.abs(prev - pos) >= 0.4 ? pos : prev));
+    }
     scheduleAutoHide();
-  }, [scheduleAutoHide]);
+  }, [getActualCurrentTime, scheduleAutoHide]);
 
   // Keep controls visible while paused or drawer open; auto-hide 10s after playback starts
   useEffect(() => {
@@ -2491,13 +2543,21 @@ export function VideoPlayerModal({
       ? initialTicketSnapshotRef.current.ticket || streamTicket || null
       : streamTicket;
 
+  const effectiveStreamQuality: TranscodeQuality =
+    fallbackStep >= 2 && quality === 'original' && media?.mediaKind !== 'audio'
+      ? '720p'
+      : quality;
+
   const streamParams = new URLSearchParams();
   if (stableTicketForStream) streamParams.set('ticket', stableTicketForStream);
-  if (quality !== 'original') streamParams.set('quality', quality);
+  if (effectiveStreamQuality !== 'original') streamParams.set('quality', effectiveStreamQuality);
   if (audioTrackIndex > 0) streamParams.set('atrack', String(audioTrackIndex));
   if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
   if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
   if (safeMode) streamParams.set('safe', '1');
+  if (clientCaps.isAndroidOrFireTv || safeMode || fallbackStep >= 1) {
+    streamParams.set('lite', '1');
+  }
   if (transcodeStartSec > 0) {
     streamParams.set('t', String(Math.floor(transcodeStartSec)));
   }
@@ -2533,6 +2593,8 @@ export function VideoPlayerModal({
 
   const streamQuery = streamParams.toString();
   const useAppleHlsTransport = Boolean(clientCaps.isAppleWebKit && isLiveTranscodeRequested);
+  const activeStreamStartSec =
+    transcodeStartSec > 0 && isLiveTranscodeRequested ? Math.floor(transcodeStartSec) : 0;
   const baseStreamPath =
     useAppleHlsTransport
       ? `/api/stream/${encodeURIComponent(media?.id || '')}/hls/index.m3u8`
@@ -2591,18 +2653,18 @@ export function VideoPlayerModal({
       video.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', syncAirPlayTarget);
   }, [mediaElementKey, streamUrl]);
 
-  // Smooth high-frequency progress & buffered track sync (no choppy 1s jumps)
+  // Smooth DOM-ref progress & buffered track sync (zero 20Hz React re-renders so Fire TV Stick never stutters)
   useEffect(() => {
     if (!media || !isPlaying) return;
     let rafId = 0;
-    let lastPushMs = 0;
+    let lastReactSyncMs = 0;
     let lastPositionStateMs = 0;
 
     const readBufferedEnd = (el: HTMLMediaElement) => {
       try {
         const len = el.buffered.length;
         if (len <= 0) return 0;
-        const offset = isLiveTranscodeRef.current ? transcodeStartSec : 0;
+        const offset = getElementTranscodeOffset(el);
         const localPos = el.currentTime || 0;
         for (let i = 0; i < len; i++) {
           if (localPos >= el.buffered.start(i) - 0.5 && localPos <= el.buffered.end(i) + 0.5) {
@@ -2617,35 +2679,80 @@ export function VideoPlayerModal({
 
     const tick = (nowMs: number) => {
       const el = mediaElRef.current;
-      if (el && !pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
+      if (
+        el &&
+        !pointerScrubbingRef.current &&
+        !internalReloadingRef.current &&
+        Date.now() >= seekLockUntilRef.current
+      ) {
+        const rawTime = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+        if (
+          !el.paused &&
+          el.readyState >= 2 &&
+          (rawTime > lastAdvancingTimeRef.current + 0.04 || el.readyState >= 3)
+        ) {
+          lastAdvancingTimeRef.current = rawTime;
+          hasMediaStartedRef.current = true;
+          bufferingStartedAtRef.current = null;
+          if (isBufferingRef.current) {
+            isBufferingRef.current = false;
+            setIsBuffering(false);
+          }
+        }
+
         const pos = getActualCurrentTime();
         const totalDuration = getEffectiveDuration();
         if (
-          !internalReloadingRef.current &&
           !isClosedOrUnmountedRef.current &&
           !hasExitedAndFlushedRef.current &&
           el.getAttribute('src') &&
-          (hasMediaStartedRef.current || el.currentTime > 0)
+          (hasMediaStartedRef.current || rawTime > 0)
         ) {
           recordLastKnownPlayback(media, pos, totalDuration, Boolean(el.ended));
         }
-        if (totalDuration > 0) {
-          const progress = `${Math.max(0, Math.min(1, pos / totalDuration)) * 100}%`;
-          if (mainProgressFillRef.current) {
-            mainProgressFillRef.current.style.width = progress;
+
+        if (controlsVisibleRef.current || isMiniModeRef.current) {
+          const bufEnd = readBufferedEnd(el);
+          if (totalDuration > 0) {
+            const frac = Math.max(0, Math.min(1, pos / totalDuration));
+            const progress = `${frac * 100}%`;
+            const bufFrac =
+              bufEnd > 0 ? Math.max(frac, Math.min(1, bufEnd / totalDuration)) : 0;
+            const bufWidth = `${bufFrac * 100}%`;
+            if (mainProgressFillRef.current) {
+              mainProgressFillRef.current.style.width = progress;
+            }
+            if (mainProgressThumbRef.current) {
+              mainProgressThumbRef.current.style.left = progress;
+            }
+            if (mainBufferedFillRef.current) {
+              mainBufferedFillRef.current.style.width = bufWidth;
+            }
+            if (miniProgressFillRef.current) {
+              miniProgressFillRef.current.style.width = progress;
+            }
+            if (miniBufferedFillRef.current) {
+              miniBufferedFillRef.current.style.width = bufWidth;
+            }
           }
-          if (mainProgressThumbRef.current) {
-            mainProgressThumbRef.current.style.left = progress;
+          const formatted = formatPlayerTime(pos);
+          if (mainCurrentTimeTextRef.current) {
+            mainCurrentTimeTextRef.current.textContent = formatted;
           }
-          if (miniProgressFillRef.current) {
-            miniProgressFillRef.current.style.width = progress;
+          if (miniCurrentTimeTextRef.current) {
+            miniCurrentTimeTextRef.current.textContent = formatted;
+          }
+          if (scrubBarRef.current) {
+            scrubBarRef.current.setAttribute('aria-valuenow', String(Math.round(pos)));
+          }
+          if (nowMs - lastReactSyncMs >= 1000) {
+            lastReactSyncMs = nowMs;
+            lastUiSyncMsRef.current = Date.now();
+            setCurrentTime(pos);
+            setBufferedEnd(bufEnd);
           }
         }
-        if (nowMs - lastPushMs >= 50) {
-          lastPushMs = nowMs;
-          setCurrentTime(pos);
-          setBufferedEnd(readBufferedEnd(el));
-        }
+
         if (nowMs - lastPositionStateMs >= 1000) {
           lastPositionStateMs = nowMs;
           syncMediaSessionPosition();
@@ -2660,8 +2767,9 @@ export function VideoPlayerModal({
     isPlaying,
     getActualCurrentTime,
     getEffectiveDuration,
+    getElementTranscodeOffset,
+    recordLastKnownPlayback,
     syncMediaSessionPosition,
-    transcodeStartSec,
   ]);
 
   // Playback health watchdog: detect unplayable source or stalled video with missing picture/frames/audio
@@ -2669,7 +2777,8 @@ export function VideoPlayerModal({
     if (!media || !streamUrl || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
     const isVideo = media.mediaKind !== 'audio';
     const isHlsStream = streamUrl.includes('/hls/index.m3u8');
-    const waitMs = clientCaps.isAppleWebKit || isHlsStream ? 8000 : 4500;
+    const skipFrameChecks = clientCaps.isAppleWebKit || clientCaps.isAndroidOrFireTv || isHlsStream;
+    const waitMs = skipFrameChecks ? 8500 : 4500;
     const checkTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
       if (!el || userPausedRef.current || isClosedOrUnmountedRef.current || internalReloadingRef.current) return;
@@ -2681,10 +2790,9 @@ export function VideoPlayerModal({
         const videoEl = el instanceof HTMLVideoElement ? el : null;
         const missingPicture = videoEl ? videoEl.videoWidth === 0 : false;
         const vFrames = getDecodedVideoFrameCount(videoEl);
-        // Apple WebKit / AVPlayer HLS frequently reports decoded frame counts as 0 even while playing smoothly
+        // Apple WebKit / AVPlayer HLS and Android/FireTV MediaCodec WebViews frequently report 0 decoded frames while playing
         const blackFrames =
-          !clientCaps.isAppleWebKit &&
-          !isHlsStream &&
+          !skipFrameChecks &&
           !el.paused &&
           el.currentTime >= 3.0 &&
           typeof vFrames === 'number' &&
@@ -2696,7 +2804,7 @@ export function VideoPlayerModal({
     }, waitMs);
 
     return () => window.clearTimeout(checkTimer);
-  }, [media?.id, media?.mediaKind, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, clientCaps.isAppleWebKit, triggerQualityFallback]);
+  }, [media?.id, media?.mediaKind, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
 
   // Continuous mid-playback stall & frozen-frame (black screen) rescue
   useEffect(() => {
@@ -2704,6 +2812,7 @@ export function VideoPlayerModal({
     if (fallbackStep >= 2) return;
     const isVideo = media.mediaKind !== 'audio';
     const isHlsStream = streamUrl.includes('/hls/index.m3u8');
+    const skipFrameChecks = clientCaps.isAppleWebKit || clientCaps.isAndroidOrFireTv || isHlsStream;
 
     const monitorTimer = window.setInterval(() => {
       const el = mediaElRef.current;
@@ -2725,7 +2834,8 @@ export function VideoPlayerModal({
       if (timeDeltaSinceTick >= 0.25 && !el.paused) {
         // Playback is actively advancing — never leave buffering banner stuck or trigger false stall fallback
         bufferingStartedAtRef.current = null;
-        if (isBuffering) {
+        if (isBufferingRef.current) {
+          isBufferingRef.current = false;
           setIsBuffering(false);
         }
       } else {
@@ -2740,8 +2850,8 @@ export function VideoPlayerModal({
             ];
           }
           if (
-            now - bufferingStartedAtRef.current >= 20_000 ||
-            stallTimestampsRef.current.length >= 8
+            now - bufferingStartedAtRef.current >= 22_000 ||
+            stallTimestampsRef.current.length >= 10
           ) {
             bufferingStartedAtRef.current = null;
             stallTimestampsRef.current = [];
@@ -2756,15 +2866,14 @@ export function VideoPlayerModal({
         }
       }
 
-      // 2. Detect black / frozen video frames while time continues advancing mid-film (skip frame-counter checks on WebKit/HLS)
+      // 2. Detect black / frozen video frames while time continues advancing mid-film (skip frame-counter checks on WebKit/Android/HLS)
       if (isVideo && !el.paused && el.readyState >= 2) {
         const videoEl = el instanceof HTMLVideoElement ? el : null;
         const vFrames = getDecodedVideoFrameCount(videoEl);
         const missingVideoDims = videoEl ? videoEl.videoWidth === 0 && el.currentTime > 2.5 : false;
         const timeAdvanced = el.currentTime - freezeWatchRef.current.lastTime;
         const framesFrozen =
-          !clientCaps.isAppleWebKit &&
-          !isHlsStream &&
+          !skipFrameChecks &&
           typeof vFrames === 'number' &&
           freezeWatchRef.current.lastFrames > 0 &&
           timeAdvanced >= 2.2 &&
@@ -2788,7 +2897,7 @@ export function VideoPlayerModal({
     }, 2000);
 
     return () => window.clearInterval(monitorTimer);
-  }, [media?.id, media?.mediaKind, streamUrl, trailerMode, offlineBlobUrl, playbackError, ticketLoading, fallbackStep, isBuffering, clientCaps.isAppleWebKit, triggerQualityFallback]);
+  }, [media?.id, media?.mediaKind, streamUrl, trailerMode, offlineBlobUrl, playbackError, ticketLoading, fallbackStep, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
 
   // Startup stall watchdog: never trap the user on an endless black screen if the stream fails to start
   useEffect(() => {
@@ -3034,14 +3143,17 @@ export function VideoPlayerModal({
 
   const syncDurationFromElement = (el: HTMLMediaElement) => {
     const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+    const offset = getElementTranscodeOffset(el);
     const isLive =
       !offlineBlobUrl &&
       !trailerMode &&
-      (quality !== 'original' ||
+      (isLiveTranscodeRequested ||
+        quality !== 'original' ||
         audioTrackIndex > 0 ||
         audioLayout !== 'auto' ||
         bitDepthMode !== 'auto' ||
         safeMode ||
+        offset > 0 ||
         !Number.isFinite(el.duration) ||
         el.duration <= 0 ||
         (transcodeStartSec > 0 &&
@@ -3056,18 +3168,21 @@ export function VideoPlayerModal({
       ? knownDuration > 0
         ? knownDuration
         : nativeDur > 0
-          ? transcodeStartSec + nativeDur
-          : 0
+          ? Math.max(durationRef.current, offset + nativeDur)
+          : durationRef.current
       : nativeDur > 0
         ? nativeDur
         : knownDuration;
 
-    setDuration(resolvedDuration);
+    if (resolvedDuration > 0 && Math.abs(resolvedDuration - durationRef.current) >= 0.5) {
+      setDuration(resolvedDuration);
+    }
     return { isLive, resolvedDuration };
   };
 
   const handleLoadedMetadata = () => {
     internalReloadingRef.current = false;
+    lastAdvancingTimeRef.current = 0;
     const el = mediaElRef.current;
     if (!el) return;
     el.muted = mutedRef.current;
@@ -3084,9 +3199,10 @@ export function VideoPlayerModal({
       if (!isLive) {
         seekLockUntilRef.current = Date.now() + 850;
         el.currentTime = target;
+        lastAdvancingTimeRef.current = target;
         setCurrentTime(target);
       } else {
-        seekLockUntilRef.current = Date.now() + 1500;
+        seekLockUntilRef.current = Date.now() + 1800;
         internalReloadingRef.current = true;
         setIsBuffering(true);
         setTranscodeStartSec(Math.floor(target));
@@ -3101,6 +3217,7 @@ export function VideoPlayerModal({
           recordLastKnownPlayback(media, saved, resolvedDuration, false);
           if (!isLive) {
             el.currentTime = saved;
+            lastAdvancingTimeRef.current = saved;
             setCurrentTime(saved);
           } else if (transcodeStartSec === 0 && saved > 4) {
             internalReloadingRef.current = true;
@@ -3127,23 +3244,25 @@ export function VideoPlayerModal({
 
   const handleTimeUpdate = () => {
     const el = mediaElRef.current;
-    if (!el || isClosedOrUnmountedRef.current || hasExitedAndFlushedRef.current) return;
+    if (!el || isClosedOrUnmountedRef.current || hasExitedAndFlushedRef.current || internalReloadingRef.current) {
+      return;
+    }
     const rawTime = Number.isFinite(el.currentTime) ? el.currentTime : 0;
-    if (!el.paused && el.readyState >= 2 && (rawTime > lastAdvancingTimeRef.current + 0.05 || el.readyState >= 3)) {
+    if (!el.paused && el.readyState >= 2 && (rawTime > lastAdvancingTimeRef.current + 0.04 || el.readyState >= 3)) {
       lastAdvancingTimeRef.current = rawTime;
       hasMediaStartedRef.current = true;
       bufferingStartedAtRef.current = null;
-      if (isBuffering) {
+      if (isBufferingRef.current) {
+        isBufferingRef.current = false;
         setIsBuffering(false);
       }
     }
     const actualPos = getActualCurrentTime();
     const effectiveDur = getEffectiveDuration();
-    if (effectiveDur > 0 && effectiveDur !== duration) {
+    if (effectiveDur > 0 && Math.abs(effectiveDur - durationRef.current) >= 1) {
       setDuration(effectiveDur);
     }
     if (
-      !internalReloadingRef.current &&
       el.getAttribute('src') &&
       (hasMediaStartedRef.current || rawTime > 0 || el.ended) &&
       Date.now() >= seekLockUntilRef.current
@@ -3151,20 +3270,28 @@ export function VideoPlayerModal({
       recordLastKnownPlayback(media, actualPos, effectiveDur, Boolean(el.ended));
     }
     if (!pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
-      setCurrentTime(actualPos);
+      const now = Date.now();
+      if (el.paused || ((controlsVisibleRef.current || isMiniModeRef.current) && now - lastUiSyncMsRef.current >= 950)) {
+        lastUiSyncMsRef.current = now;
+        setCurrentTime(actualPos);
+      }
       syncMediaSessionPosition();
     }
-    if (!trailerMode && actualPos >= 1 && !internalReloadingRef.current) {
-      persistProgress(actualPos, effectiveDur, false);
+    if (!trailerMode && actualPos >= 1) {
+      const now = Date.now();
+      if (now - lastPersistMsRef.current >= 1500) {
+        lastPersistMsRef.current = now;
+        persistProgress(actualPos, effectiveDur, false);
+      }
     }
     const isHlsStream = Boolean(streamUrl && streamUrl.includes('/hls/index.m3u8'));
+    const skipFrameChecks = clientCaps.isAppleWebKit || clientCaps.isAndroidOrFireTv || isHlsStream;
     const audioDecoded = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number })
       .webkitAudioDecodedByteCount;
     const videoEl = el instanceof HTMLVideoElement ? el : null;
     const videoDecodedFrames = getDecodedVideoFrameCount(videoEl);
     if (
-      !clientCaps.isAppleWebKit &&
-      !isHlsStream &&
+      !skipFrameChecks &&
       !zeroFrameCheckedRef.current &&
       media.mediaKind !== 'audio' &&
       !trailerMode &&
@@ -3183,8 +3310,7 @@ export function VideoPlayerModal({
       return;
     }
     if (
-      !clientCaps.isAppleWebKit &&
-      !isHlsStream &&
+      !skipFrameChecks &&
       !silentAudioCheckedRef.current &&
       media.mediaKind !== 'audio' &&
       Boolean(media.audioCodec || probedAudioCodec) &&
@@ -3857,6 +3983,7 @@ export function VideoPlayerModal({
                 mediaElRef.current = node;
               }}
               src={streamUrl || undefined}
+              data-transcode-start={activeStreamStartSec}
               autoPlay
               muted={muted}
               preload="auto"
@@ -3864,16 +3991,18 @@ export function VideoPlayerModal({
               onContextMenu={(e) => e.preventDefault()}
               className="sr-only"
               onLoadStart={() => {
-                internalReloadingRef.current = false;
-                setIsBuffering(true);
+                lastAdvancingTimeRef.current = 0;
+                if (!hasMediaStartedRef.current) setIsBuffering(true);
               }}
               onLoadedData={() => {
                 internalReloadingRef.current = false;
+                seekLockUntilRef.current = 0;
                 hasMediaStartedRef.current = true;
                 setIsBuffering(false);
               }}
               onCanPlay={() => {
                 internalReloadingRef.current = false;
+                seekLockUntilRef.current = 0;
                 hasMediaStartedRef.current = true;
                 setIsBuffering(false);
                 const el = mediaElRef.current;
@@ -3892,25 +4021,46 @@ export function VideoPlayerModal({
                 if (!el) return;
                 try {
                   if (el.buffered.length > 0) {
-                    const offset = isLiveTranscodeRef.current ? transcodeStartSec : 0;
-                    setBufferedEnd(offset + el.buffered.end(el.buffered.length - 1));
+                    const offset = getElementTranscodeOffset(el);
+                    const bEnd = offset + el.buffered.end(el.buffered.length - 1);
+                    const dur = getEffectiveDuration();
+                    if (dur > 0) {
+                      const pct = `${Math.max(0, Math.min(1, bEnd / dur)) * 100}%`;
+                      if (mainBufferedFillRef.current) mainBufferedFillRef.current.style.width = pct;
+                      if (miniBufferedFillRef.current) miniBufferedFillRef.current.style.width = pct;
+                    }
+                    if (!isPlaying) setBufferedEnd(bEnd);
                   }
                 } catch {
                   // Ignore
                 }
               }}
-              onSeeking={() => setIsBuffering(true)}
+              onSeeking={() => {
+                lastAdvancingTimeRef.current = mediaElRef.current?.currentTime || 0;
+                setIsBuffering(true);
+              }}
               onSeeked={() => {
                 seekLockUntilRef.current = 0;
                 targetSeekTimeRef.current = null;
+                lastAdvancingTimeRef.current = mediaElRef.current?.currentTime || 0;
                 setIsBuffering(false);
                 setCurrentTime(getActualCurrentTime());
               }}
-              onStalled={() => {
-                if (!userPausedRef.current) setIsBuffering(true);
+              onStalled={(e) => {
+                if (!userPausedRef.current && !internalReloadingRef.current && e.currentTarget.readyState < 2) {
+                  setIsBuffering(true);
+                }
               }}
-              onWaiting={() => {
-                if (!userPausedRef.current) setIsBuffering(true);
+              onWaiting={(e) => {
+                const el = e.currentTarget;
+                if (
+                  !userPausedRef.current &&
+                  !el.paused &&
+                  el.readyState < 3 &&
+                  (el.readyState < 2 || Math.abs((el.currentTime || 0) - lastAdvancingTimeRef.current) < 0.08)
+                ) {
+                  setIsBuffering(true);
+                }
               }}
               onPlaying={() => {
                 internalReloadingRef.current = false;
@@ -3980,6 +4130,7 @@ export function VideoPlayerModal({
                 if (el && el.getAttribute('src') && (hasMediaStartedRef.current || el.currentTime > 0 || el.ended)) {
                   const actualPos = getActualCurrentTime();
                   const effectiveDur = getEffectiveDuration();
+                  setCurrentTime(actualPos);
                   recordLastKnownPlayback(media, actualPos, effectiveDur, Boolean(el.ended));
                   persistPausedProgress(actualPos, effectiveDur, Boolean(el.ended));
                 }
@@ -4000,6 +4151,7 @@ export function VideoPlayerModal({
               mediaElRef.current = node;
             }}
             src={streamUrl || undefined}
+            data-transcode-start={activeStreamStartSec}
             poster={!isPlaying && !hasMediaStartedRef.current ? getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined : undefined}
             className="w-full h-full object-contain bg-black"
             autoPlay
@@ -4013,16 +4165,18 @@ export function VideoPlayerModal({
             onContextMenu={(e) => e.preventDefault()}
             onClick={!isInAppFloating && !isOsPipActive ? handleSurfaceClick : undefined}
             onLoadStart={() => {
-              internalReloadingRef.current = false;
-              setIsBuffering(true);
+              lastAdvancingTimeRef.current = 0;
+              if (!hasMediaStartedRef.current) setIsBuffering(true);
             }}
             onLoadedData={() => {
               internalReloadingRef.current = false;
+              seekLockUntilRef.current = 0;
               hasMediaStartedRef.current = true;
               setIsBuffering(false);
             }}
             onCanPlay={() => {
               internalReloadingRef.current = false;
+              seekLockUntilRef.current = 0;
               hasMediaStartedRef.current = true;
               setIsBuffering(false);
               const el = mediaElRef.current;
@@ -4041,17 +4195,28 @@ export function VideoPlayerModal({
               if (!el) return;
               try {
                 if (el.buffered.length > 0) {
-                  const offset = isLiveTranscodeRef.current ? transcodeStartSec : 0;
-                  setBufferedEnd(offset + el.buffered.end(el.buffered.length - 1));
+                  const offset = getElementTranscodeOffset(el);
+                  const bEnd = offset + el.buffered.end(el.buffered.length - 1);
+                  const dur = getEffectiveDuration();
+                  if (dur > 0) {
+                    const pct = `${Math.max(0, Math.min(1, bEnd / dur)) * 100}%`;
+                    if (mainBufferedFillRef.current) mainBufferedFillRef.current.style.width = pct;
+                    if (miniBufferedFillRef.current) miniBufferedFillRef.current.style.width = pct;
+                  }
+                  if (!isPlaying) setBufferedEnd(bEnd);
                 }
               } catch {
                 // Ignore
               }
             }}
-            onSeeking={() => setIsBuffering(true)}
+            onSeeking={() => {
+              lastAdvancingTimeRef.current = mediaElRef.current?.currentTime || 0;
+              setIsBuffering(true);
+            }}
             onSeeked={() => {
               seekLockUntilRef.current = 0;
               targetSeekTimeRef.current = null;
+              lastAdvancingTimeRef.current = mediaElRef.current?.currentTime || 0;
               setIsBuffering(false);
               const actualPos = getActualCurrentTime();
               setCurrentTime(actualPos);
@@ -4060,12 +4225,18 @@ export function VideoPlayerModal({
               }
             }}
             onStalled={(e) => {
-              if (!userPausedRef.current && e.currentTarget.readyState < 3) {
+              if (!userPausedRef.current && !internalReloadingRef.current && e.currentTarget.readyState < 2) {
                 setIsBuffering(true);
               }
             }}
             onWaiting={(e) => {
-              if (!userPausedRef.current && e.currentTarget.readyState < 3) {
+              const el = e.currentTarget;
+              if (
+                !userPausedRef.current &&
+                !el.paused &&
+                el.readyState < 3 &&
+                (el.readyState < 2 || Math.abs((el.currentTime || 0) - lastAdvancingTimeRef.current) < 0.08)
+              ) {
                 setIsBuffering(true);
               }
             }}
@@ -4137,6 +4308,7 @@ export function VideoPlayerModal({
               if (el && el.getAttribute('src') && (hasMediaStartedRef.current || el.currentTime > 0 || el.ended)) {
                 const actualPos = getActualCurrentTime();
                 const effectiveDur = getEffectiveDuration();
+                setCurrentTime(actualPos);
                 recordLastKnownPlayback(media, actualPos, effectiveDur, Boolean(el.ended));
                 persistPausedProgress(actualPos, effectiveDur, Boolean(el.ended));
               }
@@ -4230,19 +4402,18 @@ export function VideoPlayerModal({
                   </button>
                   {effectiveSliderMax > 0 && (
                     <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-[#D1D5DB]">
-                      <span>{formatPlayerTime(displayedTime)}</span>
+                      <span ref={miniCurrentTimeTextRef}>{formatPlayerTime(displayedTime)}</span>
                       <span>/</span>
                       <span>{formatPlayerTime(effectiveSliderMax)}</span>
                     </div>
                   )}
                 </div>
                 <div className="relative h-1.5 rounded-full bg-white/25 overflow-hidden">
-                  {bufferedFraction > 0 && (
-                    <div
-                      className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
-                      style={{ width: `${bufferedFraction * 100}%` }}
-                    />
-                  )}
+                  <div
+                    ref={miniBufferedFillRef}
+                    className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
+                    style={{ width: `${bufferedFraction * 100}%` }}
+                  />
                   <div
                     ref={miniProgressFillRef}
                     className="absolute inset-y-0 left-0 playon-gradient-bar rounded-full"
@@ -5011,7 +5182,10 @@ export function VideoPlayerModal({
 
             {/* Synchronized Smooth Progress Bar with Buffered Track & Touch Scrubbing */}
             <div className="flex items-center gap-3">
-              <span className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem]">
+              <span
+                ref={mainCurrentTimeTextRef}
+                className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem]"
+              >
                 {formatPlayerTime(displayedTime)}
               </span>
               <div
@@ -5038,13 +5212,12 @@ export function VideoPlayerModal({
                 style={{ touchAction: 'none' }}
                 className="relative flex-1 h-10 flex items-center cursor-pointer group/scrub select-none focus:outline-none"
               >
-                <div className="relative w-full h-1.5 group-hover/scrub:h-2 transition-all rounded-full bg-white/20 overflow-hidden">
-                  {bufferedFraction > 0 && (
-                    <div
-                      className="absolute inset-y-0 left-0 bg-white/35 rounded-full transition-[width] duration-150"
-                      style={{ width: `${bufferedFraction * 100}%` }}
-                    />
-                  )}
+                <div className="relative w-full h-1.5 group-hover/scrub:h-2 rounded-full bg-white/20 overflow-hidden">
+                  <div
+                    ref={mainBufferedFillRef}
+                    className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
+                    style={{ width: `${bufferedFraction * 100}%` }}
+                  />
                   <div
                     ref={mainProgressFillRef}
                     className="absolute inset-y-0 left-0 playon-gradient-bar rounded-full"
@@ -5054,7 +5227,7 @@ export function VideoPlayerModal({
                 {effectiveSliderMax > 0 && (
                   <div
                     ref={mainProgressThumbRef}
-                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-[#FB923C] border-2 border-white shadow-md transition-transform ${
+                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-[#FB923C] border-2 border-white shadow-md ${
                       scrubTime !== null
                         ? 'w-4 h-4 scale-125'
                         : 'w-3.5 h-3.5 scale-100 group-hover/scrub:scale-125'
