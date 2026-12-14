@@ -741,6 +741,46 @@ test('seasonal classifiers reject ambiguous substring false positives like Caspe
   assert.equal(isHalloweenHorrorMovie(pearlHarbor), false);
 });
 
+test('Plex source paths and stale Plex genres never create a Plex shelf and keep real subfolder shelves visible', () => {
+  const plexRootFilm = mediaItem('plex-root-film', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Footloose',
+    year: 1984,
+    originType: 'host-folder',
+    sourceFolderId: 'folder-plex',
+    sourceLabel: 'Plex',
+    sourcePath: 'D:\\Plex\\Footloose (1984)\\Footloose.mkv',
+    filename: 'Footloose.mkv',
+    genre: 'Plex',
+  });
+  const plexSubfolderFilm = mediaItem('plex-subfolder-film', 'Film', '2026-12-09T10:00:00.000Z', {
+    title: 'Bon Cop Bad Cop',
+    year: 2006,
+    originType: 'host-folder',
+    sourceFolderId: 'folder-plex',
+    sourceLabel: 'Plex',
+    sourcePath: 'D:\\Plex\\Films Québec\\Bon Cop Bad Cop (2006)\\Bon Cop Bad Cop.mkv',
+    filename: 'Bon Cop Bad Cop.mkv',
+  });
+  const staleUploadPlex = mediaItem('upload-plex-genre', 'Film', '2026-12-08T10:00:00.000Z', {
+    title: 'Miami Vice',
+    year: 2006,
+    originType: 'upload',
+    genre: 'Plex Media',
+  });
 
+  assert.equal(getPrimaryShelfGenre(plexRootFilm), '');
+  assert.equal(getPrimaryShelfGenre(plexSubfolderFilm), 'Films Québec');
+  assert.equal(getPrimaryShelfGenre(staleUploadPlex), '');
 
+  const shelves = buildLibraryShelves(
+    [plexRootFilm, plexSubfolderFilm, staleUploadPlex],
+    {},
+    Date.UTC(2026, 11, 14)
+  );
+  const shelfTitles = shelves.map((s) => s.title);
 
+  assert.equal(shelfTitles.includes('Plex'), false);
+  assert.equal(shelfTitles.includes('Plex Media'), false);
+  assert.equal(shelfTitles.includes('Films'), true);
+  assert.equal(shelfTitles.includes('Films Québec'), true);
+});

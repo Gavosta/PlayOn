@@ -167,6 +167,9 @@ const GENERIC_ROOT_CONTAINERS = new Set([
   'library',
   'bibliotheque',
   'nas',
+  'plex',
+  'plex media',
+  'plex media server',
 ]);
 
 const WRAPPER_DIR_REGEX =
@@ -500,7 +503,8 @@ export function getMediaGenre(
     });
     result = ctx.genre || '';
   } else if (item.genre && item.genre.trim()) {
-    result = formatGenreLabel(item.genre);
+    const formatted = formatGenreLabel(item.genre);
+    result = GENERIC_ROOT_CONTAINERS.has(normalizeDirectoryToken(formatted)) ? '' : formatted;
   } else {
     const ctx = extractDirectoryMediaContext({
       sourcePath: item.sourcePath,
@@ -510,6 +514,9 @@ export function getMediaGenre(
       filename: item.filename,
     });
     result = ctx.genre || '';
+  }
+  if (result && GENERIC_ROOT_CONTAINERS.has(normalizeDirectoryToken(result))) {
+    result = '';
   }
   setBoundedMemo(mediaGenreMemo, cacheKey, result);
   return result;
@@ -530,7 +537,9 @@ export function getMediaFolderBreadcrumb(item: Pick<MediaItem, 'sourcePath' | 't
   if (ctx.folderTrail.length > 0) {
     result = ctx.folderTrail.map((part) => formatGenreLabel(part)).join(' / ');
   } else {
-    const genre = item.genre ? formatGenreLabel(item.genre) : '';
+    const rawGenre = item.genre ? formatGenreLabel(item.genre) : '';
+    const genre =
+      rawGenre && !GENERIC_ROOT_CONTAINERS.has(normalizeDirectoryToken(rawGenre)) ? rawGenre : '';
     result = genre ? `${item.category} / ${genre}` : item.category;
   }
   setBoundedMemo(mediaBreadcrumbMemo, cacheKey, result);
@@ -2077,6 +2086,9 @@ export function getPrimaryShelfGenre(
     raw = firstPart ? formatGenreLabel(firstPart) : raw;
   }
   const norm = normalizeDirectoryToken(raw);
+  if (GENERIC_ROOT_CONTAINERS.has(norm)) {
+    return '';
+  }
   if (norm === 'jeunesse' || norm === 'enfants' || norm === 'kids') {
     return 'Pour Enfants';
   }

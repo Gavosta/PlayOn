@@ -18,7 +18,7 @@ interface SeasonalThemeConfig {
 
 const SEASONAL_THEMES: Record<SeasonalThemeKind, SeasonalThemeConfig> = {
   remembrance: {
-    imageSrc: '/assets/aistudio/Template_Jour_du_souvenir_a94e7251.jpg',
+    imageSrc: '/seasonal/remembrance.jpg',
     sectionBorderClass: 'border-[#B94A38]/45',
     sectionBgClass: 'bg-[#160B07]',
     wellBgClass: 'bg-[#110A08]/95',
@@ -30,7 +30,7 @@ const SEASONAL_THEMES: Record<SeasonalThemeKind, SeasonalThemeConfig> = {
     glowClass: 'bg-[#DC2626]/10',
   },
   valentine: {
-    imageSrc: '/assets/aistudio/Template_St_Valentin_63696b5a.jpg',
+    imageSrc: '/seasonal/valentine.jpg',
     sectionBorderClass: 'border-[#E11D48]/45',
     sectionBgClass: 'bg-[#180A0E]',
     wellBgClass: 'bg-[#12090C]/95',
@@ -42,7 +42,7 @@ const SEASONAL_THEMES: Record<SeasonalThemeKind, SeasonalThemeConfig> = {
     glowClass: 'bg-[#E11D48]/12',
   },
   holiday: {
-    imageSrc: '/assets/aistudio/Template_temps_des_fetes_568f05c9.jpg',
+    imageSrc: '/seasonal/holiday.jpg',
     sectionBorderClass: 'border-[#C89643]/45',
     sectionBgClass: 'bg-[#170E07]',
     wellBgClass: 'bg-[#120C07]/95',
@@ -54,7 +54,7 @@ const SEASONAL_THEMES: Record<SeasonalThemeKind, SeasonalThemeConfig> = {
     glowClass: 'bg-[#D97706]/10',
   },
   halloween: {
-    imageSrc: '/assets/aistudio/Template_Holloween_7dde1fc6.jpg',
+    imageSrc: '/seasonal/halloween.jpg',
     sectionBorderClass: 'border-[#C26B27]/45',
     sectionBgClass: 'bg-[#140A14]',
     wellBgClass: 'bg-[#110912]/95',
@@ -102,11 +102,6 @@ export function SeasonalShelfSection({
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
             className="hidden md:block pointer-events-none select-none absolute inset-x-0 top-0 w-full h-auto"
-          />
-          {/* Inner card-well backdrop covering template empty slot outlines behind live media cards */}
-          <div
-            aria-hidden="true"
-            className={`hidden md:block pointer-events-none absolute inset-x-[1.1%] top-[3.1%] bottom-6 rounded-xl ${theme.wellBgClass}`}
           />
           {/* Bottom shelf rim extracted from the exact template bottom edge */}
           <div
@@ -202,26 +197,36 @@ export function SeasonalShelfSection({
       </div>
 
       {/* Shelf cards content positioned cleanly inside the template frame */}
-      <div className="relative z-10 px-3.5 pb-3 pt-3 md:pl-[1.6%] md:pr-[3.8%] md:pt-[3.2%] md:pb-3.5">
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute -top-8 left-1/4 h-24 w-1/2 rounded-full blur-3xl ${theme.glowClass}`}
-        />
-        {children}
+      <div className="relative z-10 md:pt-[3.2%]">
+        <div className="relative px-3.5 pb-3 pt-3 md:pl-[1.6%] md:pr-[3.8%] md:pt-1.5 md:pb-3.5">
+          {!imgFailed && (
+            <div
+              aria-hidden="true"
+              className={`hidden md:block pointer-events-none absolute inset-x-[1.1%] top-0 bottom-2 rounded-xl ${theme.wellBgClass}`}
+            />
+          )}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute -top-8 left-1/4 h-24 w-1/2 rounded-full blur-3xl ${theme.glowClass}`}
+          />
+          <div className="relative z-10">
+            {children}
 
-        {/* Subtle bottom-right action link so top garlands and corner flowers are never covered */}
-        {onAction && (
-          <div className="hidden md:flex justify-end pt-2">
-            <button
-              type="button"
-              onClick={onAction}
-              className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FDE68A] focus:outline-none ${theme.accentBorderClass} ${theme.accentTextClass}`}
-            >
-              <span>{actionLabel}</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+            {/* Subtle bottom-right action link so top garlands and corner flowers are never covered */}
+            {onAction && (
+              <div className="hidden md:flex justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={onAction}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FDE68A] focus:outline-none ${theme.accentBorderClass} ${theme.accentTextClass}`}
+                >
+                  <span>{actionLabel}</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
     </section>
   );
