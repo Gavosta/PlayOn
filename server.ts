@@ -3575,6 +3575,9 @@ async function startServer() {
     let bufferedBytes = 0;
 
     const shouldCompressResponse = () => {
+      if (res.headersSent) {
+        return false;
+      }
       if (res.statusCode < 200 || res.statusCode >= 300 || res.statusCode === 204 || res.statusCode === 206) {
         return false;
       }
@@ -3588,6 +3591,15 @@ async function startServer() {
       return true;
     };
 
+    const flushUncompressedBuffer = () => {
+      if (bufferedChunks.length === 0) return;
+      for (const queued of bufferedChunks) {
+        origWrite(queued);
+      }
+      bufferedChunks = [];
+      bufferedBytes = 0;
+    };
+
     const startGzipStream = () => {
       decided = true;
       res.removeHeader('content-length');
@@ -3598,24 +3610,63 @@ async function startServer() {
       }
       const gz = zlib.createGzip({ level: 5 });
       gzipStream = gz;
+      let waitingResDrain = false;
+      let waitingGzipDrain = false;
+      let emittingGzipDrain = false;
+
+      const onResDrain = () => {
+        if (emittingGzipDrain) return;
+        if (waitingResDrain) {
+          waitingResDrain = false;
+          gz.resume();
+        }
+        if (waitingGzipDrain && !gz.writableNeedDrain && !res.destroyed) {
+          waitingGzipDrain = false;
+          emittingGzipDrain = true;
+          res.emit('drain');
+          emittingGzipDrain = false;
+        }
+      };
+      res.on('drain', onResDrain);
+
+      gz.on('drain', () => {
+        if (waitingGzipDrain && !waitingResDrain && !res.destroyed) {
+          waitingGzipDrain = false;
+          emittingGzipDrain = true;
+          res.emit('drain');
+          emittingGzipDrain = false;
+        }
+      });
+
       gz.on('data', (chunk: Buffer) => {
         if (!res.destroyed && !res.writableEnded) {
-          origWrite(chunk);
+          if (!origWrite(chunk)) {
+            waitingResDrain = true;
+            gz.pause();
+          }
         }
       });
       gz.on('end', () => {
+        res.off('drain', onResDrain);
         if (!res.destroyed && !res.writableEnded) {
           origEnd();
         }
       });
       gz.on('error', () => {
+        res.off('drain', onResDrain);
         if (!res.destroyed && !res.writableEnded) {
           origEnd();
         }
       });
       res.once('close', () => {
+        res.off('drain', onResDrain);
         gz.destroy();
       });
+
+      (gz as zlib.Gzip & { __trackWrite?: (ok: boolean) => boolean }).__trackWrite = (ok: boolean) => {
+        if (!ok) waitingGzipDrain = true;
+        return ok;
+      };
     };
 
     const toBuffer = (chunk: unknown, encoding?: BufferEncoding): Buffer => {
@@ -3631,6 +3682,7 @@ async function startServer() {
       if (!decided) {
         if (!shouldCompressResponse()) {
           decided = true;
+          flushUncompressedBuffer();
           return origWrite(chunk as string, encoding as BufferEncoding, callback);
         }
         const buf = toBuffer(chunk, encoding);
@@ -3638,17 +3690,23 @@ async function startServer() {
         bufferedBytes += buf.length;
         if (bufferedBytes >= 1024) {
           startGzipStream();
+          let ok = true;
           for (const queued of bufferedChunks) {
-            gzipStream!.write(queued);
+            ok = gzipStream!.write(queued);
           }
           bufferedChunks = [];
           bufferedBytes = 0;
+          const tracked = (gzipStream as zlib.Gzip & { __trackWrite?: (v: boolean) => boolean }).__trackWrite;
+          if (callback) callback(null);
+          return tracked ? tracked(ok) : ok;
         }
         if (callback) callback(null);
         return true;
       }
       if (gzipStream) {
-        return gzipStream.write(toBuffer(chunk, encoding), callback);
+        const ok = gzipStream.write(toBuffer(chunk, encoding), callback);
+        const tracked = (gzipStream as zlib.Gzip & { __trackWrite?: (v: boolean) => boolean }).__trackWrite;
+        return tracked ? tracked(ok) : ok;
       }
       return origWrite(chunk as string, encoding as BufferEncoding, callback);
     }) as Response['write'];
@@ -3667,12 +3725,7 @@ async function startServer() {
         decided = true;
         const totalSize = bufferedBytes + (finalBuf?.length ?? 0);
         if (!shouldCompressResponse() || totalSize < 1024) {
-          if (bufferedChunks.length > 0) {
-            for (const queued of bufferedChunks) {
-              origWrite(queued);
-            }
-            bufferedChunks = [];
-          }
+          flushUncompressedBuffer();
           return finalBuf !== null ? origEnd(finalBuf, callback) : origEnd(callback);
         }
         startGzipStream();
@@ -3680,6 +3733,7 @@ async function startServer() {
           gzipStream!.write(queued);
         }
         bufferedChunks = [];
+        bufferedBytes = 0;
         if (callback) gzipStream!.once('end', callback);
         return finalBuf !== null ? gzipStream!.end(finalBuf) : gzipStream!.end();
       }
