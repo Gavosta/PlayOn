@@ -532,6 +532,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN || secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          DEFAULT_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.meta.outputs.tag }}
           COMMIT_SHA: ${{ needs.prepare-release-sources.outputs.commit_sha }}
@@ -568,8 +569,27 @@ jobs:
             fi
             echo "$CREATE_OUT" >&2
 
-            if echo "$CREATE_OUT" | grep -qiE 'HTTP 403|Resource not accessible by integration'; then
-              echo "::error::GitHub blocked release creation (HTTP 403). Check Settings -> Actions -> General -> Workflow permissions ('Read and write permissions'), check Settings -> Rules -> Rulesets / Tag protection for 'v*' tags, or add a repo secret named GH_RELEASE_TOKEN (PAT with Contents: Read and write)." >&2
+            if echo "$CREATE_OUT" | grep -qiE 'HTTP 403|Resource not accessible by integration|Bad credentials|HTTP 401'; then
+              if [ -n "${DEFAULT_GITHUB_TOKEN:-}" ] && [ "${GH_TOKEN:-}" != "${DEFAULT_GITHUB_TOKEN}" ]; then
+                echo "Custom token failed ($CREATE_RC); falling back to workflow GITHUB_TOKEN..." >&2
+                export GH_TOKEN="$DEFAULT_GITHUB_TOKEN"
+                set +e
+                CREATE_OUT=$(gh release create "$TAG" \
+                  --repo "$GH_REPO" \
+                  --target "$COMMIT_SHA" \
+                  --title "$RELEASE_TITLE" \
+                  --notes-file release-assets/RELEASE-NOTES.md \
+                  --latest 2>&1)
+                CREATE_RC=$?
+                set -e
+                if [ "$CREATE_RC" -eq 0 ]; then
+                  echo "$CREATE_OUT"
+                  return 0
+                fi
+                echo "$CREATE_OUT" >&2
+              fi
+              ERR_ONE_LINE="$(printf '%s' "$CREATE_OUT" | tr '\r\n' ' ' | sed 's/  */ /g' | cut -c1-240)"
+              echo "::error::GitHub blocked release creation (HTTP 403: ${ERR_ONE_LINE}). Push latest .github/workflows/release.yml and trigger a NEW run (not Re-run) after setting Settings -> Actions -> General -> Workflow permissions to 'Read and write permissions'." >&2
               return 2
             fi
 
