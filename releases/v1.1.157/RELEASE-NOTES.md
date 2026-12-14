@@ -28,9 +28,6 @@
 - **Interface Android actualisée par OTA** : après validation que le serveur connecté exécute la même version, l’application peut télécharger et appliquer le bundle Web vérifié par SHA-256 sans réinstaller l’APK.
 - **Application Web / Internet (PWA)** : les vérifications et installations de mises à jour sont lancées manuellement depuis l’écran « Mises à jour ».
 
-### Historique technique des modifications
-- feat(updates): improve GitHub release resolution and version matching
-
 > **Note Android / Google Play Protect :** comme l’APK est distribué directement hors Google Play Store, si Android affiche un avertissement standard pour application hors Play Store lors de l’installation manuelle, touchez **« Installer quand même »**.
 >
 > **Aucune perte de données :** la mise à jour conserve automatiquement vos dossiers indexés, jaquettes, comptes clients, profils foyer et historiques de lecture.
