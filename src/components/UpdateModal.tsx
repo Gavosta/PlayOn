@@ -933,7 +933,7 @@ export function UpdateModal({
                   {guideDevice === 'firetv' && (
                     <>
                       <li>Activez « Applications de sources inconnues » dans Paramètres → Ma Fire TV → Options développeurs.</li>
-                      <li>Téléchargez PlayOn-FireStick-TV.apk via l’app Downloader (ou ouvrez /?mode=tv dans Silk).</li>
+                      <li>Dans l’app Downloader, entrez l’URL complète de votre serveur suivie de <code className="font-mono text-[#F4F5F7]">/firestick.apk</code> (copiable dans Applications → Guide APK Fire Stick — ne tapez pas uniquement <code className="font-mono text-[#F4F5F7]">PlayOn-FireStick-TV.apk</code> sans <code className="font-mono text-[#F4F5F7]">https://</code> ou <code className="font-mono text-[#F4F5F7]">http://</code>), ou ouvrez <code className="font-mono text-[#F4F5F7]">/?mode=tv</code> dans Silk.</li>
                       <li>Installez et couplez votre écran TV avec le code à 6 chiffres ou votre compte.</li>
                     </>
                   )}

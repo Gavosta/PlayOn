@@ -3121,6 +3121,9 @@ const activeUserPresence = new Map<string, PresenceRecord>();
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+  httpServer.requestTimeout = 0;
+  httpServer.headersTimeout = 60_000;
+  httpServer.keepAliveTimeout = 65_000;
   let shuttingDown = false;
   let viteServer: { close: () => Promise<void> } | null = null;
   let releasingServerPromise: Promise<void> | null = null;
@@ -3177,6 +3180,8 @@ async function startServer() {
   const bandwidthSamples: BandwidthSample[] = [];
 
   httpServer.on('connection', (socket) => {
+    socket.setKeepAlive(true, 30_000);
+    socket.setNoDelay(true);
     trackedSockets.set(socket, {
       lastRead: socket.bytesRead,
       lastWritten: socket.bytesWritten,
@@ -8242,6 +8247,8 @@ async function startServer() {
       res.status(405).end();
       return;
     }
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
     const target = resolveAuthorizedStreamTarget(req, res);
     if (!target) return;
     const { settings, caller, item, filePath } = target;
@@ -10671,6 +10678,124 @@ async function startServer() {
     res.setHeader('Content-Length', String(pkg.buffer.length));
     res.send(pkg.buffer);
   });
+
+  async function serveDirectApkAsset(
+    kind: 'firestick' | 'android',
+    req: express.Request,
+    res: express.Response
+  ) {
+    const defaultFilename =
+      kind === 'firestick' ? 'PlayOn-FireStick-TV.apk' : 'PlayOn-Android-Mobile.apk';
+
+    const localCandidates =
+      kind === 'firestick'
+        ? [
+            path.resolve(APP_ROOT, 'out-apks', 'firetv-aligned.apk'),
+            path.resolve(APP_ROOT, 'out-apks', 'PlayOn-FireStick-TV.apk'),
+            path.resolve(APP_ROOT, 'public', 'PlayOn-FireStick-TV.apk'),
+            path.resolve(APP_ROOT, 'public', 'firestick.apk'),
+          ]
+        : [
+            path.resolve(APP_ROOT, 'out-apks', 'android-aligned.apk'),
+            path.resolve(APP_ROOT, 'out-apks', 'PlayOn-Android-Mobile.apk'),
+            path.resolve(APP_ROOT, 'public', 'PlayOn-Android-Mobile.apk'),
+            path.resolve(APP_ROOT, 'public', 'android.apk'),
+          ];
+
+    for (const candidatePath of localCandidates) {
+      try {
+        if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
+          res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('Content-Disposition', `attachment; filename="${defaultFilename}"`);
+          res.sendFile(candidatePath);
+          return;
+        }
+      } catch {
+        // Ignore unreadable local APK candidate
+      }
+    }
+
+    const pickAsset = (assetList: UpdateAssetInfo[]) =>
+      kind === 'firestick'
+        ? assetList.find((a) => /firestick.*\.apk$/i.test(a.name)) ||
+          assetList.find((a) => /tv.*\.apk$/i.test(a.name)) ||
+          assetList.find((a) => /\.apk$/i.test(a.name)) ||
+          null
+        : assetList.find((a) => /android-mobile\.apk$/i.test(a.name)) ||
+          assetList.find((a) => /\.apk$/i.test(a.name) && !/firestick/i.test(a.name)) ||
+          assetList.find((a) => /\.apk$/i.test(a.name)) ||
+          null;
+
+    let status = await fetchLatestUpdateStatus(false);
+    let asset = pickAsset(status.assets);
+    if (!asset) {
+      status = await fetchLatestUpdateStatus(true);
+      asset = pickAsset(status.assets);
+    }
+
+    if (!asset || !asset.downloadUrl) {
+      res.redirect(
+        302,
+        status.githubReleaseUrl || 'https://github.com/Gavosta/PlayOn/releases/latest'
+      );
+      return;
+    }
+
+    try {
+      req.setTimeout?.(0);
+      res.setTimeout?.(0);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 300_000);
+      req.on('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
+      const dlRes = await fetch(asset.downloadUrl, {
+        signal: controller.signal,
+        redirect: 'follow',
+        headers: { 'User-Agent': `PlayOn/${RELEASE_VERSION}` },
+      });
+      clearTimeout(timer);
+      if (!dlRes.ok || !dlRes.body) {
+        res.redirect(302, asset.downloadUrl);
+        return;
+      }
+      const len = dlRes.headers.get('content-length');
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${asset.name.replace(/["\r\n]/g, '') || defaultFilename}"`
+      );
+      if (len) res.setHeader('Content-Length', len);
+      await pipeline(
+        Readable.fromWeb(dlRes.body as unknown as import('node:stream/web').ReadableStream),
+        res
+      );
+    } catch {
+      if (!res.headersSent) {
+        res.redirect(302, asset.downloadUrl);
+      }
+    }
+  }
+
+  app.get('/firestick', (_req, res) => {
+    res.redirect(302, '/firestick.apk');
+  });
+  app.get(
+    ['/firestick.apk', '/PlayOn-FireStick-TV.apk', '/api/downloads/firestick.apk'],
+    (req, res) => {
+      void serveDirectApkAsset('firestick', req, res);
+    }
+  );
+  app.get(
+    ['/android.apk', '/PlayOn-Android-Mobile.apk', '/api/downloads/android.apk'],
+    (req, res) => {
+      void serveDirectApkAsset('android', req, res);
+    }
+  );
 
   const prebuiltDistDir = fs.existsSync(path.resolve(APP_ROOT, 'dist', 'index.html'))
     ? path.resolve(APP_ROOT, 'dist')

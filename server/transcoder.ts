@@ -882,8 +882,10 @@ function selectVideoEncoderArgs(
       '4.1',
       '-preset',
       'veryfast',
-      '-tune',
-      'zerolatency',
+      '-bf',
+      '2',
+      '-rc-lookahead',
+      '12',
       '-g',
       '48',
       '-keyint_min',
@@ -995,6 +997,8 @@ export function streamTranscodedMedia(
   if (!ffmpegBin) {
     return false;
   }
+  req.setTimeout?.(0);
+  res.setTimeout?.(0);
 
   const caps = detectTranscodeCapabilities();
   const isAudioStream =
@@ -1683,6 +1687,7 @@ export async function serveHlsSegment(
     res.status(404).end();
     return;
   }
+  res.setTimeout?.(0);
   res.status(200);
   res.setHeader('Content-Type', 'video/mp2t');
   res.setHeader('Cache-Control', 'no-store');

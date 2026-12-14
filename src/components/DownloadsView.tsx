@@ -106,12 +106,13 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     title: 'Fire TV & Android TV',
     badge: 'Télévision',
     platformMeta: 'Fire OS 6–8 · Android / Google TV · APK',
-    installerName: 'PlayOn-FireStick-TV.apk',
+    installerName: '/firestick.apk (PlayOn-FireStick-TV.apk)',
     summary:
       'Interface TV 10 pieds pilotable à la télécommande (D-pad, Play/Pause, Avance rapide) avec bannière Leanback.',
     details: [
-      'Compatible Fire TV Stick Lite, 4K, Cube, Android TV et Google TV',
-      'Ouverture possible sans APK directement via Amazon Silk sur /?mode=tv',
+      'Compatible Fire TV Stick Lite, 4K, 4K Max, Cube, Android TV et Google TV',
+      'Sans PC (Downloader) : débloquez Options développeur (7 clics sur À propos), autorisez Downloader puis entrez l’URL complète …/firestick.apk',
+      'Depuis Windows (Wi-Fi) : activez Débogage ADB sur la TV puis lancez Install-Firestick-Windows.ps1',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Firestick-Windows.ps1',
     icon: Tv,
@@ -139,6 +140,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);
+  const [showFirestickGuide, setShowFirestickGuide] = useState(false);
   const [showSamsungGuide, setShowSamsungGuide] = useState(false);
 
   const windowOrigin = typeof window !== 'undefined' ? getPlayOnServerOrigin() : '';
@@ -154,6 +156,8 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const endpointMode: 'external' | 'lan' = httpsBaseUrl ? 'external' : 'lan';
   const httpsTvUrl = httpsBaseUrl ? `${httpsBaseUrl.replace(/\/$/, '')}/?mode=tv` : '';
   const lanTvUrl = lanBaseUrl ? `${lanBaseUrl.replace(/\/$/, '')}/?mode=tv` : '';
+  const httpsFirestickApkUrl = httpsBaseUrl ? `${httpsBaseUrl.replace(/\/$/, '')}/firestick.apk` : '';
+  const lanFirestickApkUrl = lanBaseUrl ? `${lanBaseUrl.replace(/\/$/, '')}/firestick.apk` : '';
 
   useEffect(() => {
     let active = true;
@@ -268,6 +272,38 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
       );
     }
 
+    if (spec.target === 'firestick') {
+      return (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowFirestickGuide(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Tv className="w-4 h-4" />
+            <span>Guide APK Fire Stick</span>
+          </button>
+          <a
+            href="/firestick.apk"
+            download="PlayOn-FireStick-TV.apk"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
+            title="Télécharger directement l'APK PlayOn Fire TV depuis ce serveur"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Télécharger APK</span>
+          </a>
+          <a
+            href={buildLocalPackHref(spec.target)}
+            download
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
+            title="Télécharger l'assistant local pré-configuré avec l'URL de ce serveur"
+          >
+            <span>Assistant local</span>
+          </a>
+        </div>
+      );
+    }
+
     const releaseExtLabel =
       spec.target === 'apple-macos' ? 'Release GitHub (.dmg)' : 'Release GitHub (.exe / .apk)';
 
@@ -348,6 +384,31 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
 
                   {isTvTarget && (
                     <div className="space-y-1.5">
+                      {spec.target === 'firestick' && (httpsFirestickApkUrl || lanFirestickApkUrl) && (
+                        <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-[#FB923C]/25 text-[11px]">
+                          <span className="text-[#FDBA74] truncate font-mono">
+                            {httpsFirestickApkUrl || lanFirestickApkUrl}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText(
+                                'firestick-apk-url',
+                                httpsFirestickApkUrl || lanFirestickApkUrl
+                              )
+                            }
+                            className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                          >
+                            {copiedKey === 'firestick-apk-url' ? (
+                              <Check className="w-3 h-3 text-[#22C55E]" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedKey === 'firestick-apk-url' ? 'Copié' : 'URL APK'}</span>
+                          </button>
+                        </div>
+                      )}
+
                       <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-white/[0.06] text-[11px]">
                         <span className="text-[#9AA3B2] truncate font-mono">
                           {httpsTvUrl || 'HTTPS inactif (activez le tunnel dans Réseau)'}
@@ -626,6 +687,181 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             <button
               type="button"
               onClick={() => setShowSamsungGuide(false)}
+              className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
+            >
+              Compris
+            </button>
+          </div>
+        </div>
+      )}
+      {showFirestickGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Installer l'APK sur Amazon Fire TV Stick"
+        >
+          <div className="w-full max-w-lg bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto playon-scroll">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#F4F5F7]">
+                Installer l’APK sur Amazon Fire TV Stick
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowFirestickGuide(false)}
+                className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs sm:text-sm text-[#9AA3B2]">
+              <div className="p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-2">
+                <p className="font-semibold text-[#FDBA74]">
+                  Méthode A — Directement sur le Fire Stick (sans PC, via Downloader)
+                </p>
+                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
+                  <li>
+                    Sur la TV, ouvrez <strong className="text-[#F4F5F7]">Paramètres → Ma Fire TV → À propos</strong> et cliquez <strong className="text-[#F4F5F7]">7 fois</strong> sur le nom de votre Fire TV Stick pour débloquer les <strong className="text-[#F4F5F7]">Options pour les développeurs</strong>.
+                  </li>
+                  <li>
+                    Installez l’application gratuite <strong className="text-[#F4F5F7]">Downloader</strong> depuis l’Appstore Amazon, puis allez dans <strong className="text-[#F4F5F7]">Options pour les développeurs → Installer des applications inconnues</strong> et activez <strong className="text-[#F4F5F7]">Downloader</strong>.
+                  </li>
+                  <li>
+                    Ouvrez <strong className="text-[#F4F5F7]">Downloader</strong> et entrez l’<strong className="text-[#F4F5F7]">adresse complète</strong> ci-dessous (commençant par <code className="font-mono text-[#F4F5F7]">https://</code> ou <code className="font-mono text-[#F4F5F7]">http://</code>) pour lancer le téléchargement direct de l’APK, puis validez <strong className="text-[#F4F5F7]">Installer</strong> :
+                  </li>
+                </ol>
+
+                <div className="p-2.5 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 text-[11px] text-[#FCA5A5] leading-relaxed">
+                  Ne tapez jamais uniquement <code className="font-mono text-[#F4F5F7]">playon-firestick-tv.apk</code> sans <code className="font-mono text-[#F4F5F7]">https://</code> ou <code className="font-mono text-[#F4F5F7]">http://</code> devant, sinon Downloader tente de l’ouvrir comme un site web et affiche <code className="font-mono text-[#F4F5F7]">ERR_NAME_NOT_RESOLVED</code>.
+                </div>
+
+                {httpsFirestickApkUrl && (
+                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-[#FB923C]/30 text-xs">
+                    <span className="font-mono text-[#FDBA74] truncate">{httpsFirestickApkUrl}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('modal-firestick-apk-https', httpsFirestickApkUrl)}
+                      className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                    >
+                      {copiedKey === 'modal-firestick-apk-https' ? (
+                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedKey === 'modal-firestick-apk-https' ? 'Copié' : 'Copier APK HTTPS'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {lanFirestickApkUrl && (
+                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-[#FB923C]/20 text-xs">
+                    <span className="font-mono text-[#FDBA74] truncate">{lanFirestickApkUrl}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('modal-firestick-apk-lan', lanFirestickApkUrl)}
+                      className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                    >
+                      {copiedKey === 'modal-firestick-apk-lan' ? (
+                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedKey === 'modal-firestick-apk-lan' ? 'Copié' : 'Copier APK Wi-Fi'}</span>
+                    </button>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-[#9AA3B2]">
+                  Ou via GitHub :{' '}
+                  <a
+                    href="https://github.com/Gavosta/PlayOn/releases"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[#FB923C] underline font-medium"
+                  >
+                    https://github.com/Gavosta/PlayOn/releases
+                  </a>
+                </p>
+
+                <p className="text-xs text-[#9AA3B2] pt-1">
+                  4. Au premier lancement sur la TV, saisissez l’adresse de votre serveur ci-dessous :
+                </p>
+
+                {httpsTvUrl && (
+                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-white/10 text-xs">
+                    <span className="font-mono text-[#F4F5F7] truncate">{httpsTvUrl}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('modal-firestick-https', httpsTvUrl)}
+                      className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                    >
+                      {copiedKey === 'modal-firestick-https' ? (
+                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedKey === 'modal-firestick-https' ? 'Copié' : 'Copier HTTPS'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {lanTvUrl && (
+                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-white/10 text-xs">
+                    <span className="font-mono text-[#F4F5F7] truncate">{lanTvUrl}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('modal-firestick-lan', lanTvUrl)}
+                      className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                    >
+                      {copiedKey === 'modal-firestick-lan' ? (
+                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedKey === 'modal-firestick-lan' ? 'Copié' : 'Copier Wi-Fi'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-2">
+                <p className="font-semibold text-[#F4F5F7]">
+                  Méthode B — Depuis votre PC Windows (en Wi-Fi avec ADB)
+                </p>
+                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
+                  <li>
+                    Sur le Fire Stick, activez <strong className="text-[#F4F5F7]">Débogage ADB</strong> dans <strong className="text-[#F4F5F7]">Paramètres → Ma Fire TV → Options pour les développeurs</strong> et notez son IP dans <strong className="text-[#F4F5F7]">À propos → Réseau</strong>.
+                  </li>
+                  <li>
+                    Téléchargez{' '}
+                    <a
+                      href="https://github.com/Gavosta/PlayOn/releases"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[#FB923C] underline font-medium"
+                    >
+                      PlayOn-v…-FireStick-TV.apk
+                    </a>{' '}
+                    et l’
+                    <a
+                      href={buildLocalPackHref('firestick')}
+                      download
+                      className="text-[#FB923C] underline font-medium"
+                    >
+                      Assistant local (.zip)
+                    </a>
+                    , extrayez le dossier et lancez{' '}
+                    <code className="font-mono text-[#F4F5F7]">Install-Firestick-Windows.ps1</code> puis acceptez l’autorisation affichée sur la TV.
+                  </li>
+                </ol>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowFirestickGuide(false)}
               className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
             >
               Compris

@@ -6614,12 +6614,15 @@ zipStorePath=wrapper/dists
         android:banner="@drawable/tv_banner"
         android:icon="@drawable/ic_launcher_foreground"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:networkSecurityConfig="@xml/network_security_config"
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
         <activity
             android:name=".TvMainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|locale|layoutDirection|fontScale"
             android:resizeableActivity="true"
             android:screenOrientation="landscape"
             android:supportsPictureInPicture="true">
@@ -6662,6 +6665,7 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -6727,6 +6731,7 @@ class TvMainActivity : Activity() {
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0B0D12"))
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
@@ -6846,6 +6851,7 @@ class TvMainActivity : Activity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                CookieManager.getInstance().flush()
                 val loadedHost = try { Uri.parse(url ?: "").host?.lowercase() } catch (_: Exception) { null }
                 if (activeServerHost != null && loadedHost == activeServerHost && reconnectLayout.visibility != View.VISIBLE && setupLayout.visibility != View.VISIBLE) {
                     getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).edit().putBoolean("server_verified", true).apply()
@@ -6877,6 +6883,19 @@ class TvMainActivity : Activity() {
                 if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 500) {
                     handleTvMainFrameLoadFailure("HTTP " + errorResponse?.statusCode)
                 }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                val target = activeTargetUrl
+                    ?: getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).getString("tv_url", null)?.let { appendCacheVersion(it) }
+                if (!target.isNullOrBlank()) {
+                    runOnUiThread { loadTvUrl(target) }
+                    return true
+                }
+                return super.onRenderProcessGone(view, detail)
             }
         }
 
@@ -6936,6 +6955,11 @@ class TvMainActivity : Activity() {
                 setupLayout.visibility = View.VISIBLE
             }
         }
+    }
+
+    override fun onPause() {
+        CookieManager.getInstance().flush()
+        super.onPause()
     }
 
     override fun onResume() {
@@ -7513,6 +7537,18 @@ class TvMainActivity : Activity() {
                     webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-toggle'))", null)
                     return true
                 }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    webView.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown', {key:'MediaPlay'}))", null)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    webView.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown', {key:'MediaPause'}))", null)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_STOP -> {
+                    webView.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown', {key:'MediaStop'}))", null)
+                    return true
+                }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                     webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-seek', {detail: 15}))", null)
                     return true
@@ -7639,7 +7675,8 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
 - Banniere Leanback TV (320x180) + \`network_security_config.xml\` compatible IP locale HTTP
 
 ## Installation rapide sur Firestick
-- **Methode instantanee (sans PC)** : ouvrez *Amazon Silk* ou *Downloader* sur le Firestick et entrez \`${tvUrl}\`.
+- **Methode APK via Downloader (sans PC)** : ouvrez *Downloader* sur le Firestick et entrez l'URL complete \`${safePrimaryUrl}/firestick.apk\` (ne tapez pas juste \`PlayOn-FireStick-TV.apk\` sans \`https://\` ou \`http://\`).
+- **Methode navigateur instantanee (sans APK)** : ouvrez *Amazon Silk* sur le Firestick et entrez \`${tvUrl}\`.
 - **Methode Sideload Windows (ADB sans fil)** : activez *Debogage ADB* sur le Firestick puis lancez \`Install-Firestick-Windows.ps1\`.
 `;
 
