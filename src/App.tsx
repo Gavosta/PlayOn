@@ -1132,7 +1132,10 @@ export default function App() {
         // Ignore offline polling error
       }
     };
-    const timer = window.setInterval(checkCatalogVersion, 15_000);
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void checkCatalogVersion();
+    }, 30_000);
     const syncProgressIfIdle = () => {
       if (playingMediaIdRef.current) return;
       if (authState.requireAuthForMedia && !authState.user) return;

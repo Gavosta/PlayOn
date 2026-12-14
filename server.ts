@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -8,6 +8,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
@@ -406,7 +407,7 @@ fs.mkdirSync(TRAILERS_DIR, { recursive: true });
 
 let catalogRevision = Date.now();
 let lastHostMediaPruneAt = 0;
-const HOST_MEDIA_PRUNE_INTERVAL_MS = 30_000;
+const HOST_MEDIA_PRUNE_INTERVAL_MS = 120_000;
 
 const SESSION_SIGNING_KEY = (() => {
   const fromEnv =
@@ -534,11 +535,19 @@ function buildInitialCatalog(): MediaItem[] {
   return [];
 }
 
+let catalogCache: { mtimeMs: number; size: number; items: MediaItem[] } | null = null;
+
 function readCatalog(): MediaItem[] {
   try {
     if (!fs.existsSync(CATALOG_PATH)) {
       fs.writeFileSync(CATALOG_PATH, '[]', 'utf8');
+      const emptyStat = fs.statSync(CATALOG_PATH);
+      catalogCache = { mtimeMs: emptyStat.mtimeMs, size: emptyStat.size, items: [] };
       return [];
+    }
+    const stat = fs.statSync(CATALOG_PATH);
+    if (catalogCache && catalogCache.mtimeMs === stat.mtimeMs && catalogCache.size === stat.size) {
+      return catalogCache.items.map((item) => ({ ...item }));
     }
     const raw = fs.readFileSync(CATALOG_PATH, 'utf8');
     const parsed = JSON.parse(raw) as MediaItem[];
@@ -584,7 +593,9 @@ function readCatalog(): MediaItem[] {
     if (modified) {
       fs.writeFileSync(CATALOG_PATH, JSON.stringify(cleaned, null, 2), 'utf8');
     }
-    return cleaned;
+    const postStat = modified ? fs.statSync(CATALOG_PATH) : stat;
+    catalogCache = { mtimeMs: postStat.mtimeMs, size: postStat.size, items: cleaned };
+    return cleaned.map((item) => ({ ...item }));
   } catch {
     return [];
   }
@@ -821,6 +832,16 @@ function writeCatalog(items: MediaItem[]): void {
     : new Set<string>();
   catalogRevision = Math.max(Date.now(), catalogRevision + 1);
   fs.writeFileSync(CATALOG_PATH, JSON.stringify(items, null, 2), 'utf8');
+  try {
+    const stat = fs.statSync(CATALOG_PATH);
+    catalogCache = {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      items: items.map((item) => ({ ...item })),
+    };
+  } catch {
+    catalogCache = null;
+  }
   const newItems = items.filter((item) => !previousIds.has(item.id));
   if (newItems.length > 0) {
     void dispatchCatalogNotifications(newItems).catch((error: unknown) => {
@@ -2737,7 +2758,15 @@ function ensureWindowsCloudflaredAsync(): Promise<string | null> {
 
 const CLOUDFLARE_TOKEN_REGEX = /^[A-Za-z0-9_=-]{20,512}$/;
 
+const execFileAsync = promisify(execFile);
+let cachedTailscaleBin: string | null | undefined;
+let cachedTailscaleInfo: { installed: boolean; funnelUrl: string } | null = null;
+let cachedTailscaleInfoAt = 0;
+let tailscaleRefreshInFlight: Promise<void> | null = null;
+const TAILSCALE_INFO_CACHE_TTL_MS = 30_000;
+
 function findTailscaleBinary(): string | null {
+  if (cachedTailscaleBin !== undefined) return cachedTailscaleBin;
   const localAppData = process.env.LOCALAPPDATA || '';
   const programData = process.env.ProgramData || '';
   const candidates =
@@ -2750,7 +2779,10 @@ function findTailscaleBinary(): string | null {
         ]
       : ['/usr/bin/tailscale', '/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale'];
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return candidate;
+    if (fs.existsSync(candidate)) {
+      cachedTailscaleBin = candidate;
+      return candidate;
+    }
   }
   const check = spawnSync(
     process.platform === 'win32' ? 'where' : 'which',
@@ -2758,21 +2790,105 @@ function findTailscaleBinary(): string | null {
     { encoding: 'utf8', timeout: 1500 }
   );
   if (check.status === 0 && check.stdout?.trim()) {
-    return check.stdout.trim().split(/\r?\n/)[0];
+    cachedTailscaleBin = check.stdout.trim().split(/\r?\n/)[0];
+    return cachedTailscaleBin;
   }
+  cachedTailscaleBin = null;
   return null;
 }
 
-function detectTailscaleInfo(): { installed: boolean; funnelUrl: string } {
+async function probeTailscaleInfoAsync(): Promise<{ installed: boolean; funnelUrl: string }> {
   const bin = findTailscaleBinary();
   if (!bin) return { installed: false, funnelUrl: '' };
+  try {
+    const { stdout: statusOut } = await execFileAsync(bin, ['status', '--json'], {
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    if (!statusOut) return { installed: true, funnelUrl: '' };
+    const parsed = JSON.parse(statusOut) as {
+      BackendState?: string;
+      Self?: { DNSName?: string };
+    };
+    const rawDns = (parsed.Self?.DNSName || '').trim().replace(/\.$/, '');
+    if (!rawDns || parsed.BackendState !== 'Running') {
+      return { installed: true, funnelUrl: '' };
+    }
+    try {
+      const { stdout: funnelJsonOut } = await execFileAsync(bin, ['funnel', 'status', '--json'], {
+        encoding: 'utf8',
+        timeout: 1500,
+      });
+      if (funnelJsonOut?.trim()) {
+        const funnelObj = JSON.parse(funnelJsonOut) as {
+          AllowFunnel?: Record<string, boolean>;
+        };
+        const hasFunnelAllow = Object.values(funnelObj.AllowFunnel || {}).some((v) => v === true);
+        if (hasFunnelAllow) {
+          return { installed: true, funnelUrl: `https://${rawDns}` };
+        }
+      }
+    } catch {
+      // Fall back to text status output below
+    }
+    try {
+      const { stdout: fOut, stderr: fErr } = await execFileAsync(bin, ['funnel', 'status'], {
+        encoding: 'utf8',
+        timeout: 1500,
+      });
+      const funnelText = `${fOut || ''}\n${fErr || ''}`;
+      if (
+        /Funnel on/i.test(funnelText) ||
+        funnelText.includes(`:${PORT}`) ||
+        funnelText.includes(rawDns)
+      ) {
+        return { installed: true, funnelUrl: `https://${rawDns}` };
+      }
+    } catch {
+      // Ignore funnel status error
+    }
+    return { installed: true, funnelUrl: '' };
+  } catch {
+    return { installed: true, funnelUrl: '' };
+  }
+}
+
+function detectTailscaleInfo(): { installed: boolean; funnelUrl: string } {
+  const now = Date.now();
+  if (cachedTailscaleInfo && now - cachedTailscaleInfoAt < TAILSCALE_INFO_CACHE_TTL_MS) {
+    return cachedTailscaleInfo;
+  }
+
+  if (cachedTailscaleInfo) {
+    if (!tailscaleRefreshInFlight) {
+      tailscaleRefreshInFlight = probeTailscaleInfoAsync()
+        .then((info) => {
+          cachedTailscaleInfo = info;
+          cachedTailscaleInfoAt = Date.now();
+        })
+        .catch(() => {})
+        .finally(() => {
+          tailscaleRefreshInFlight = null;
+        });
+    }
+    return cachedTailscaleInfo;
+  }
+
+  const bin = findTailscaleBinary();
+  if (!bin) {
+    cachedTailscaleInfo = { installed: false, funnelUrl: '' };
+    cachedTailscaleInfoAt = now;
+    return cachedTailscaleInfo;
+  }
   try {
     const statusRes = spawnSync(bin, ['status', '--json'], {
       encoding: 'utf8',
       timeout: 1500,
     });
     if (statusRes.status !== 0 || !statusRes.stdout) {
-      return { installed: true, funnelUrl: '' };
+      cachedTailscaleInfo = { installed: true, funnelUrl: '' };
+      cachedTailscaleInfoAt = now;
+      return cachedTailscaleInfo;
     }
     const parsed = JSON.parse(statusRes.stdout) as {
       BackendState?: string;
@@ -2780,7 +2896,9 @@ function detectTailscaleInfo(): { installed: boolean; funnelUrl: string } {
     };
     const rawDns = (parsed.Self?.DNSName || '').trim().replace(/\.$/, '');
     if (!rawDns || parsed.BackendState !== 'Running') {
-      return { installed: true, funnelUrl: '' };
+      cachedTailscaleInfo = { installed: true, funnelUrl: '' };
+      cachedTailscaleInfoAt = now;
+      return cachedTailscaleInfo;
     }
     const funnelJsonRes = spawnSync(bin, ['funnel', 'status', '--json'], {
       encoding: 'utf8',
@@ -2795,7 +2913,9 @@ function detectTailscaleInfo(): { installed: boolean; funnelUrl: string } {
         const allowMap = funnelObj.AllowFunnel || {};
         const hasFunnelAllow = Object.values(allowMap).some((v) => v === true);
         if (hasFunnelAllow) {
-          return { installed: true, funnelUrl: `https://${rawDns}` };
+          cachedTailscaleInfo = { installed: true, funnelUrl: `https://${rawDns}` };
+          cachedTailscaleInfoAt = now;
+          return cachedTailscaleInfo;
         }
       } catch {
         // Fall back to text status output below
@@ -2812,11 +2932,17 @@ function detectTailscaleInfo(): { installed: boolean; funnelUrl: string } {
         funnelText.includes(`:${PORT}`) ||
         funnelText.includes(rawDns))
     ) {
-      return { installed: true, funnelUrl: `https://${rawDns}` };
+      cachedTailscaleInfo = { installed: true, funnelUrl: `https://${rawDns}` };
+      cachedTailscaleInfoAt = now;
+      return cachedTailscaleInfo;
     }
-    return { installed: true, funnelUrl: '' };
+    cachedTailscaleInfo = { installed: true, funnelUrl: '' };
+    cachedTailscaleInfoAt = now;
+    return cachedTailscaleInfo;
   } catch {
-    return { installed: true, funnelUrl: '' };
+    cachedTailscaleInfo = { installed: true, funnelUrl: '' };
+    cachedTailscaleInfoAt = now;
+    return cachedTailscaleInfo;
   }
 }
 
@@ -6392,9 +6518,11 @@ async function startServer() {
 
   // --- Media Catalog & Short-lived Stream Tickets ---
   app.get('/api/catalog/version', (_req, res) => {
-    pruneMissingHostMediaIfDue();
     const catalog = readCatalog();
     const folders = readHostFolders();
+    setImmediate(() => {
+      pruneMissingHostMediaIfDue();
+    });
     res.json({
       version: catalogRevision,
       count: catalog.length,
@@ -9975,10 +10103,14 @@ async function startServer() {
   });
 
   app.get('/api/admin/watch-parties', requireAdmin, (_req, res) => {
-    const catalogMap = new Map(readCatalog().map((item) => [item.id, item]));
     const now = Date.now();
+    const catalogMap =
+      watchParties.size > 0
+        ? new Map(readCatalog().map((item) => [item.id, item]))
+        : null;
     const activeRooms: AdminWatchPartyRoom[] = Array.from(watchParties.values()).map((record) => {
-      const item = record.state.mediaId ? catalogMap.get(record.state.mediaId) : undefined;
+      const item =
+        record.state.mediaId && catalogMap ? catalogMap.get(record.state.mediaId) : undefined;
       return {
         ...record.state,
         durationSec: Math.max(0, Math.round((now - record.state.createdAt) / 1000)),

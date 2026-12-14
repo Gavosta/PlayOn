@@ -66,14 +66,16 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
     }
 
     const intervalId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (!sseConnected) {
         void load();
       }
-    }, 3_500);
+    }, 8_000);
 
     const backupPollId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void load();
-    }, 15_000);
+    }, 60_000);
 
     return () => {
       active = false;

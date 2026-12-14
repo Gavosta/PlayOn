@@ -14,34 +14,53 @@ const MAX_COVER_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_COVER_CACHE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_CACHED_COVER_BYTES = 1_500_000;
 
+let lastCoverPruneAt = 0;
+let coverPrunePromise = null;
+
 async function pruneCoverCache(cache) {
-  const requests = await cache.keys();
-  const entries = [];
-  const now = Date.now();
+  if (coverPrunePromise) return coverPrunePromise;
+  coverPrunePromise = (async () => {
+    const requests = await cache.keys();
+    const now = Date.now();
+    const matched = await Promise.all(
+      requests.map(async (request) => ({
+        request,
+        response: await cache.match(request),
+      }))
+    );
 
-  for (const request of requests) {
-    const response = await cache.match(request);
-    if (!response) {
-      await cache.delete(request);
-      continue;
+    const entries = [];
+    const deletions = [];
+    for (const { request, response } of matched) {
+      if (!response) {
+        deletions.push(cache.delete(request));
+        continue;
+      }
+      const size = Number(response.headers.get('content-length') || '0');
+      const cachedAt = Number(response.headers.get('x-playon-cached-at') || '0');
+      if (!size || !cachedAt || now - cachedAt > MAX_COVER_CACHE_AGE_MS) {
+        deletions.push(cache.delete(request));
+        continue;
+      }
+      entries.push({ request, size, cachedAt });
     }
 
-    const size = Number(response.headers.get('content-length') || '0');
-    const cachedAt = Number(response.headers.get('x-playon-cached-at') || '0');
-    if (!size || !cachedAt || now - cachedAt > MAX_COVER_CACHE_AGE_MS) {
-      await cache.delete(request);
-      continue;
+    entries.sort((a, b) => a.cachedAt - b.cachedAt);
+    let totalBytes = entries.reduce((total, entry) => total + entry.size, 0);
+    for (const entry of entries) {
+      if (totalBytes <= MAX_COVER_CACHE_BYTES) break;
+      deletions.push(cache.delete(entry.request));
+      totalBytes -= entry.size;
     }
-    entries.push({ request, size, cachedAt });
-  }
 
-  entries.sort((a, b) => a.cachedAt - b.cachedAt);
-  let totalBytes = entries.reduce((total, entry) => total + entry.size, 0);
-  for (const entry of entries) {
-    if (totalBytes <= MAX_COVER_CACHE_BYTES) break;
-    await cache.delete(entry.request);
-    totalBytes -= entry.size;
-  }
+    if (deletions.length > 0) {
+      await Promise.all(deletions);
+    }
+    lastCoverPruneAt = Date.now();
+  })().finally(() => {
+    coverPrunePromise = null;
+  });
+  return coverPrunePromise;
 }
 
 self.addEventListener('fetch', (event) => {
@@ -67,15 +86,23 @@ self.addEventListener('fetch', (event) => {
         len > 0 &&
         len <= MAX_CACHED_COVER_BYTES
       ) {
+        const resClone = networkRes.clone();
         const headers = new Headers(networkRes.headers);
         headers.set('x-playon-cached-at', String(Date.now()));
-        const cachedResponse = new Response(networkRes.clone().body, {
-          status: networkRes.status,
-          statusText: networkRes.statusText,
-          headers,
-        });
-        await cache.put(req, cachedResponse).catch(() => {});
-        await pruneCoverCache(cache);
+        const writeTask = (async () => {
+          const cachedResponse = new Response(resClone.body, {
+            status: resClone.status,
+            statusText: resClone.statusText,
+            headers,
+          });
+          await cache.put(req, cachedResponse).catch(() => {});
+          if (Date.now() - lastCoverPruneAt > 60_000) {
+            await pruneCoverCache(cache).catch(() => {});
+          }
+        })();
+        if (typeof event.waitUntil === 'function') {
+          event.waitUntil(writeTask);
+        }
       }
       return networkRes;
     })

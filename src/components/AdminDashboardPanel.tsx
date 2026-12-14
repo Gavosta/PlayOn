@@ -332,9 +332,19 @@ export function AdminDashboardPanel({
   useEffect(() => {
     void fetchStats();
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void fetchStats();
-    }, 2000);
-    return () => window.clearInterval(timer);
+    }, 5_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchStats();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [fetchStats]);
 
   const environmentLabel = isHostAdminOnly

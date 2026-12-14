@@ -33,7 +33,7 @@ interface RamSmbiosInfo {
   moduleSizeSummary: string | null;
 }
 
-const VOLUME_CACHE_TTL_MS = 15_000;
+const VOLUME_CACHE_TTL_MS = 120_000;
 const RAM_SMBIOS_CACHE_TTL_MS = 5 * 60_000;
 
 let cachedVolumes: DiscoveredVolume[] = [];
@@ -553,6 +553,10 @@ async function getCachedHostVolumes(protectedPaths: string[]): Promise<Discovere
       });
   }
 
+  if (cachedVolumes.length > 0) {
+    return cachedVolumes;
+  }
+
   return volumesInFlight;
 }
 
@@ -695,9 +699,15 @@ export async function getHostStorageDisks(
   ctx: HostStorageContext
 ): Promise<AdminStorageDisk[]> {
   const trackedDirs: AdminStorageDirectory[] = [];
-  const resolvedMediaPaths = ctx.catalog.map((item) =>
-    ctx.resolveMediaFilePath(item, ctx.hostFolders)
-  );
+  const resolvedMediaPaths = ctx.catalog.map((item) => {
+    if (item.sourcePath) {
+      return path.resolve(item.sourcePath);
+    }
+    if (item.filename && !item.filename.includes('\0') && !path.isAbsolute(item.filename)) {
+      return path.resolve(ctx.uploadsDir, item.filename);
+    }
+    return null;
+  });
 
   // Main PlayOn server storage root
   const storageMediaCount = resolvedMediaPaths.filter(

@@ -77,6 +77,7 @@ const ALL_CATEGORIES: MediaCategory[] = [
 interface HostUsersApprovalPanelProps {
   authState: AuthState;
   authToken: string | null;
+  catalog?: MediaItem[];
   network: NetworkStatus | null;
   privacy: PrivacyConfig | null;
   onSavePrivacy?: (patch: Partial<PrivacyConfig>) => Promise<void>;
@@ -105,6 +106,7 @@ function DeviceIcon({ type }: { type: DeviceType }) {
 export function HostUsersApprovalPanel({
   authState,
   authToken,
+  catalog,
   network,
   privacy,
   onOpenAuthModal,
@@ -143,7 +145,12 @@ export function HostUsersApprovalPanel({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkCustomDays, setBulkCustomDays] = useState<string>('30');
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
-  const [catalogItems, setCatalogItems] = useState<MediaItem[]>([]);
+  const [catalogItems, setCatalogItems] = useState<MediaItem[]>(() => catalog || []);
+  useEffect(() => {
+    if (catalog) {
+      setCatalogItems(catalog);
+    }
+  }, [catalog]);
   const [controllingUser, setControllingUser] = useState<PublicUser | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [inlineSavingUserId, setInlineSavingUserId] = useState<string | null>(null);
@@ -187,10 +194,11 @@ export function HostUsersApprovalPanel({
       const headers: Record<string, string> = {};
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
+      const hasCatalogProp = Boolean(catalog);
       const [invRes, ovRes, mediaRes] = await Promise.all([
         fetch('/api/invites', { headers }),
         fetch('/api/admin/users-overview', { headers }),
-        fetch('/api/media', { headers }),
+        hasCatalogProp ? Promise.resolve(null) : fetch('/api/media', { headers }),
       ]);
 
       let nextPendingCount = 0;
@@ -234,7 +242,7 @@ export function HostUsersApprovalPanel({
         );
       }
 
-      if (mediaRes.ok) {
+      if (mediaRes && mediaRes.ok) {
         const mediaJson = (await mediaRes.json()) as { items?: MediaItem[] };
         setCatalogItems(mediaJson.items || []);
       }
@@ -249,14 +257,24 @@ export function HostUsersApprovalPanel({
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, authToken, onCountsChanged]);
+  }, [isAdmin, authToken, onCountsChanged, catalog]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
     const timer = window.setInterval(() => {
-      loadAll();
-    }, 8000);
-    return () => window.clearInterval(timer);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void loadAll();
+    }, 25_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadAll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [loadAll]);
 
   const shareBaseUrl =

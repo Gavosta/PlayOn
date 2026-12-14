@@ -443,10 +443,27 @@ export function NetworkPrivacyView({
     return () => window.clearInterval(id);
   }, [isAdmin, confirmedHttpsUrl, refreshLiveTunnel]);
 
+  const hostTabRef = useRef(hostTab);
+  hostTabRef.current = hostTab;
+
   const refreshHostCounts = useCallback(() => {
     if (!isAdmin) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+    if (hostTabRef.current === 'users') {
+      fetch('/api/admin/watch-parties', { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((wp) => {
+          if (wp && Array.isArray(wp.activeRooms) && Array.isArray(wp.history)) {
+            setWatchPartyOverview(wp as AdminWatchPartyOverview);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
     Promise.all([
       fetch('/api/invites', { headers }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/admin/users-overview', { headers }).then((r) => (r.ok ? r.json() : null)),
@@ -475,8 +492,17 @@ export function NetworkPrivacyView({
   useEffect(() => {
     refreshHostCounts();
     if (!isAdmin) return;
-    const pollId = window.setInterval(refreshHostCounts, 10000);
-    return () => window.clearInterval(pollId);
+    const pollId = window.setInterval(refreshHostCounts, 30_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshHostCounts();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(pollId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [refreshHostCounts, isAdmin]);
 
   useEffect(() => {
@@ -1298,6 +1324,7 @@ export function NetworkPrivacyView({
           <HostUsersApprovalPanel
             authState={authState}
             authToken={authToken}
+            catalog={catalog}
             network={network}
             privacy={privacy}
             onSavePrivacy={onSavePrivacy}
