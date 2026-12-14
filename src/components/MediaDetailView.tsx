@@ -635,7 +635,7 @@ export function MediaDetailView({
           </div>
 
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
-            {collection.movies.map((sagaMovie) => {
+            {collection.movies.map((sagaMovie, idx) => {
               const cover = sagaMovie.posterUrl || sagaMovie.backdropUrl;
               const isCurrent = sagaMovie.id === media.id;
               const sagaWatched = isWatchEntryCompleted(
@@ -666,7 +666,7 @@ export function MediaDetailView({
                           alt={sagaMovie.title}
                           width={360}
                           height={540}
-                          loading="eager"
+                          loading={idx < 6 ? 'eager' : 'lazy'}
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
@@ -837,7 +837,7 @@ export function MediaDetailView({
           </div>
 
           <div className="space-y-3">
-            {seasonEpisodes.map((ep) => {
+            {seasonEpisodes.map((ep, idx) => {
               const epSaved = disableHistory ? 0 : progressMap[ep.id]?.positionSec || 0;
               const epDuration =
                 ep.durationSec || (disableHistory ? 0 : progressMap[ep.id]?.durationSec || 0);
@@ -873,7 +873,7 @@ export function MediaDetailView({
                           alt={ep.title}
                           width={320}
                           height={180}
-                          loading="eager"
+                          loading={idx < 6 ? 'eager' : 'lazy'}
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-200"
@@ -1040,7 +1040,7 @@ export function MediaDetailView({
             À découvrir dans {media.category}
           </h2>
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
-            {relatedItems.map((item) => {
+            {relatedItems.map((item, idx) => {
               const cover = item.posterUrl || item.backdropUrl;
               const relWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
               const relWatchlist = isMediaInWatchlist(watchlist, item, false);
@@ -1060,7 +1060,7 @@ export function MediaDetailView({
                           alt={item.title}
                           width={360}
                           height={540}
-                          loading="eager"
+                          loading={idx < 6 ? 'eager' : 'lazy'}
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"

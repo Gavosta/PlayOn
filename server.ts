@@ -58,7 +58,11 @@ import {
   psFromUtf8Base64,
 } from './server/hostLifecycle.ts';
 import {
+  compareReleaseSemver,
+  extractVersionFromAssetName,
   fetchGitHubReleaseFromWebFallback,
+  selectNewerReleasePayload,
+  selectWindowsHostInstallerAsset,
   type GitHubReleasePayload,
 } from './server/githubUpdates.ts';
 import {
@@ -10292,6 +10296,7 @@ async function startServer() {
         try {
           return await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
             signal: controller.signal,
+            cache: 'no-store',
             headers: {
               Accept: 'application/vnd.github+json',
               'User-Agent': `PlayOn/${RELEASE_VERSION}`,
@@ -10303,7 +10308,7 @@ async function startServer() {
       };
 
       let resolvedRepo = githubRepo;
-      let gh: GitHubReleasePayload | null = null;
+      let ghApi: GitHubReleasePayload | null = null;
 
       try {
         let ghRes = await fetchLatestRelease(resolvedRepo);
@@ -10312,28 +10317,35 @@ async function startServer() {
           ghRes = await fetchLatestRelease(resolvedRepo);
         }
         if (ghRes.ok) {
-          gh = (await ghRes.json()) as GitHubReleasePayload;
+          ghApi = (await ghRes.json()) as GitHubReleasePayload;
         }
       } catch {
         // Fall through to github.com web fallback
       }
 
-      if (!gh || !gh.tag_name) {
-        gh = await fetchGitHubReleaseFromWebFallback(
+      let gh: GitHubReleasePayload | null = ghApi;
+      const shouldCheckWebNoCache =
+        !gh ||
+        !gh.tag_name ||
+        (force && compareReleaseSemver(gh.tag_name, RELEASE_VERSION) <= 0);
+
+      if (shouldCheckWebNoCache) {
+        let ghWeb = await fetchGitHubReleaseFromWebFallback(
           resolvedRepo,
           `PlayOn/${RELEASE_VERSION}`
         );
-        if ((!gh || !gh.tag_name) && !customRepo && resolvedRepo !== 'Gavosta/Librestream') {
+        if ((!ghWeb || !ghWeb.tag_name) && !customRepo && resolvedRepo !== 'Gavosta/Librestream') {
           resolvedRepo = 'Gavosta/Librestream';
-          gh = await fetchGitHubReleaseFromWebFallback(
+          ghWeb = await fetchGitHubReleaseFromWebFallback(
             resolvedRepo,
             `PlayOn/${RELEASE_VERSION}`
           );
         }
+        gh = selectNewerReleasePayload(ghApi, ghWeb);
       }
 
       if (!gh || !gh.tag_name) {
-        return cachedUpdateCheck?.status.source === 'github'
+        return !force && cachedUpdateCheck?.status.source === 'github'
           ? cachedUpdateCheck.status
           : fallbackStatus;
       }
@@ -10405,8 +10417,12 @@ async function startServer() {
       res.status(400).json({ error: 'Nom de fichier manquant.' });
       return;
     }
-    const status = await fetchLatestUpdateStatus(req.query.force === '1');
-    const asset = status.assets.find((a) => a.name === assetName);
+    let status = await fetchLatestUpdateStatus(req.query.force === '1');
+    let asset = status.assets.find((a) => a.name === assetName);
+    if ((!asset || !asset.downloadUrl) && req.query.force !== '1') {
+      status = await fetchLatestUpdateStatus(true);
+      asset = status.assets.find((a) => a.name === assetName);
+    }
     if (!asset || !asset.downloadUrl) {
       res.status(404).json({ error: 'Fichier de mise à jour introuvable.' });
       return;
@@ -10474,13 +10490,42 @@ async function startServer() {
       return;
     }
 
-    const useFreshCache =
-      cachedUpdateCheck &&
-      cachedUpdateCheck.status.source === 'github' &&
-      Date.now() - cachedUpdateCheck.fetchedAt < 60_000;
-    const status = await fetchLatestUpdateStatus(!useFreshCache);
-    const force = req.body?.force === true;
-    if (!status.hasUpdate && !force) {
+    const allowReinstall = req.body?.allowReinstall === true;
+    const requestedTargetVersion =
+      typeof req.body?.targetVersion === 'string'
+        ? req.body.targetVersion.trim().replace(/^v/i, '')
+        : '';
+    const requestedAssetName =
+      typeof req.body?.targetAssetName === 'string' ? req.body.targetAssetName.trim() : '';
+
+    const canReuseCachedCheck =
+      !allowReinstall &&
+      Boolean(cachedUpdateCheck) &&
+      cachedUpdateCheck!.status.source === 'github' &&
+      Date.now() - cachedUpdateCheck!.fetchedAt < 30_000 &&
+      compareSemver(cachedUpdateCheck!.status.latestVersion, RELEASE_VERSION) > 0 &&
+      (!requestedTargetVersion ||
+        compareSemver(cachedUpdateCheck!.status.latestVersion, requestedTargetVersion) >= 0);
+
+    const status = await fetchLatestUpdateStatus(!canReuseCachedCheck);
+    const hasNewerVersion = compareSemver(status.latestVersion, RELEASE_VERSION) > 0;
+
+    if (
+      requestedTargetVersion &&
+      compareSemver(requestedTargetVersion, RELEASE_VERSION) > 0 &&
+      compareSemver(status.latestVersion, requestedTargetVersion) < 0
+    ) {
+      updateApplyState = {
+        state: 'error',
+        progress: 0,
+        message: `La version v${requestedTargetVersion} n’est pas encore disponible sur GitHub (dernière détectée : v${status.latestVersion}). Réessayez dans un instant.`,
+        version: requestedTargetVersion,
+      };
+      res.status(409).json(updateApplyState);
+      return;
+    }
+
+    if (!hasNewerVersion && !allowReinstall) {
       updateApplyState = {
         state: 'up_to_date',
         progress: 100,
@@ -10501,7 +10546,7 @@ async function startServer() {
       updateApplyState = {
         state: 'manual',
         progress: 100,
-        message: status.hasUpdate
+        message: hasNewerVersion
           ? `Serveur actif sous ${platformLabel} (v${RELEASE_VERSION}). L’écrasement automatique (.exe) s’exécute uniquement sur un PC hôte Windows (PlayOn-Host-Admin.exe). Téléchargez l’installateur Windows v${status.latestVersion} ci-dessous.`
           : `Serveur déjà en v${RELEASE_VERSION} sous ${platformLabel}. L’écrasement automatique sur place (.exe) fonctionne uniquement sur un PC hôte Windows (PlayOn-Host-Admin.exe). Vous pouvez télécharger l’installateur Windows v${status.latestVersion} ci-dessous.`,
         version: status.latestVersion,
@@ -10510,10 +10555,17 @@ async function startServer() {
       return;
     }
 
-    const hostAsset = status.assets.find(
-      (a) => /host-admin-setup.*\.exe$/i.test(a.name) || (/host/i.test(a.name) && /\.exe$/i.test(a.name))
+    const hostAsset = selectWindowsHostInstallerAsset(
+      status.assets,
+      status.latestVersion,
+      requestedAssetName
     );
-    if (!hostAsset || !hostAsset.downloadUrl) {
+    const assetVersion = hostAsset ? extractVersionFromAssetName(hostAsset.name) : '';
+    if (
+      !hostAsset ||
+      !hostAsset.downloadUrl ||
+      (!allowReinstall && assetVersion && compareSemver(assetVersion, RELEASE_VERSION) <= 0)
+    ) {
       updateApplyState = {
         state: 'error',
         progress: 0,
@@ -10641,6 +10693,7 @@ async function startServer() {
           port: PORT,
           execPath: process.execPath,
           relaunchArgs: [...process.execArgv, ...process.argv.slice(1)],
+          expectedVersion: status.latestVersion,
         });
         fs.writeFileSync(psHelperPath, `\uFEFF${psHelperScript}`, 'utf8');
 
@@ -10760,6 +10813,7 @@ async function startServer() {
       const psHelperPath = path.resolve(tmpDir, `PlayOn-Apply-Upload-${tokenId}.ps1`);
       const escapedExtractDir = path.resolve(tmpDir, `PlayOn-Extract-${tokenId}`);
       const readyPath = path.join(tmpDir, `PlayOn-Host-Update-Ready-${process.pid}.txt`);
+      const uploadedVersion = extractVersionFromAssetName(cleanName);
       const psLines =
         ext === '.exe'
           ? buildWindowsHostInstallScript({
@@ -10770,6 +10824,7 @@ async function startServer() {
               port: PORT,
               execPath: process.execPath,
               relaunchArgs: [...process.execArgv, ...process.argv.slice(1)],
+              expectedVersion: uploadedVersion,
             }).split('\r\n')
           : [
               '$ErrorActionPreference = "Continue"',

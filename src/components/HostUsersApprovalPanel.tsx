@@ -166,6 +166,7 @@ export function HostUsersApprovalPanel({
   // Dedicated Watch History Modal
   const [historyModalUserId, setHistoryModalUserId] = useState<string | null>(null);
   const [historyProfileFilter, setHistoryProfileFilter] = useState<string>('all');
+  const [historyVisibleLimit, setHistoryVisibleLimit] = useState<number>(40);
 
   const [newClientName, setNewClientName] = useState('');
   const [newClientUser, setNewClientUser] = useState('');
@@ -2994,7 +2995,10 @@ export function HostUsersApprovalPanel({
               <div className="px-5 py-3 border-b border-white/[0.06] flex flex-wrap items-center gap-1.5 bg-[#090B10]/50">
                 <button
                   type="button"
-                  onClick={() => setHistoryProfileFilter('all')}
+                  onClick={() => {
+                    setHistoryProfileFilter('all');
+                    setHistoryVisibleLimit(40);
+                  }}
                   className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer ${
                     historyProfileFilter === 'all'
                       ? 'playon-btn-primary'
@@ -3011,7 +3015,10 @@ export function HostUsersApprovalPanel({
                     <button
                       key={prof.id}
                       type="button"
-                      onClick={() => setHistoryProfileFilter(prof.id)}
+                      onClick={() => {
+                        setHistoryProfileFilter(prof.id);
+                        setHistoryVisibleLimit(40);
+                      }}
                       className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer ${
                         historyProfileFilter === prof.id
                           ? 'playon-btn-primary'
@@ -3045,7 +3052,7 @@ export function HostUsersApprovalPanel({
                 }
                 return (
                   <div className="space-y-2.5">
-                    {items.map(({ profileId, profileName, entry }) => {
+                    {items.slice(0, historyVisibleLimit).map(({ profileId, profileName, entry }) => {
                       const seriesLabel = formatSeriesEpisodeLabel(entry);
                       const pct =
                         entry.durationSec > 0
@@ -3063,7 +3070,7 @@ export function HostUsersApprovalPanel({
                                 alt={entry.title || entry.mediaId}
                                 width={48}
                                 height={64}
-                                loading="eager"
+                                loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover"

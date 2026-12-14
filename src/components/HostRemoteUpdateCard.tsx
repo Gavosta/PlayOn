@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { PlayOnUpdateIcon } from './PlayOnBrand';
 import type { UpdateStatus } from '../types/media';
+import { compareSemverClient } from '../utils/clientVersion';
 
 interface HostRemoteUpdateCardProps {
   authToken: string | null;
@@ -102,7 +103,7 @@ export function HostRemoteUpdateCard({
   }, []);
 
   const checkUpdates = useCallback(
-    async (force = false) => {
+    async (force = false): Promise<UpdateStatus | null> => {
       setChecking(true);
       try {
         const headers: Record<string, string> = {};
@@ -118,7 +119,7 @@ export function HostRemoteUpdateCard({
           if (mountedRef.current) {
             setStatus(data);
           }
-          return;
+          return data;
         }
 
         // Fallback to /api/health so the installed Host version is always displayed if reachable
@@ -158,6 +159,7 @@ export function HostRemoteUpdateCard({
             );
           }
         }
+        return null;
       } catch {
         const healthRes = await fetch(`/api/health?ts=${Date.now()}`, {
           cache: 'no-store',
@@ -191,6 +193,7 @@ export function HostRemoteUpdateCard({
             setMessage('Serveur Host momentanément injoignable lors de la vérification.');
           }
         }
+        return null;
       } finally {
         if (mountedRef.current) setChecking(false);
       }
@@ -201,10 +204,8 @@ export function HostRemoteUpdateCard({
   useEffect(() => {
     if (didInitCheckRef.current) return;
     didInitCheckRef.current = true;
-    if (!initialUpdateStatus) {
-      void checkUpdates(false);
-    }
-  }, [checkUpdates, initialUpdateStatus]);
+    void checkUpdates(true);
+  }, [checkUpdates]);
 
   const waitForHostRestart = useCallback(
     async (
@@ -455,11 +456,43 @@ export function HostRemoteUpdateCard({
     }
   };
 
-  const handleApplyRemoteRelease = async (forceOverwrite: boolean) => {
+  const handleApplyRemoteRelease = async (allowReinstallCurrent: boolean) => {
     setPhase('downloading');
-    setProgress(10);
-    setMessage('Connexion au serveur Host pour lancer la mise à jour silencieuse...');
+    setProgress(8);
+    setMessage('Vérification de la dernière version disponible sur GitHub...');
     const baseline = await readHealthBaseline();
+
+    const freshStatus = await checkUpdates(true);
+    if (!mountedRef.current) return;
+    const effectiveStatus = freshStatus || status;
+    const effectiveHasUpdate = Boolean(
+      effectiveStatus?.hasUpdate ||
+        (effectiveStatus?.latestVersion &&
+          effectiveStatus?.currentVersion &&
+          compareSemverClient(effectiveStatus.latestVersion, effectiveStatus.currentVersion) > 0)
+    );
+
+    if (!effectiveHasUpdate && !allowReinstallCurrent) {
+      setPhase('done');
+      setProgress(100);
+      setMessage(
+        effectiveStatus?.currentVersion
+          ? `Serveur déjà à jour (v${effectiveStatus.currentVersion}). Aucune nouvelle version sur GitHub.`
+          : 'Serveur déjà à jour.'
+      );
+      return;
+    }
+
+    const targetVersionToInstall = allowReinstallCurrent
+      ? effectiveStatus?.latestVersion || effectiveStatus?.currentVersion
+      : effectiveStatus?.latestVersion;
+
+    setProgress(12);
+    setMessage(
+      allowReinstallCurrent
+        ? `Réinstallation de PlayOn Host v${targetVersionToInstall || ''}...`
+        : `Préparation de la mise à jour PlayOn Host v${targetVersionToInstall || ''}...`
+    );
 
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -478,8 +511,9 @@ export function HostRemoteUpdateCard({
           cache: 'no-store',
           signal: applyCtrl.signal,
           body: JSON.stringify({
-            force: forceOverwrite,
-            targetVersion: status?.latestVersion,
+            force: false,
+            allowReinstall: allowReinstallCurrent,
+            targetVersion: targetVersionToInstall,
           }),
         });
         const raw = await res.text();
@@ -574,7 +608,7 @@ export function HostRemoteUpdateCard({
           if (!stRes.ok) {
             consecutiveErrors += 1;
             if ((stRes.status >= 502 && lastKnownProgress >= 85) || consecutiveErrors >= 3) {
-              await waitForHostRestart(status?.latestVersion || '', 'update', 0, baseline);
+              await waitForHostRestart(targetVersionToInstall || '', 'update', 0, baseline);
               return;
             }
             continue;
@@ -584,7 +618,7 @@ export function HostRemoteUpdateCard({
           if (!st) {
             consecutiveErrors += 1;
             if (consecutiveErrors >= 3) {
-              await waitForHostRestart(status?.latestVersion || '', 'update', 0, baseline);
+              await waitForHostRestart(targetVersionToInstall || '', 'update', 0, baseline);
               return;
             }
             continue;
@@ -597,7 +631,7 @@ export function HostRemoteUpdateCard({
           if (st.state === 'installing') {
             setPhase('installing');
             await waitForHostRestart(
-              st.version || status?.latestVersion || '',
+              st.version || targetVersionToInstall || '',
               'update',
               0,
               baseline
@@ -625,7 +659,7 @@ export function HostRemoteUpdateCard({
         } catch {
           consecutiveErrors += 1;
           if (lastKnownProgress >= 85 || consecutiveErrors >= 3) {
-            await waitForHostRestart(status?.latestVersion || '', 'update', 0, baseline);
+            await waitForHostRestart(targetVersionToInstall || '', 'update', 0, baseline);
             return;
           }
         } finally {
@@ -870,21 +904,34 @@ export function HostRemoteUpdateCard({
             </span>
           </a>
         ) : (
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => void handleApplyRemoteRelease(!hasUpdate)}
-            className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
-          >
-            <span className="p-1 rounded-lg bg-[#090B10] inline-flex items-center justify-center shrink-0">
-              <PlayOnUpdateIcon className="w-4 h-4" highlighted={hasUpdate} />
-            </span>
-            <span>
-              {hasUpdate
-                ? `Mettre à jour et redémarrer (v${status?.latestVersion})`
-                : `Réappliquer / Écraser la version (${status?.latestVersion || status?.currentVersion ? `v${status?.latestVersion || status?.currentVersion}` : 'dernière'})`}
-            </span>
-          </button>
+          <>
+            <button
+              type="button"
+              disabled={isBusy || checking}
+              onClick={() => void handleApplyRemoteRelease(false)}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              <span className="p-1 rounded-lg bg-[#090B10] inline-flex items-center justify-center shrink-0">
+                <PlayOnUpdateIcon className="w-4 h-4" highlighted={hasUpdate} />
+              </span>
+              <span>
+                {hasUpdate
+                  ? `Mettre à jour et redémarrer (v${status?.latestVersion})`
+                  : 'Vérifier et mettre à jour'}
+              </span>
+            </button>
+            {!hasUpdate && status?.currentVersion && (
+              <button
+                type="button"
+                disabled={isBusy || checking}
+                onClick={() => void handleApplyRemoteRelease(true)}
+                className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-xs font-semibold text-[#F4F5F7] hover:border-[#FB923C]/60 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-[#FB923C]" />
+                <span>Réinstaller v{status.currentVersion}</span>
+              </button>
+            )}
+          </>
         )}
 
         <button

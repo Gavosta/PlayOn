@@ -64,6 +64,87 @@ export function parseExpandedAssetsHtml(html: string, repo: string): UpdateAsset
   return assets;
 }
 
+export function compareReleaseSemver(a: string, b: string): number {
+  const cleanA = String(a || '')
+    .trim()
+    .replace(/^v/i, '')
+    .split('-')[0]
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const cleanB = String(b || '')
+    .trim()
+    .replace(/^v/i, '')
+    .split('-')[0]
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(cleanA.length, cleanB.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = cleanA[i] || 0;
+    const vb = cleanB[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+export function selectNewerReleasePayload(
+  primary: GitHubReleasePayload | null,
+  secondary: GitHubReleasePayload | null
+): GitHubReleasePayload | null {
+  if (!primary?.tag_name) return secondary?.tag_name ? secondary : null;
+  if (!secondary?.tag_name) return primary;
+  const cmp = compareReleaseSemver(secondary.tag_name, primary.tag_name);
+  if (cmp > 0) return secondary;
+  if (cmp < 0) return primary;
+  const primaryAssets = Array.isArray(primary.assets) ? primary.assets.length : 0;
+  const secondaryAssets = Array.isArray(secondary.assets) ? secondary.assets.length : 0;
+  return secondaryAssets > primaryAssets ? secondary : primary;
+}
+
+export function extractVersionFromAssetName(name: string): string {
+  const match = /(\d+\.\d+\.\d+)/.exec(String(name || ''));
+  return match ? match[1] : '';
+}
+
+export function selectWindowsHostInstallerAsset(
+  assets: UpdateAssetInfo[],
+  expectedVersion: string,
+  requestedAssetName = ''
+): UpdateAssetInfo | null {
+  const cleanVer = String(expectedVersion || '').trim().replace(/^v/i, '');
+  const cleanRequested = String(requestedAssetName || '').trim();
+  const hostExeAssets = assets.filter(
+    (a) =>
+      Boolean(a.downloadUrl) &&
+      (/host-admin-setup.*\.exe$/i.test(a.name) || (/host/i.test(a.name) && /\.exe$/i.test(a.name)))
+  );
+  if (hostExeAssets.length === 0) return null;
+
+  if (cleanRequested) {
+    const exactRequested = hostExeAssets.find((a) => a.name === cleanRequested);
+    if (exactRequested) {
+      const assetVer = extractVersionFromAssetName(exactRequested.name);
+      if (!cleanVer || !assetVer || assetVer === cleanVer) {
+        return exactRequested;
+      }
+    }
+  }
+
+  if (cleanVer) {
+    const exactVersionAsset = hostExeAssets.find(
+      (a) => a.name.toLowerCase() === `playon-host-admin-setup-${cleanVer}.exe`.toLowerCase()
+    );
+    if (exactVersionAsset) return exactVersionAsset;
+
+    const matchingVerAsset = hostExeAssets.find(
+      (a) => extractVersionFromAssetName(a.name) === cleanVer
+    );
+    if (matchingVerAsset) return matchingVerAsset;
+  }
+
+  return hostExeAssets[0];
+}
+
 export async function fetchGitHubReleaseFromWebFallback(
   repo: string,
   userAgent: string
@@ -77,6 +158,7 @@ export async function fetchGitHubReleaseFromWebFallback(
     const latestRes = await fetch(`https://github.com/${repo}/releases/latest`, {
       signal: latestController.signal,
       redirect: 'follow',
+      cache: 'no-store',
       headers: {
         'User-Agent': userAgent,
         Accept: 'text/html,application/xhtml+xml',
@@ -104,6 +186,7 @@ export async function fetchGitHubReleaseFromWebFallback(
       {
         signal: assetsController.signal,
         redirect: 'follow',
+        cache: 'no-store',
         headers: {
           'User-Agent': userAgent,
           Accept: 'text/html,application/xhtml+xml',

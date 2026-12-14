@@ -28,7 +28,6 @@ import { NotificationCometBorder } from './NotificationCometBorder';
 import {
   isCoverDecoded,
   markCoverDecoded,
-  warmCoverUrls,
   warmImmediateCoverUrls,
 } from '../utils/coverPreloader';
 import {
@@ -155,7 +154,7 @@ function observeCardNearViewport(node: Element, onEnter: () => void): () => void
           cb?.();
         }
       },
-      { rootMargin: '420px 240px', threshold: 0 }
+      { rootMargin: '160px 80px', threshold: 0 }
     );
   }
   cardViewportCallbacks.set(node, onEnter);
@@ -185,7 +184,7 @@ function ShelfRowScroller({
     const urls = latestPreloadUrlsRef.current;
     if (warmedRowRef.current || !urls?.length) return;
     warmedRowRef.current = true;
-    warmImmediateCoverUrls(urls);
+    warmImmediateCoverUrls(urls.slice(0, 6));
   };
 
   useEffect(() => {
@@ -201,7 +200,7 @@ function ShelfRowScroller({
   };
 
   return (
-    <div className="relative group/shelf" onPointerEnter={warmRow}>
+    <div className="relative group/shelf">
       <button
         type="button"
         onClick={() => scrollShelf(-1)}
@@ -382,7 +381,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
                 width={360}
                 height={540}
                 referrerPolicy="no-referrer"
-                loading="eager"
+                loading={priority ? 'eager' : 'lazy'}
                 fetchPriority={priority ? 'high' : undefined}
                 decoding="async"
                 onLoad={(e) => {
@@ -764,7 +763,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
     [libraryShelves, shuffleSeed]
   );
 
-  const INITIAL_VISIBLE_SHELVES = 4;
+  const INITIAL_VISIBLE_SHELVES = 3;
   const [visibleShelfCount, setVisibleShelfCount] = useState(INITIAL_VISIBLE_SHELVES);
   const shelfLoadSentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -790,11 +789,11 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
           startTransition(() => {
-            setVisibleShelfCount((prev) => Math.min(shuffledLibraryShelves.length, prev + 3));
+            setVisibleShelfCount((prev) => Math.min(shuffledLibraryShelves.length, prev + 2));
           });
         }
       },
-      { rootMargin: '1000px 0px', threshold: 0 }
+      { rootMargin: '360px 0px', threshold: 0 }
     );
     observer.observe(node);
     return () => observer.disconnect();
@@ -829,45 +828,6 @@ export const MediaShelvesView = memo(function MediaShelvesView({
     }
     return deduped;
   }, [catalogById, notifications]);
-
-  const orderedShelfPreloadUrls = useMemo(() => {
-    const urls: string[] = [];
-    for (const c of notificationCards) {
-      const u = getFastCoverUrl(c.coverUrl, 'thumb');
-      if (u) urls.push(u);
-    }
-    for (const c of continueWatchingItems.slice(0, 10)) {
-      const u = getFastCoverUrl(c.item.posterUrl || c.item.backdropUrl, 'thumb');
-      if (u) urls.push(u);
-    }
-    for (const f of favoriteShelfItems.slice(0, 8)) {
-      const u = getFastCoverUrl(f.item.posterUrl || f.item.backdropUrl, 'thumb');
-      if (u) urls.push(u);
-    }
-    for (const w of watchlistShelfItems.slice(0, 8)) {
-      const u = getFastCoverUrl(w.item.posterUrl || w.item.backdropUrl, 'thumb');
-      if (u) urls.push(u);
-    }
-    for (const shelf of shuffledLibraryShelves.slice(0, 3)) {
-      for (const entry of shelf.entries.slice(0, 10)) {
-        const u = getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb');
-        if (u) urls.push(u);
-      }
-    }
-    return urls;
-  }, [
-    continueWatchingItems,
-    favoriteShelfItems,
-    notificationCards,
-    shuffledLibraryShelves,
-    watchlistShelfItems,
-  ]);
-
-  useEffect(() => {
-    if (orderedShelfPreloadUrls.length > 0) {
-      warmCoverUrls(orderedShelfPreloadUrls, 10);
-    }
-  }, [orderedShelfPreloadUrls]);
 
   return (
     <div className="space-y-7 sm:space-y-10">
@@ -1087,7 +1047,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                           width={360}
                           height={540}
                           referrerPolicy="no-referrer"
-                          loading={idx < 8 ? 'eager' : 'lazy'}
+                          loading={idx < 5 ? 'eager' : 'lazy'}
                           decoding="async"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
                         />
@@ -1268,7 +1228,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   isWatched={isWatched}
                   inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, Boolean(seriesGroup?.isGroupedSeries))}
                   isFavorite={true}
-                  priority={idx < 8}
+                  priority={idx < 5}
                   seriesGroup={seriesGroup}
                   actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
                   isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
@@ -1315,7 +1275,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                 isWatched={isWatched}
                 inWatchlist={true}
                 isFavorite={isMediaInCollectionLookup(favoritesLookup, item, Boolean(seriesGroup?.isGroupedSeries))}
-                priority={idx < 8}
+                priority={idx < 5}
                 seriesGroup={seriesGroup}
                 actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
                 isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
@@ -1415,7 +1375,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   isWatched={isWatched}
                   inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, isSeriesAction)}
                   isFavorite={isMediaInCollectionLookup(favoritesLookup, item, isSeriesAction)}
-                  priority={shelfIdx < 2 && idx < 6}
+                  priority={shelfIdx === 0 && idx < 5}
                   featured={isFeaturedShelf}
                   seriesGroup={seriesGroup}
                   actionAsSeriesGroup={isSeriesAction}

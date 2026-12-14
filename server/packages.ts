@@ -806,12 +806,14 @@ namespace PlayOnHostAdmin
             updateLink.Size = new Size(240, 22);
             updateLink.TextAlign = ContentAlignment.TopRight;
             updateLink.Click += (s, e) => {
-                if (!string.IsNullOrEmpty(hostSetupDownloadUrl))
+                if (!string.IsNullOrEmpty(hostSetupDownloadUrl) &&
+                    CompareSemver(latestHostVersion, "${RELEASE_VERSION}") > 0)
                 {
                     DownloadAndInstallHostUpdateAsync();
                 }
                 else
                 {
+                    hostSetupDownloadUrl = "";
                     CheckAndInstallHostUpdateAsync(true);
                 }
             };
@@ -939,12 +941,14 @@ namespace PlayOnHostAdmin
             trayUpdateItem = new ToolStripMenuItem("Verifier / installer mise a jour...");
             trayUpdateItem.Enabled = true;
             trayUpdateItem.Click += (s, e) => {
-                if (!string.IsNullOrEmpty(hostSetupDownloadUrl))
+                if (!string.IsNullOrEmpty(hostSetupDownloadUrl) &&
+                    CompareSemver(latestHostVersion, "${RELEASE_VERSION}") > 0)
                 {
                     DownloadAndInstallHostUpdateAsync();
                 }
                 else
                 {
+                    hostSetupDownloadUrl = "";
                     CheckAndInstallHostUpdateAsync(true);
                 }
             };
@@ -2037,24 +2041,26 @@ namespace PlayOnHostAdmin
                     fetchedUpdate = string.Equals(updSource, "github", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(updLatest);
                 }
 
-                if (!fetchedUpdate)
+                if (!fetchedUpdate || CompareSemver(updLatest, "${RELEASE_VERSION}") <= 0)
                 {
                     string webVer;
                     string webReleaseUrl;
                     string webSetupUrl;
                     if (TryFetchLatestFromGitHubWeb(out webVer, out webReleaseUrl, out webSetupUrl))
                     {
-                        updLatest = webVer;
-                        updGhUrl = webReleaseUrl;
-                        setupAssetUrl = webSetupUrl;
-                        fetchedUpdate = true;
+                        if (!fetchedUpdate || CompareSemver(webVer, updLatest) > 0)
+                        {
+                            updLatest = webVer;
+                            if (!string.IsNullOrEmpty(webReleaseUrl)) updGhUrl = webReleaseUrl;
+                            if (!string.IsNullOrEmpty(webSetupUrl)) setupAssetUrl = webSetupUrl;
+                            fetchedUpdate = true;
+                        }
                     }
                 }
 
                 if (fetchedUpdate)
                 {
-                    hasUpdate = CompareSemver(updLatest, "${RELEASE_VERSION}") > 0 ||
-                        (!string.IsNullOrEmpty(updJson) && updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0);
+                    hasUpdate = CompareSemver(updLatest, "${RELEASE_VERSION}") > 0;
                 }
             }
             catch (Exception ex)
@@ -2069,8 +2075,8 @@ namespace PlayOnHostAdmin
                 {
                     updateChecked = true;
                     if (!string.IsNullOrEmpty(updGhUrl)) releaseDownloadUrl = updGhUrl;
-                    if (!string.IsNullOrEmpty(setupAssetUrl)) hostSetupDownloadUrl = setupAssetUrl;
                     latestHostVersion = updLatest;
+                    hostSetupDownloadUrl = hasUpdate && !string.IsNullOrEmpty(setupAssetUrl) ? setupAssetUrl : "";
                 }
 
                 if (fetchedUpdate && hasUpdate && !string.IsNullOrEmpty(hostSetupDownloadUrl))
@@ -2129,7 +2135,14 @@ namespace PlayOnHostAdmin
 
         static void DownloadAndInstallHostUpdateAsync()
         {
-            if (isUpdating || string.IsNullOrEmpty(hostSetupDownloadUrl)) return;
+            if (isUpdating) return;
+            if (string.IsNullOrEmpty(hostSetupDownloadUrl) ||
+                CompareSemver(latestHostVersion, "${RELEASE_VERSION}") <= 0)
+            {
+                hostSetupDownloadUrl = "";
+                CheckAndInstallHostUpdateAsync(true);
+                return;
+            }
             isUpdating = true;
             ShowMainWindow();
             updateLink.Enabled = false;
@@ -2228,8 +2241,9 @@ namespace PlayOnHostAdmin
                             "try { $probe = Join-Path $AppDir ('.playon-write-' + $PID + '.tmp'); [System.IO.File]::WriteAllText($probe, 'ok'); Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue } catch { $needsElevation = $true }\\r\\n" +
                             "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\\"' + $InnoLog + '\\" /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
                             "if ($needsElevation) { $p = Start-Process -FilePath $Inst -ArgumentList $ArgList -Verb RunAs -Wait -PassThru } else { $p = Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru }\\r\\n" +
-                            "Add-Content -LiteralPath $LogFile -Value ('[' + (Get-Date -Format o) + '] SelfUpdate installateur exit=' + $p.ExitCode) -Encoding UTF8 -ErrorAction SilentlyContinue\\r\\n" +
-                            "if ($p.ExitCode -eq 0) { Remove-Item -LiteralPath $Inst -Force -ErrorAction SilentlyContinue }\\r\\n" +
+                            "$exitCode = if ($p) { $p.ExitCode } else { -1 }\\r\\n" +
+                            "Add-Content -LiteralPath $LogFile -Value ('[' + (Get-Date -Format o) + '] SelfUpdate installateur exit=' + $exitCode) -Encoding UTF8 -ErrorAction SilentlyContinue\\r\\n" +
+                            "if ($exitCode -eq 0) { Remove-Item -LiteralPath $Inst -Force -ErrorAction SilentlyContinue } else { Set-Content -LiteralPath (Join-Path $env:TEMP 'PlayOn-Host-Update-Error.log') -Value ('Installateur termine avec le code ' + $exitCode) -Encoding UTF8 -ErrorAction SilentlyContinue }\\r\\n" +
                             "Remove-Item -LiteralPath (Join-Path $env:TEMP 'PlayOn-Host-Remote-Update.request'), (Join-Path $env:TEMP 'PlayOn-Host-Remote-Restart.request') -Force -ErrorAction SilentlyContinue\\r\\n" +
                             "Start-Sleep -Milliseconds 800\\r\\n" +
                             "if (-not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $HostExe)) {\\r\\n" +

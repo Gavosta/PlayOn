@@ -146,6 +146,8 @@ export function FamilySpaceModal({
   const [pinCheckError, setPinCheckError] = useState('');
   const [pinCheckBusy, setPinCheckBusy] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
+  const HISTORY_PAGE_SIZE = 40;
+  const [visibleHistoryLimit, setVisibleHistoryLimit] = useState(HISTORY_PAGE_SIZE);
 
   // Edit any created family/child profile & visible categories
   const [editingProfile, setEditingProfile] = useState<FamilyProfile | null>(null);
@@ -221,6 +223,10 @@ export function FamilySpaceModal({
       ).includes(query)
     );
   }, [historyRows, historySearch]);
+
+  useEffect(() => {
+    setVisibleHistoryLimit(HISTORY_PAGE_SIZE);
+  }, [open, tab, historySearch]);
 
   if (!open) return null;
 
@@ -1309,7 +1315,7 @@ export function FamilySpaceModal({
               </div>
             ) : (
               <div className="space-y-2.5 max-h-[55vh] overflow-y-auto playon-scroll pr-1">
-                {filteredHistoryRows.map(
+                {filteredHistoryRows.slice(0, visibleHistoryLimit).map(
                   ({
                     entry,
                     mediaItem,
@@ -1346,7 +1352,7 @@ export function FamilySpaceModal({
                               alt={title}
                               width={56}
                               height={84}
-                              loading="eager"
+                              loading="lazy"
                               decoding="async"
                               referrerPolicy="no-referrer"
                               className="w-full h-full object-cover"

@@ -14,19 +14,31 @@ export interface WindowsInstallScriptOptions {
   port: number;
   execPath: string;
   relaunchArgs: string[];
+  expectedVersion?: string;
 }
 
 export function buildWindowsHostInstallScript(options: WindowsInstallScriptOptions): string {
-  const { installerPath, appRoot, serverPid, readyPath, port, execPath, relaunchArgs } = options;
+  const {
+    installerPath,
+    appRoot,
+    serverPid,
+    readyPath,
+    port,
+    execPath,
+    relaunchArgs,
+    expectedVersion = '',
+  } = options;
   const errorLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Error.log');
   const logFilePath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Log.txt');
   const innoLogPath = path.join(os.tmpdir(), 'PlayOn-InnoSetup-Update.log');
   const relaunchArgsJson = JSON.stringify(relaunchArgs);
+  const cleanExpectedVersion = expectedVersion.trim().replace(/^v/i, '');
 
   return [
     '$ErrorActionPreference = "Continue"',
     `$AppDir = (${psFromUtf8Base64(appRoot)}).TrimEnd('\\')`,
     `$Installer = ${psFromUtf8Base64(installerPath)}`,
+    `$ExpectedVersion = ${psFromUtf8Base64(cleanExpectedVersion)}`,
     `$ServerPid = ${serverPid}`,
     `$ListenPort = ${Math.max(1, Math.min(65535, Math.round(port || 3000)))}`,
     `$ReadyFile = ${psFromUtf8Base64(readyPath)}`,
@@ -121,6 +133,17 @@ export function buildWindowsHostInstallScript(options: WindowsInstallScriptOptio
     '  $DistIndex = Join-Path $AppDir "dist\\index.html"',
     '  if (-not (Test-Path -LiteralPath $DistIndex)) {',
     '    "[$(Get-Date -Format o)] AVERTISSEMENT : $DistIndex introuvable apres installation." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '  }',
+    '  $PkgJsonPath = Join-Path $AppDir "package.json"',
+    '  if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion) -and (Test-Path -LiteralPath $PkgJsonPath)) {',
+    '    try {',
+    '      $installedVer = ((Get-Content -LiteralPath $PkgJsonPath -Raw | ConvertFrom-Json).version).ToString().Trim()',
+    '      if ($installedVer -and ($installedVer -ne $ExpectedVersion)) {',
+    '        throw "Mise a jour incomplete dans $AppDir : version installee v$installedVer au lieu de v$ExpectedVersion."',
+    '      }',
+    '    } catch {',
+    '      if ($_.Exception.Message -like "Mise a jour incomplete*") { throw }',
+    '    }',
     '  }',
     '  Remove-Item -LiteralPath $Installer -Force -ErrorAction SilentlyContinue',
     '  Remove-Item -LiteralPath (Join-Path $env:TEMP "PlayOn-Host-Remote-Update.request"), (Join-Path $env:TEMP "PlayOn-Host-Remote-Restart.request") -Force -ErrorAction SilentlyContinue',

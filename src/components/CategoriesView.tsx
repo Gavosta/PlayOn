@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Film,
@@ -77,6 +77,9 @@ export function CategoriesView({
   const effectiveShuffleSeed = shuffleSeed ?? localShuffleSeed;
   const [selectedCategory, setSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
   const [selectedSourceGenre, setSelectedSourceGenre] = useState('Toutes');
+  const CATEGORIES_PAGE_SIZE = 36;
+  const [visibleLimit, setVisibleLimit] = useState(CATEGORIES_PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   const categoryBuckets = useMemo(() => {
     const out: Array<{
@@ -206,9 +209,39 @@ export function CategoriesView({
   const selectCategory = (category: 'Toutes' | MediaCategory) => {
     setSelectedCategory(category);
     setSelectedSourceGenre('Toutes');
+    setVisibleLimit(CATEGORIES_PAGE_SIZE);
   };
 
-  const renderGroupCard = (group: DisplayMediaGroup, idx: number, keyPrefix: string) => {
+  useEffect(() => {
+    setVisibleLimit(CATEGORIES_PAGE_SIZE);
+  }, [selectedCategory, selectedSourceGenre]);
+
+  useEffect(() => {
+    if (selectedCategory === 'Toutes') return;
+    if (visibleLimit >= filteredGroups.length) return;
+    const target = loadMoreRef.current;
+    if (!target || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleLimit((prev) =>
+            Math.min(filteredGroups.length, prev + CATEGORIES_PAGE_SIZE)
+          );
+        }
+      },
+      { rootMargin: '320px 0px' }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [selectedCategory, visibleLimit, filteredGroups.length]);
+
+  const renderGroupCard = (
+    group: DisplayMediaGroup,
+    idx: number,
+    keyPrefix: string,
+    isPriority = idx < 8
+  ) => {
     const { item, isGroupedSeries } = group;
     const isWatched = isGroupedSeries
       ? isSeriesItemWatchedFromLookup(seriesWatchLookup, item, progressMap)
@@ -225,7 +258,7 @@ export function CategoriesView({
         isWatched={isWatched}
         inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, isGroupedSeries)}
         isFavorite={isMediaInCollectionLookup(favoritesLookup, item, isGroupedSeries)}
-        priority={idx < 12}
+        priority={isPriority}
         seriesGroup={isGroupedSeries ? group : undefined}
         actionAsSeriesGroup={isGroupedSeries}
         onSelectItem={onOpenDetail}
@@ -356,17 +389,36 @@ export function CategoriesView({
               Aucun média dans cette catégorie.
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
-              {filteredGroups.map((group, idx) =>
-                renderGroupCard(group, idx, `filtered-${selectedCategory}`)
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
+                {filteredGroups
+                  .slice(0, visibleLimit)
+                  .map((group, idx) =>
+                    renderGroupCard(group, idx, `filtered-${selectedCategory}`, idx < 8)
+                  )}
+              </div>
+              {filteredGroups.length > visibleLimit && (
+                <div ref={loadMoreRef} className="flex justify-center pt-4">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVisibleLimit((prev) =>
+                        Math.min(filteredGroups.length, prev + CATEGORIES_PAGE_SIZE)
+                      )
+                    }
+                    className="px-5 py-2.5 rounded-xl bg-[#11151E] border border-white/15 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/60 cursor-pointer"
+                  >
+                    Afficher plus ({filteredGroups.length - visibleLimit} restants)
+                  </button>
+                </div>
               )}
-            </div>
+            </>
           )}
         </section>
       ) : (
         /* Default View: All Categories */
         <div className="space-y-10">
-          {categoryBuckets.map((bucket) => (
+          {categoryBuckets.map((bucket, bucketIdx) => (
             <section key={`cat-section-${bucket.category}`} className="space-y-4">
               <div className="flex items-center justify-between gap-3 border-b border-white/[0.07] pb-2.5">
                 <button
@@ -401,7 +453,14 @@ export function CategoriesView({
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
                 {bucket.groups
                   .slice(0, 16)
-                  .map((group, idx) => renderGroupCard(group, idx, `cat-${bucket.category}`))}
+                  .map((group, idx) =>
+                    renderGroupCard(
+                      group,
+                      idx,
+                      `cat-${bucket.category}`,
+                      bucketIdx === 0 && idx < 6
+                    )
+                  )}
               </div>
             </section>
           ))}

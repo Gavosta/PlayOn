@@ -119,6 +119,8 @@ export function ClientAccessControlModal({
   const [mediaSearch, setMediaSearch] = useState('');
   const [mediaCatFilter, setMediaCatFilter] = useState<'Toutes' | MediaCategory>('Toutes');
   const [mediaSourceFilter, setMediaSourceFilter] = useState<string>('Tous');
+  const ACCESS_LIST_PAGE_SIZE = 40;
+  const [visibleMediaLimit, setVisibleMediaLimit] = useState(ACCESS_LIST_PAGE_SIZE);
   const [permissions, setPermissions] = useState<ClientPermissions>(DEFAULT_CLIENT_PERMISSIONS);
 
   const [newPassword, setNewPassword] = useState('');
@@ -215,6 +217,10 @@ export function ClientAccessControlModal({
     restrictCategories,
     selectedCategories,
   ]);
+
+  useEffect(() => {
+    setVisibleMediaLimit(ACCESS_LIST_PAGE_SIZE);
+  }, [user, mediaSearch, mediaCatFilter, mediaSourceFilter, restrictCategories, selectedCategories]);
 
   if (!user) return null;
 
@@ -828,7 +834,7 @@ export function ClientAccessControlModal({
                   </p>
                 ) : (
                   <div className="max-h-56 overflow-y-auto playon-scroll divide-y divide-white/[0.05] border border-white/[0.08] rounded-xl bg-[#11151E]">
-                    {filteredCatalog.map((item) => {
+                    {filteredCatalog.slice(0, visibleMediaLimit).map((item) => {
                       const checked = selectedMediaIds.includes(item.id);
                       const srcLabel =
                         item.sourceLabel ||
@@ -852,7 +858,7 @@ export function ClientAccessControlModal({
                                 alt={item.title}
                                 width={32}
                                 height={40}
-                                loading="eager"
+                                loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover"
@@ -880,6 +886,21 @@ export function ClientAccessControlModal({
                         </label>
                       );
                     })}
+                    {filteredCatalog.length > visibleMediaLimit && (
+                      <div className="p-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibleMediaLimit((prev) =>
+                              Math.min(filteredCatalog.length, prev + ACCESS_LIST_PAGE_SIZE)
+                            )
+                          }
+                          className="px-3.5 py-1.5 rounded-lg bg-[#090B10] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/60 cursor-pointer"
+                        >
+                          Afficher plus ({filteredCatalog.length - visibleMediaLimit} restants)
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

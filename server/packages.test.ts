@@ -92,6 +92,8 @@ describe('Windows Host Admin package', () => {
     assert.doesNotMatch(issSource, /Type:\s*files;\s*Name:\s*"\{app\}\\server\.mjs"/);
     assert.match(hostSource, /static bool ProbeRootPageReadySync\(string rootUrl\)/);
     assert.match(hostSource, /ProbeRootPageReadySync\("http:\/\/127\.0\.0\.1:3000\/"\)/);
+    assert.match(hostSource, /hostSetupDownloadUrl = hasUpdate && !string\.IsNullOrEmpty\(setupAssetUrl\) \? setupAssetUrl : ""/);
+    assert.match(hostSource, /CompareSemver\(latestHostVersion, "[^"]+"\) <= 0/);
     assert.match(preUpdateSource, /PlayOn-InnoSetup-PreUpdate\.log/);
     assert.match(startPs1, /Length -gt 1024/);
   });

@@ -90,7 +90,6 @@ import {
   setActiveProfileId as storeActiveProfileId,
   setActiveProgressAccountId,
 } from './utils/format';
-import { warmCoverUrls } from './utils/coverPreloader';
 import { getContentFollowKey } from './utils/contentFollow';
 import {
   dismissLibraryNotification,
@@ -414,7 +413,7 @@ export default function App() {
   const [selectedYear, setSelectedYear] = useState<string>('Toutes');
   const [selectedActor, setSelectedActor] = useState<string>('Tous');
   const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
-  const [filteredVisibleLimit, setFilteredVisibleLimit] = useState(48);
+  const [filteredVisibleLimit, setFilteredVisibleLimit] = useState(36);
   const filteredLoadMoreRef = useRef<HTMLDivElement | null>(null);
   const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
   const [launchShuffleSeed, setLaunchShuffleSeed] = useState<number>(() =>
@@ -515,6 +514,7 @@ export default function App() {
   const lastCatalogVersionCheckRef = useRef<number>(0);
   const inFlightProgressRef = useRef<Promise<void> | null>(null);
   const inFlightVersionCheckRef = useRef<Promise<void> | null>(null);
+  const inFlightCatalogRefreshRef = useRef<Promise<MediaItem[]> | null>(null);
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() =>
     getWatchlist(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
@@ -766,30 +766,39 @@ export default function App() {
       setCatalog([]);
       return [];
     }
-    const headers: Record<string, string> = {};
-    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
-    lastCatalogVersionCheckRef.current = Date.now();
-    const [mediaRes, verRes] = await Promise.all([
-      fetch('/api/media', { headers }),
-      fetch('/api/catalog/version').catch(() => null),
-    ]);
-    if (verRes && verRes.ok) {
-      const verJson = (await verRes.json()) as { version?: number; revision?: number };
-      const nextVer = verJson.version ?? verJson.revision;
-      if (typeof nextVer === 'number') {
-        catalogRevisionRef.current = nextVer;
+    if (inFlightCatalogRefreshRef.current) {
+      return inFlightCatalogRefreshRef.current;
+    }
+    const run = (async () => {
+      const headers: Record<string, string> = {};
+      if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+      lastCatalogVersionCheckRef.current = Date.now();
+      const [mediaRes, verRes] = await Promise.all([
+        fetch('/api/media', { headers }),
+        fetch('/api/catalog/version').catch(() => null),
+      ]);
+      if (verRes && verRes.ok) {
+        const verJson = (await verRes.json()) as { version?: number; revision?: number };
+        const nextVer = verJson.version ?? verJson.revision;
+        if (typeof nextVer === 'number') {
+          catalogRevisionRef.current = nextVer;
+        }
       }
-    }
-    if (mediaRes.ok) {
-      const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
-      setCatalog(mediaJson.items || []);
-      setCatalogError('');
-      return mediaJson.items || [];
-    }
-    if (mediaRes.status === 401) {
-      setCatalog([]);
-    }
-    return [];
+      if (mediaRes.ok) {
+        const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
+        setCatalog(mediaJson.items || []);
+        setCatalogError('');
+        return mediaJson.items || [];
+      }
+      if (mediaRes.status === 401) {
+        setCatalog([]);
+      }
+      return [];
+    })().finally(() => {
+      inFlightCatalogRefreshRef.current = null;
+    });
+    inFlightCatalogRefreshRef.current = run;
+    return run;
   };
 
   const handleSyncCatalog = async (): Promise<{
@@ -2220,7 +2229,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    setFilteredVisibleLimit(48);
+    setFilteredVisibleLimit(36);
   }, [
     deferredSearchQuery,
     selectedCategory,
@@ -2239,27 +2248,16 @@ export default function App() {
         if (entries.some((entry) => entry.isIntersecting)) {
           startTransition(() => {
             setFilteredVisibleLimit((prev) =>
-              Math.min(filteredDisplayGroups.length, prev + 48)
+              Math.min(filteredDisplayGroups.length, prev + 36)
             );
           });
         }
       },
-      { rootMargin: '600px 0px', threshold: 0 }
+      { rootMargin: '320px 0px', threshold: 0 }
     );
     observer.observe(node);
     return () => observer.disconnect();
   }, [filteredDisplayGroups.length, filteredVisibleLimit, isFilteredViewActive]);
-
-  useEffect(() => {
-    if (!isFilteredViewActive || filteredDisplayGroups.length === 0) return;
-    const urls = filteredDisplayGroups
-      .slice(0, Math.min(48, filteredVisibleLimit))
-      .map((group) => getFastCoverUrl(group.item.posterUrl || group.item.backdropUrl, 'thumb'))
-      .filter(Boolean);
-    if (urls.length > 0) {
-      warmCoverUrls(urls, 48);
-    }
-  }, [filteredDisplayGroups, filteredVisibleLimit, isFilteredViewActive]);
 
   const activeDetailMedia = useMemo(() => {
     if (!detailContext) return null;
@@ -3224,7 +3222,7 @@ export default function App() {
                                         isWatched={isWatched}
                                         inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, isSeriesAction)}
                                         isFavorite={isMediaInCollectionLookup(favoritesLookup, item, isSeriesAction)}
-                                        priority={idx < 12}
+                                        priority={idx < 8}
                                         seriesGroup={isGroupedSeries ? group : undefined}
                                         actionAsSeriesGroup={isSeriesAction}
                                         seasonSpotlight={
@@ -3308,7 +3306,7 @@ export default function App() {
                                   onClick={() =>
                                     startTransition(() => {
                                       setFilteredVisibleLimit((prev) =>
-                                        Math.min(filteredDisplayGroups.length, prev + 48)
+                                        Math.min(filteredDisplayGroups.length, prev + 36)
                                       );
                                     })
                                   }

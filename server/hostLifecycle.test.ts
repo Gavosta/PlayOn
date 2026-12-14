@@ -15,6 +15,7 @@ describe('server hostLifecycle scripts', () => {
       port: 3000,
       execPath: 'C:\\Program Files\\nodejs\\node.exe',
       relaunchArgs: ['C:\\app\\server.mjs'],
+      expectedVersion: '1.1.126',
     });
 
     assert.ok(script.startsWith('$ErrorActionPreference = "Continue"'));
@@ -30,6 +31,8 @@ describe('server hostLifecycle scripts', () => {
     assert.ok(script.includes('PlayOn-Host-Remote-Restart.request'));
     assert.ok(script.includes(".TrimEnd('\\')"));
     assert.ok(script.includes('dist\\index.html'));
+    assert.ok(script.includes('$ExpectedVersion'));
+    assert.ok(script.includes('Mise a jour incomplete'));
     assert.ok(script.indexOf('PlayOn-Host-Admin') < script.indexOf('$ServerPid -gt 0'));
   });
 

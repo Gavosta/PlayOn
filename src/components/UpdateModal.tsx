@@ -29,6 +29,7 @@ interface UpdateApplyStatusResponse {
   progress: number;
   message: string;
   version: string;
+  lastUpdateError?: string;
 }
 
 interface UpdateModalProps {
@@ -242,6 +243,7 @@ export function UpdateModal({
 
     const startedAt = Date.now();
     let sawOffline = false;
+    let oldBootStreak = 0;
     const cleanTargetVer = (targetVersion || '').replace(/^v/i, '');
     // Wait briefly so the old process stops cleanly before probing health
     await new Promise((resolve) => setTimeout(resolve, 2500));
@@ -256,6 +258,7 @@ export function UpdateModal({
             startedAt?: number;
             uiReady?: boolean;
           };
+          const elapsed = Date.now() - startedAt;
           const hasNewBoot = Boolean(
             (baseline.startedAt &&
               typeof health.startedAt === 'number' &&
@@ -284,11 +287,61 @@ export function UpdateModal({
               return;
             }
           }
+
+          if (
+            cleanTargetVer &&
+            health.version &&
+            health.version !== cleanTargetVer &&
+            hasNewBoot
+          ) {
+            oldBootStreak += 1;
+          } else {
+            oldBootStreak = 0;
+          }
+
+          const rebootedIntoOldVersion =
+            Boolean(cleanTargetVer && health.version && health.version !== cleanTargetVer) &&
+            ((sawOffline && oldBootStreak >= 3 && elapsed > 30_000) ||
+              (oldBootStreak >= 5 && elapsed > 45_000));
+          const timedOutOnOldVersion =
+            Boolean(cleanTargetVer && health.version && health.version !== cleanTargetVer) &&
+            elapsed > 110_000;
+
+          if (rebootedIntoOldVersion || timedOutOnOldVersion) {
+            let errorDetail = '';
+            try {
+              const stHeaders: Record<string, string> = {};
+              if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
+              const stRes = await fetch('/api/updates/apply/status', {
+                headers: stHeaders,
+                cache: 'no-store',
+              });
+              if (stRes.ok) {
+                const stJson = await parseJsonSafe<UpdateApplyStatusResponse>(stRes);
+                if (stJson?.lastUpdateError) {
+                  errorDetail = ` (${stJson.lastUpdateError})`;
+                } else if (stJson?.state === 'error' && stJson.message) {
+                  errorDetail = ` (${stJson.message})`;
+                }
+              }
+            } catch {
+              // Ignore error detail probe failure
+            }
+
+            setApplying(false);
+            setApplyPhase('error');
+            setApplyProgress(0);
+            setApplyMessage(
+              `Le serveur hôte répond encore en v${health.version} au lieu de v${cleanTargetVer}${errorDetail}. Téléchargez directement l’installateur ci-dessous ou réessayez.`
+            );
+            return;
+          }
         } else {
           sawOffline = true;
         }
       } catch {
         sawOffline = true;
+        oldBootStreak = 0;
       }
       await new Promise((resolve) => setTimeout(resolve, 1300));
     }
@@ -296,7 +349,7 @@ export function UpdateModal({
     setApplying(false);
     setApplyPhase('done');
     setApplyMessage(
-      'Installation terminée. Cliquez sur « Vérifier maintenant » ou rechargez la page si nécessaire.'
+      'Installation terminée. Cliquez sur « Vérifier » ou rechargez la page si nécessaire.'
     );
   };
 
@@ -532,7 +585,8 @@ export function UpdateModal({
             cache: 'no-store',
             signal: ctrl.signal,
             body: JSON.stringify({
-              force: liveHasUpdate,
+              force: false,
+              allowReinstall: false,
               targetVersion: liveLatestVersion,
               targetAssetName: liveTargetAsset?.name,
             }),

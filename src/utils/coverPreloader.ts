@@ -7,7 +7,7 @@ interface NetworkInfoLike {
 
 function getPreloadBudget(): { maxConcurrent: number; maxBackground: number } {
   if (typeof navigator === 'undefined') {
-    return { maxConcurrent: 4, maxBackground: 24 };
+    return { maxConcurrent: 4, maxBackground: 8 };
   }
   const conn = (navigator as Navigator & { connection?: NetworkInfoLike }).connection;
   if (conn?.saveData) {
@@ -17,14 +17,15 @@ function getPreloadBudget(): { maxConcurrent: number; maxBackground: number } {
   const lowMem = ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4) <= 2;
   const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   if (slowConn || lowMem) {
-    return { maxConcurrent: 2, maxBackground: 8 };
+    return { maxConcurrent: 2, maxBackground: 0 };
   }
   if (isMobileUa) {
-    return { maxConcurrent: 3, maxBackground: 12 };
+    return { maxConcurrent: 3, maxBackground: 4 };
   }
-  return { maxConcurrent: 4, maxBackground: 24 };
+  return { maxConcurrent: 4, maxBackground: 8 };
 }
 
+const MAX_HIGH_PRIORITY_QUEUE = 24;
 const decodedCoverUrls = new Set<string>();
 const attemptedCoverUrls = new Set<string>();
 const inFlightPreloads = new Map<string, Promise<void>>();
@@ -169,10 +170,15 @@ function pumpPreloadQueues(): void {
 
 export function warmImmediateCoverUrls(urls: string[]): void {
   if (typeof window === 'undefined' || urls.length === 0) return;
-  for (let i = urls.length - 1; i >= 0; i--) {
-    const url = (urls[i] || '').trim();
+  const batch = urls.slice(0, 8);
+  for (let i = batch.length - 1; i >= 0; i--) {
+    const url = (batch[i] || '').trim();
     if (!url || decodedCoverUrls.has(url) || attemptedCoverUrls.has(url) || queuedSet.has(url)) {
       continue;
+    }
+    if (highPriorityQueue.length >= MAX_HIGH_PRIORITY_QUEUE) {
+      const dropped = highPriorityQueue.pop();
+      if (dropped) queuedSet.delete(dropped);
     }
     queuedSet.add(url);
     highPriorityQueue.unshift(url);
@@ -180,10 +186,10 @@ export function warmImmediateCoverUrls(urls: string[]): void {
   pumpPreloadQueues();
 }
 
-export function warmCoverUrls(urls: string[], priorityBatch = 18): void {
+export function warmCoverUrls(urls: string[], priorityBatch = 8): void {
   if (typeof window === 'undefined' || urls.length === 0) return;
   const { maxBackground } = getPreloadBudget();
-  const cappedPriority = maxBackground === 0 ? Math.min(priorityBatch, 6) : Math.min(priorityBatch, 18);
+  const cappedPriority = maxBackground === 0 ? Math.min(priorityBatch, 4) : Math.min(priorityBatch, 8);
 
   let addedHigh = 0;
   let addedBg = 0;
@@ -193,7 +199,7 @@ export function warmCoverUrls(urls: string[], priorityBatch = 18): void {
     if (!url || decodedCoverUrls.has(url) || attemptedCoverUrls.has(url) || queuedSet.has(url)) {
       continue;
     }
-    if (addedHigh < cappedPriority) {
+    if (addedHigh < cappedPriority && highPriorityQueue.length < MAX_HIGH_PRIORITY_QUEUE) {
       queuedSet.add(url);
       highPriorityQueue.push(url);
       addedHigh += 1;

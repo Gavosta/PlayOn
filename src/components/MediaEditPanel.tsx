@@ -174,6 +174,10 @@ export function MediaEditPanel({
   );
   const [expandedSeriesKeys, setExpandedSeriesKeys] = useState<Set<string>>(() => new Set());
   const [expandedSeasonKeys, setExpandedSeasonKeys] = useState<Set<string>>(() => new Set());
+  const TREE_PAGE_SIZE = 40;
+  const [visibleTreeLimit, setVisibleTreeLimit] = useState(TREE_PAGE_SIZE);
+  const treeContainerRef = useRef<HTMLDivElement | null>(null);
+  const treeSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Editable draft fields
   const [draft, setDraft] = useState<DraftFields>({
@@ -521,6 +525,30 @@ export function MediaEditPanel({
 
   const fullMediaEditTree = useMemo(() => buildMediaEditTree(catalog), [catalog]);
   const mediaEditTree = useMemo(() => buildMediaEditTree(filteredCatalog), [filteredCatalog]);
+
+  useEffect(() => {
+    setVisibleTreeLimit(TREE_PAGE_SIZE);
+  }, [searchQuery, categoryFilter]);
+
+  useEffect(() => {
+    if (visibleTreeLimit >= mediaEditTree.length) return;
+    const root = treeContainerRef.current;
+    const sentinel = treeSentinelRef.current;
+    if (!root || !sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleTreeLimit((prev) =>
+            Math.min(mediaEditTree.length, prev + TREE_PAGE_SIZE)
+          );
+        }
+      },
+      { root, rootMargin: '240px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleTreeLimit, mediaEditTree.length]);
 
   useEffect(() => {
     if (catalog.length === 0) {
@@ -1516,8 +1544,11 @@ export function MediaEditPanel({
               </p>
             </div>
           ) : (
-            <div className="max-h-[640px] overflow-y-auto playon-scroll divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl bg-[#090B10]/50">
-              {mediaEditTree.map((node) => {
+            <div
+              ref={treeContainerRef}
+              className="max-h-[640px] overflow-y-auto playon-scroll divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl bg-[#090B10]/50"
+            >
+              {mediaEditTree.slice(0, visibleTreeLimit).map((node) => {
                 if (node.kind === 'single') {
                   const item = node.item;
                   const active = item.id === selectedId;
@@ -1541,7 +1572,7 @@ export function MediaEditPanel({
                             width={60}
                             height={90}
                             referrerPolicy="no-referrer"
-                            loading="eager"
+                            loading="lazy"
                             decoding="async"
                             className="w-full h-full object-cover"
                           />
@@ -1624,7 +1655,7 @@ export function MediaEditPanel({
                               width={66}
                               height={99}
                               referrerPolicy="no-referrer"
-                              loading="eager"
+                              loading="lazy"
                               decoding="async"
                               className="w-full h-full object-cover"
                             />
@@ -1699,7 +1730,7 @@ export function MediaEditPanel({
                                       width={36}
                                       height={54}
                                       referrerPolicy="no-referrer"
-                                      loading="eager"
+                                      loading="lazy"
                                       decoding="async"
                                       className="w-full h-full object-cover"
                                     />
@@ -1744,7 +1775,7 @@ export function MediaEditPanel({
                                               width={42}
                                               height={63}
                                               referrerPolicy="no-referrer"
-                                              loading="eager"
+                                              loading="lazy"
                                               decoding="async"
                                               className="w-full h-full object-cover"
                                             />
@@ -1782,6 +1813,21 @@ export function MediaEditPanel({
                   </div>
                 );
               })}
+              {mediaEditTree.length > visibleTreeLimit && (
+                <div ref={treeSentinelRef} className="p-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVisibleTreeLimit((prev) =>
+                        Math.min(mediaEditTree.length, prev + TREE_PAGE_SIZE)
+                      )
+                    }
+                    className="px-4 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/60 cursor-pointer"
+                  >
+                    Afficher plus ({mediaEditTree.length - visibleTreeLimit} restants)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </aside>

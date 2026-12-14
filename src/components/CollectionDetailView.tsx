@@ -72,7 +72,7 @@ export function SagaPosterArt({
             alt={collection.title}
             width={180}
             height={270}
-            loading="eager"
+            loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
@@ -453,7 +453,7 @@ export function CollectionDetailView({
                         alt={item.title}
                         width={360}
                         height={540}
-                        loading="eager"
+                        loading={idx < 8 ? 'eager' : 'lazy'}
                         decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
@@ -595,7 +595,7 @@ export function CollectionDetailView({
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3.5 sm:gap-4">
-            {visibleAlbums.map((album) => {
+            {visibleAlbums.map((album, idx) => {
               const coverSrc = album.posterUrl || album.backdropUrl;
               const albumWatched = isWatchEntryCompleted(progressMap[album.id], album.durationSec);
               return (
@@ -613,7 +613,7 @@ export function CollectionDetailView({
                           alt={album.title}
                           width={320}
                           height={320}
-                          loading="eager"
+                          loading={idx < 8 ? 'eager' : 'lazy'}
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
@@ -723,7 +723,7 @@ export function CollectionDetailView({
           </div>
 
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 gap-3">
-            {visibleSeriesGroups.map((sg) => {
+            {visibleSeriesGroups.map((sg, idx) => {
               const rep = sg.representative;
               const coverSrc = rep.posterUrl || rep.backdropUrl;
               const seriesWatched = sg.unwatchedCount === 0;
@@ -743,7 +743,7 @@ export function CollectionDetailView({
                           alt={sg.seriesName}
                           width={360}
                           height={540}
-                          loading="eager"
+                          loading={idx < 8 ? 'eager' : 'lazy'}
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
