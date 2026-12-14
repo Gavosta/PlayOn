@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Bell,
@@ -155,7 +155,7 @@ function observeCardNearViewport(node: Element, onEnter: () => void): () => void
           cb?.();
         }
       },
-      { rootMargin: '1100px 450px', threshold: 0 }
+      { rootMargin: '420px 240px', threshold: 0 }
     );
   }
   cardViewportCallbacks.set(node, onEnter);
@@ -177,16 +177,20 @@ function ShelfRowScroller({
 }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const warmedRowRef = useRef(false);
+  const latestPreloadUrlsRef = useRef(preloadUrls);
+  latestPreloadUrlsRef.current = preloadUrls;
+  const preloadSig = preloadUrls?.length ? `${preloadUrls.length}:${preloadUrls[0]}` : '';
 
   const warmRow = () => {
-    if (warmedRowRef.current || !preloadUrls?.length) return;
+    const urls = latestPreloadUrlsRef.current;
+    if (warmedRowRef.current || !urls?.length) return;
     warmedRowRef.current = true;
-    warmImmediateCoverUrls(preloadUrls);
+    warmImmediateCoverUrls(urls);
   };
 
   useEffect(() => {
     warmedRowRef.current = false;
-  }, [preloadUrls]);
+  }, [preloadSig]);
 
   const scrollShelf = (direction: -1 | 1) => {
     warmRow();
@@ -671,10 +675,29 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       .sort((a, b) => (b.entry?.updatedAt || 0) - (a.entry?.updatedAt || 0));
   }, [catalog, disableHistory, progressMap]);
 
+  const { catalogById, seriesEpisodesByKey } = useMemo(() => {
+    const byId = new Map<string, MediaItem>();
+    const episodesByKey = new Map<string, MediaItem[]>();
+    for (const m of catalog) {
+      byId.set(m.id, m);
+      if (isSeriesCatalogEntry(m)) {
+        const sKey = normalizeSeriesLookupKey(m.seriesName);
+        if (sKey) {
+          let list = episodesByKey.get(sKey);
+          if (!list) {
+            list = [];
+            episodesByKey.set(sKey, list);
+          }
+          list.push(m);
+        }
+      }
+    }
+    return { catalogById: byId, seriesEpisodesByKey: episodesByKey };
+  }, [catalog]);
+
   const resolveShelfEntries = useMemo(() => {
     const buildList = (entries: WatchlistEntry[], keyPrefix: string) => {
       if (!Array.isArray(entries) || entries.length === 0) return [];
-      const byId = new Map(catalog.map((m) => [m.id, m]));
       const out: Array<{
         key: string;
         item: MediaItem;
@@ -687,12 +710,8 @@ export const MediaShelvesView = memo(function MediaShelvesView({
         const seriesKey = normalizeSeriesLookupKey(entry.seriesName);
         if (seriesKey) {
           if (seenKeys.has(`series:${seriesKey}`)) continue;
-          const episodes = catalog.filter(
-            (m) =>
-              isSeriesCatalogEntry(m) &&
-              normalizeSeriesLookupKey(m.seriesName) === seriesKey
-          );
-          if (episodes.length === 0) continue;
+          const episodes = seriesEpisodesByKey.get(seriesKey);
+          if (!episodes || episodes.length === 0) continue;
           seenKeys.add(`series:${seriesKey}`);
           const grouped = groupCatalogSeriesForDisplay(episodes, progressMap)[0];
           if (!grouped) continue;
@@ -704,7 +723,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
           });
         } else {
           if (seenKeys.has(`media:${entry.mediaId}`)) continue;
-          const matched = byId.get(entry.mediaId);
+          const matched = catalogById.get(entry.mediaId);
           if (!matched) continue;
           seenKeys.add(`media:${entry.mediaId}`);
           out.push({
@@ -720,7 +739,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       watchlistItems: buildList(watchlist, 'wl'),
       favoriteItems: buildList(favorites, 'fav'),
     };
-  }, [catalog, favorites, progressMap, seriesWatchLookup, watchlist]);
+  }, [catalogById, favorites, progressMap, seriesEpisodesByKey, seriesWatchLookup, watchlist]);
 
   const watchlistShelfItems = resolveShelfEntries.watchlistItems;
   const favoriteShelfItems = resolveShelfEntries.favoriteItems;
@@ -744,12 +763,53 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       ),
     [libraryShelves, shuffleSeed]
   );
+
+  const INITIAL_VISIBLE_SHELVES = 4;
+  const [visibleShelfCount, setVisibleShelfCount] = useState(INITIAL_VISIBLE_SHELVES);
+  const shelfLoadSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (shuffledLibraryShelves.length === 0) {
+      setVisibleShelfCount(INITIAL_VISIBLE_SHELVES);
+      return;
+    }
+    setVisibleShelfCount((prev) =>
+      Math.max(INITIAL_VISIBLE_SHELVES, Math.min(prev, shuffledLibraryShelves.length))
+    );
+  }, [shuffledLibraryShelves.length]);
+
+  useEffect(() => {
+    if (visibleShelfCount >= shuffledLibraryShelves.length) return;
+    const node = shelfLoadSentinelRef.current;
+    if (!node) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisibleShelfCount(shuffledLibraryShelves.length);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          startTransition(() => {
+            setVisibleShelfCount((prev) => Math.min(shuffledLibraryShelves.length, prev + 3));
+          });
+        }
+      },
+      { rootMargin: '1000px 0px', threshold: 0 }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [shuffledLibraryShelves.length, visibleShelfCount]);
+
+  const visibleLibraryShelves = useMemo(
+    () => shuffledLibraryShelves.slice(0, visibleShelfCount),
+    [shuffledLibraryShelves, visibleShelfCount]
+  );
+
   const hasUnreadNotifications = notifications.some((notification) => !notification.readAt);
   const unreadNotificationsCount = notifications.filter(
     (notification) => !notification.readAt
   ).length;
   const notificationCards = useMemo(() => {
-    const catalogById = new Map(catalog.map((item) => [item.id, item]));
     const deduped: Array<{
       notification: LibraryNotification;
       displayName: string;
@@ -768,7 +828,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       if (deduped.length >= 6) break;
     }
     return deduped;
-  }, [catalog, notifications]);
+  }, [catalogById, notifications]);
 
   const orderedShelfPreloadUrls = useMemo(() => {
     const urls: string[] = [];
@@ -776,23 +836,20 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       const u = getFastCoverUrl(c.coverUrl, 'thumb');
       if (u) urls.push(u);
     }
-    for (const c of continueWatchingItems.slice(0, MAX_SHELF_CARDS)) {
+    for (const c of continueWatchingItems.slice(0, 10)) {
       const u = getFastCoverUrl(c.item.posterUrl || c.item.backdropUrl, 'thumb');
       if (u) urls.push(u);
     }
-    for (const f of favoriteShelfItems) {
+    for (const f of favoriteShelfItems.slice(0, 8)) {
       const u = getFastCoverUrl(f.item.posterUrl || f.item.backdropUrl, 'thumb');
       if (u) urls.push(u);
     }
-    for (const w of watchlistShelfItems) {
+    for (const w of watchlistShelfItems.slice(0, 8)) {
       const u = getFastCoverUrl(w.item.posterUrl || w.item.backdropUrl, 'thumb');
       if (u) urls.push(u);
     }
-    for (const shelf of shuffledLibraryShelves) {
-      const limit = isFeaturedRecentShelf(shelf.filterKind)
-        ? RECENT_SHELF_LIMIT
-        : MAX_SHELF_CARDS;
-      for (const entry of shelf.entries.slice(0, limit)) {
+    for (const shelf of shuffledLibraryShelves.slice(0, 3)) {
+      for (const entry of shelf.entries.slice(0, 10)) {
         const u = getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb');
         if (u) urls.push(u);
       }
@@ -808,7 +865,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
 
   useEffect(() => {
     if (orderedShelfPreloadUrls.length > 0) {
-      warmCoverUrls(orderedShelfPreloadUrls, 48);
+      warmCoverUrls(orderedShelfPreloadUrls, 10);
     }
   }, [orderedShelfPreloadUrls]);
 
@@ -1000,7 +1057,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
               .map(({ item }) => getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb'))
               .filter(Boolean)}
           >
-            {continueWatchingItems.slice(0, MAX_SHELF_CARDS).map(({ item, entry }) => {
+            {continueWatchingItems.slice(0, MAX_SHELF_CARDS).map(({ item, entry }, idx) => {
               const dur = item.durationSec || entry.durationSec || 0;
               const pct =
                 dur > 0
@@ -1030,7 +1087,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                           width={360}
                           height={540}
                           referrerPolicy="no-referrer"
-                          loading="eager"
+                          loading={idx < 8 ? 'eager' : 'lazy'}
                           decoding="async"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
                         />
@@ -1274,7 +1331,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       )}
 
       {/* Featured latest additions followed by the regular genre shelves */}
-      {shuffledLibraryShelves.map((shelf, shelfIdx) => {
+      {visibleLibraryShelves.map((shelf, shelfIdx) => {
         const isFeaturedShelf = isFeaturedRecentShelf(shelf.filterKind);
         return (
         <section
@@ -1384,6 +1441,10 @@ export const MediaShelvesView = memo(function MediaShelvesView({
         </section>
         );
       })}
+
+      {visibleShelfCount < shuffledLibraryShelves.length && (
+        <div ref={shelfLoadSentinelRef} aria-hidden="true" className="h-4 w-full" />
+      )}
     </div>
   );
 });

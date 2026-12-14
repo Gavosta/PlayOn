@@ -1,5 +1,7 @@
 import type { MediaCategory, MediaItem } from '../types/media';
 
+const FR_BASE_COLLATOR = new Intl.Collator('fr', { sensitivity: 'base' });
+
 const CATEGORY_DIR_ALIASES: Record<string, MediaCategory> = {
   film: 'Film',
   films: 'Film',
@@ -613,13 +615,26 @@ export function extractSeriesBaseName(item: MediaItem): string {
   return fromTitle || item.title;
 }
 
+const seriesKeyCache = new Map<string, string>();
+const MAX_SERIES_KEY_CACHE = 4000;
+
 export function normalizeSeriesKey(raw?: string | null): string {
-  return String(raw || '')
+  const input = String(raw || '');
+  if (!input) return '';
+  const cached = seriesKeyCache.get(input);
+  if (cached !== undefined) return cached;
+  const normalized = input
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+  if (seriesKeyCache.size >= MAX_SERIES_KEY_CACHE) {
+    const first = seriesKeyCache.keys().next().value;
+    if (first !== undefined) seriesKeyCache.delete(first);
+  }
+  seriesKeyCache.set(input, normalized);
+  return normalized;
 }
 
 export interface MediaEditSeasonGroup {
@@ -689,7 +704,7 @@ export function buildMediaEditTree(items: MediaItem[]): MediaEditTreeNode[] {
       const ea = a.episodeNumber ?? 0;
       const eb = b.episodeNumber ?? 0;
       if (ea !== eb) return ea - eb;
-      return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+      return FR_BASE_COLLATOR.compare(a.title, b.title);
     });
 
     const representative =
@@ -765,13 +780,7 @@ export function groupCatalogSeriesForDisplay(
       return;
     }
     const baseSeriesName = extractSeriesBaseName(item);
-    const normSeries = baseSeriesName
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/\s+/g, ' ')
-      .trim();
-    const key = normSeries || item.id;
+    const key = normalizeSeriesKey(baseSeriesName) || item.id;
     let bucket = seriesBuckets.get(key);
     if (!bucket) {
       bucket = { order: index, groupKey: key, items: [] };
@@ -1379,7 +1388,7 @@ export function buildMediaCollections(
       const oa = extractInstallmentOrder(a.title);
       const ob = extractInstallmentOrder(b.title);
       if (oa !== ob) return oa - ob;
-      return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+      return FR_BASE_COLLATOR.compare(a.title, b.title);
     });
 
     const years = sortedMovies
@@ -1459,7 +1468,7 @@ export function buildMediaCollections(
       .sort(
         (a, b) =>
           (a.representative.year || 9999) - (b.representative.year || 9999) ||
-          a.seriesName.localeCompare(b.seriesName, 'fr', { sensitivity: 'base' })
+          FR_BASE_COLLATOR.compare(a.seriesName, b.seriesName)
       );
 
     let watchedMovieCount = 0;
@@ -1509,7 +1518,7 @@ export function buildMediaCollections(
 
   return collections.sort((a, b) => {
     if (b.movies.length !== a.movies.length) return b.movies.length - a.movies.length;
-    return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+    return FR_BASE_COLLATOR.compare(a.title, b.title);
   });
 }
 
@@ -1583,10 +1592,26 @@ export function getPrimaryShelfGenre(
   return raw;
 }
 
+const parsedTimestampCache = new Map<string, number | null>();
+const MAX_PARSED_TS_CACHE = 4000;
+
+function parseTimestampCached(raw: string): number | null {
+  const cached = parsedTimestampCache.get(raw);
+  if (cached !== undefined) return cached;
+  const parsed = Date.parse(raw);
+  const val = Number.isFinite(parsed) ? parsed : null;
+  if (parsedTimestampCache.size >= MAX_PARSED_TS_CACHE) {
+    const first = parsedTimestampCache.keys().next().value;
+    if (first !== undefined) parsedTimestampCache.delete(first);
+  }
+  parsedTimestampCache.set(raw, val);
+  return val;
+}
+
 function getItemAddedTimestampMs(item: Pick<MediaItem, 'createdAt' | 'year'>): number {
   if (item.createdAt) {
-    const parsed = Date.parse(item.createdAt);
-    if (Number.isFinite(parsed)) return parsed;
+    const parsed = parseTimestampCached(item.createdAt);
+    if (parsed !== null) return parsed;
   }
   if (Number.isFinite(item.year) && item.year > 1900) {
     return Date.UTC(item.year, 0, 1);
@@ -1596,8 +1621,7 @@ function getItemAddedTimestampMs(item: Pick<MediaItem, 'createdAt' | 'year'>): n
 
 function getExactAddedTimestampMs(item: Pick<MediaItem, 'createdAt'>): number | null {
   if (!item.createdAt) return null;
-  const parsed = Date.parse(item.createdAt);
-  return Number.isFinite(parsed) ? parsed : null;
+  return parseTimestampCached(item.createdAt);
 }
 
 function normalizeSeriesLooseKey(raw?: string | null): string {
@@ -1668,7 +1692,7 @@ function compareByCurrentYearDescendingThenRecent(
     return yearB - yearA;
   }
   if (addedMsB !== addedMsA) return addedMsB - addedMsA;
-  return titleA.localeCompare(titleB, 'fr', { sensitivity: 'base' });
+  return FR_BASE_COLLATOR.compare(titleA, titleB);
 }
 
 function normalizeCoverArtDedupKey(rawUrl?: string | null): string {
@@ -1788,10 +1812,18 @@ export function buildLibraryShelves(
   const recentSeriesLatestByKey = new Map<string, number>();
   const recentSeriesVerifiedYearByKey = new Map<string, number>();
   const recentSeriesFallbackYearByKey = new Map<string, number>();
+  const seriesEpisodeIdsByKey = new Map<string, string[]>();
   for (const ep of allSeriesItems) {
+    const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
+    let ids = seriesEpisodeIdsByKey.get(sKey);
+    if (!ids) {
+      ids = [];
+      seriesEpisodeIdsByKey.set(sKey, ids);
+    }
+    ids.push(ep.id);
+
     const exactMs = getExactAddedTimestampMs(ep);
     if (exactMs === null) continue;
-    const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
     const prevMs = recentSeriesLatestByKey.get(sKey) || 0;
     if (exactMs > prevMs) recentSeriesLatestByKey.set(sKey, exactMs);
     const epYear = getEffectiveShelfSortYear(ep, currentYear);
@@ -1806,12 +1838,13 @@ export function buildLibraryShelves(
     }
   }
   if (recentSeriesLatestByKey.size > 0) {
-    const qualifyingSeriesItems = allSeriesItems.filter((ep) => {
-      const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
-      return recentSeriesLatestByKey.has(sKey);
-    });
-    const groupedRecentSeries = groupCatalogSeriesForDisplay(qualifyingSeriesItems, progressMap);
-    const sortedRecentSeries = groupedRecentSeries
+    const sortedRecentSeries = groupedAllSeries
+      .filter((group) => {
+        const sKey =
+          normalizeSeriesKeyLocal(group.item.seriesName || extractSeriesBaseName(group.item)) ||
+          group.item.id;
+        return recentSeriesLatestByKey.has(sKey);
+      })
       .map((group) => {
         const sKey =
           normalizeSeriesKeyLocal(group.item.seriesName || extractSeriesBaseName(group.item)) ||
@@ -1848,19 +1881,16 @@ export function buildLibraryShelves(
       .map(({ sortYear: _sortYear, ...entry }) => entry);
 
     if (recentSeriesEntries.length > 0) {
-      const keptSeriesKeys = new Set(
-        recentSeriesEntries.map(
-          (e) =>
-            normalizeSeriesKeyLocal(e.item.seriesName || extractSeriesBaseName(e.item)) || e.item.id
-        )
-      );
-      const matchingEpisodeIds = qualifyingSeriesItems
-        .filter((ep) => {
-          const sKey =
-            normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
-          return keptSeriesKeys.has(sKey);
-        })
-        .map((ep) => ep.id);
+      const matchingEpisodeIds: string[] = [];
+      for (const entry of recentSeriesEntries) {
+        const sKey =
+          normalizeSeriesKeyLocal(entry.item.seriesName || extractSeriesBaseName(entry.item)) ||
+          entry.item.id;
+        const ids = seriesEpisodeIdsByKey.get(sKey);
+        if (ids) {
+          for (const id of ids) matchingEpisodeIds.push(id);
+        }
+      }
 
       topRecentShelves.push({
         id: 'recent::series',
@@ -2151,7 +2181,7 @@ export function buildLibraryShelves(
       if (b.addedAtMs !== a.addedAtMs) return b.addedAtMs - a.addedAtMs;
       const yearDiff = (b.item.year || 0) - (a.item.year || 0);
       if (yearDiff !== 0) return yearDiff;
-      return a.item.title.localeCompare(b.item.title, 'fr', { sensitivity: 'base' });
+      return FR_BASE_COLLATOR.compare(a.item.title, b.item.title);
     });
 
     if (entries.length === 0) continue;
@@ -2173,7 +2203,7 @@ export function buildLibraryShelves(
   shelves.sort((a, b) => {
     if (b.latestAddedAtMs !== a.latestAddedAtMs) return b.latestAddedAtMs - a.latestAddedAtMs;
     if (b.entries.length !== a.entries.length) return b.entries.length - a.entries.length;
-    return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+    return FR_BASE_COLLATOR.compare(a.title, b.title);
   });
 
   const topShelfOrder: Record<string, number> = {

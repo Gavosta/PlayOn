@@ -26,7 +26,7 @@ export default defineConfig(() => {
         strategies: 'injectManifest',
         srcDir: 'src',
         filename: 'sw.js',
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
           'favicon.ico',
@@ -77,6 +77,7 @@ export default defineConfig(() => {
             '**/guide-tailscale-playon.png',
             '**/playon-tv-banner.png',
             '**/playon-logo.jpg',
+            '**/assets/aistudio/**',
           ],
         },
         devOptions: {

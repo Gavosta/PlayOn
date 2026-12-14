@@ -7,7 +7,7 @@ interface NetworkInfoLike {
 
 function getPreloadBudget(): { maxConcurrent: number; maxBackground: number } {
   if (typeof navigator === 'undefined') {
-    return { maxConcurrent: 4, maxBackground: 60 };
+    return { maxConcurrent: 4, maxBackground: 24 };
   }
   const conn = (navigator as Navigator & { connection?: NetworkInfoLike }).connection;
   if (conn?.saveData) {
@@ -17,12 +17,12 @@ function getPreloadBudget(): { maxConcurrent: number; maxBackground: number } {
   const lowMem = ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4) <= 2;
   const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   if (slowConn || lowMem) {
-    return { maxConcurrent: 2, maxBackground: 16 };
+    return { maxConcurrent: 2, maxBackground: 8 };
   }
   if (isMobileUa) {
-    return { maxConcurrent: 3, maxBackground: 32 };
+    return { maxConcurrent: 3, maxBackground: 12 };
   }
-  return { maxConcurrent: 4, maxBackground: 72 };
+  return { maxConcurrent: 4, maxBackground: 24 };
 }
 
 const decodedCoverUrls = new Set<string>();
@@ -124,9 +124,9 @@ function scheduleBackgroundPump(): void {
   }).requestIdleCallback;
 
   if (typeof ric === 'function') {
-    ric(run, { timeout: 220 });
+    ric(run, { timeout: 900 });
   } else {
-    window.setTimeout(run, 50);
+    window.setTimeout(run, 350);
   }
 }
 
@@ -183,7 +183,7 @@ export function warmImmediateCoverUrls(urls: string[]): void {
 export function warmCoverUrls(urls: string[], priorityBatch = 18): void {
   if (typeof window === 'undefined' || urls.length === 0) return;
   const { maxBackground } = getPreloadBudget();
-  const cappedPriority = maxBackground === 0 ? Math.min(priorityBatch, 8) : Math.min(priorityBatch, 24);
+  const cappedPriority = maxBackground === 0 ? Math.min(priorityBatch, 6) : Math.min(priorityBatch, 18);
 
   let addedHigh = 0;
   let addedBg = 0;

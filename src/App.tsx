@@ -224,6 +224,8 @@ type AppTab = 'home' | 'discover' | 'cast' | 'network';
 type FilterTab = 'Tous' | 'Films & Médias' | 'Favoris' | 'Hors-ligne (App)' | MediaCategory;
 type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
 
+const FR_SORT_COLLATOR = new Intl.Collator('fr', { sensitivity: 'base' });
+
 export default function App() {
   const initialParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -510,6 +512,9 @@ export default function App() {
   const progressMapRef = useRef(progressMap);
   progressMapRef.current = progressMap;
   const lastProgressFocusRefreshRef = useRef<number>(0);
+  const lastCatalogVersionCheckRef = useRef<number>(0);
+  const inFlightProgressRef = useRef<Promise<void> | null>(null);
+  const inFlightVersionCheckRef = useRef<Promise<void> | null>(null);
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() =>
     getWatchlist(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
@@ -622,27 +627,41 @@ export default function App() {
     tokenOverride?: string | null,
     accountIdOverride?: string
   ) => {
-    const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
-    const resolvedAccount = accountIdOverride ?? authState.user?.id;
-    const headers: Record<string, string> = {};
-    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
-    try {
-      const res = await fetch(
-        `/api/progress?profileId=${encodeURIComponent(profileId || 'default')}`,
-        { headers, credentials: 'include', cache: 'no-store' }
-      );
-      if (res.ok) {
-        const data = (await res.json()) as { progress: Record<string, WatchProgressEntry> };
-        const serverMap = data.progress || {};
-        const merged = mergeServerProgressMap(serverMap, profileId, resolvedAccount);
-        setProgressMap(merged);
-        void syncUnsyncedLocalProgress(serverMap, profileId, resolvedAccount, activeTok);
-        return;
-      }
-    } catch {
-      // Fallback local
+    if (inFlightProgressRef.current) {
+      return inFlightProgressRef.current;
     }
-    setProgressMap(getProgressMap(profileId, resolvedAccount));
+    const run = (async () => {
+      lastProgressFocusRefreshRef.current = Date.now();
+      const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+      const resolvedAccount = accountIdOverride ?? authState.user?.id;
+      const headers: Record<string, string> = {};
+      if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+      try {
+        const res = await fetch(
+          `/api/progress?profileId=${encodeURIComponent(profileId || 'default')}`,
+          { headers, credentials: 'include', cache: 'no-store' }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { progress: Record<string, WatchProgressEntry> };
+          const serverMap = data.progress || {};
+          const merged = mergeServerProgressMap(serverMap, profileId, resolvedAccount);
+          startTransition(() => {
+            setProgressMap(merged);
+          });
+          void syncUnsyncedLocalProgress(serverMap, profileId, resolvedAccount, activeTok);
+          return;
+        }
+      } catch {
+        // Fallback local
+      }
+      startTransition(() => {
+        setProgressMap(getProgressMap(profileId, resolvedAccount));
+      });
+    })().finally(() => {
+      inFlightProgressRef.current = null;
+    });
+    inFlightProgressRef.current = run;
+    return run;
   };
 
   const refreshWatchlist = async (
@@ -749,6 +768,7 @@ export default function App() {
     }
     const headers: Record<string, string> = {};
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+    lastCatalogVersionCheckRef.current = Date.now();
     const [mediaRes, verRes] = await Promise.all([
       fetch('/api/media', { headers }),
       fetch('/api/catalog/version').catch(() => null),
@@ -818,6 +838,9 @@ export default function App() {
   const loadInitialData = async (tokenOverride?: string | null) => {
     setLoadingCatalog(true);
     setCatalogError('');
+    const now = Date.now();
+    lastCatalogVersionCheckRef.current = now;
+    lastProgressFocusRefreshRef.current = now;
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
     const headers: Record<string, string> = {};
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
@@ -830,8 +853,24 @@ export default function App() {
         fetch('/api/auth/status', { headers, cache: 'no-store' }),
         fetch('/api/catalog/version', { cache: 'no-store' }).catch(() => null),
       ]);
-      if (verRes && verRes.ok) {
-        const verJson = (await verRes.json()) as { version?: number; revision?: number };
+
+      const [verJson, meJson, netJson, privJson, authJson] = await Promise.all([
+        verRes && verRes.ok
+          ? (verRes.json().catch(() => null) as Promise<{ version?: number; revision?: number } | null>)
+          : Promise.resolve(null),
+        meRes.ok ? (meRes.json().catch(() => null) as Promise<AuthState | null>) : Promise.resolve(null),
+        netRes.ok
+          ? (netRes.json().catch(() => null) as Promise<NetworkStatus | null>)
+          : Promise.resolve(null),
+        privRes.ok
+          ? (privRes.json().catch(() => null) as Promise<PrivacyConfig | null>)
+          : Promise.resolve(null),
+        authRes.ok
+          ? (authRes.json().catch(() => null) as Promise<{ locked: boolean; unlocked: boolean } | null>)
+          : Promise.resolve(null),
+      ]);
+
+      if (verJson) {
         const nextVer = verJson.version ?? verJson.revision;
         if (typeof nextVer === 'number') {
           catalogRevisionRef.current = nextVer;
@@ -840,39 +879,42 @@ export default function App() {
 
       let resolvedAuth: AuthState | null = null;
       let effectiveTok = activeTok;
-      if (meRes.ok) {
-        const meJson = (await meRes.json()) as AuthState;
+      if (meJson) {
         resolvedAuth = meJson;
+        if (meJson.user) {
+          if (meJson.refreshedToken) {
+            effectiveTok = meJson.refreshedToken;
+          }
+        } else if (activeTok) {
+          effectiveTok = null;
+        }
+      }
+
+      const resolvedAccountId = resolvedAuth?.user?.id || 'household';
+      const loadedPrivacy = privJson;
+      const isBlockedForUserData = Boolean(resolvedAuth?.requireAuthForMedia && !resolvedAuth?.user);
+      const currentProf = getActiveProfileId(resolvedAccountId);
+
+      // Commit the entire initial session metadata batch in a single synchronous render
+      if (meJson) {
         setAuthState(meJson);
         if (meJson.user) {
           setPartyUserName(meJson.user.displayName);
           setAuthModalOpen(false);
           clearAuthQueryParamsFromUrl();
           if (meJson.refreshedToken) {
-            effectiveTok = meJson.refreshedToken;
             persistAuthToken(meJson.refreshedToken);
           }
         } else if (activeTok) {
-          effectiveTok = null;
           persistAuthToken(null);
         }
       }
       setAuthChecked(true);
-
-      const resolvedAccountId = resolvedAuth?.user?.id || 'household';
       setActiveProgressAccountId(resolvedAuth?.user?.id || null);
+      if (netJson) setNetwork(netJson);
+      if (loadedPrivacy) setPrivacy(loadedPrivacy);
+      if (authJson) setIsLocked(authJson.locked && !authJson.unlocked);
 
-      if (netRes.ok) setNetwork((await netRes.json()) as NetworkStatus);
-      let loadedPrivacy: PrivacyConfig | null = null;
-      if (privRes.ok) {
-        loadedPrivacy = (await privRes.json()) as PrivacyConfig;
-        setPrivacy(loadedPrivacy);
-      }
-      if (authRes.ok) {
-        const authJson = (await authRes.json()) as { locked: boolean; unlocked: boolean };
-        setIsLocked(authJson.locked && !authJson.unlocked);
-      }
-      const isBlockedForUserData = Boolean(resolvedAuth?.requireAuthForMedia && !resolvedAuth?.user);
       if (isBlockedForUserData) {
         setCatalog([]);
         setFamilyProfiles([]);
@@ -880,15 +922,18 @@ export default function App() {
         setProgressMap({});
         setWatchlist([]);
         setFavorites([]);
+        setLoadingCatalog(false);
         return { profilesCount: 0 };
       }
 
-      const currentProf = getActiveProfileId(resolvedAccountId);
       setActiveProfileIdState(currentProf);
 
       const effectiveHeaders: Record<string, string> = {};
       if (effectiveTok) effectiveHeaders.Authorization = `Bearer ${effectiveTok}`;
 
+      const reqNow = Date.now();
+      lastProgressFocusRefreshRef.current = reqNow;
+      lastCatalogVersionCheckRef.current = reqNow;
       const [mediaRes, famRes, progRes, wlRes, favRes] = await Promise.all([
         fetch('/api/media', { headers: effectiveHeaders, cache: 'no-store' }),
         fetch('/api/family/profiles', { headers: effectiveHeaders, cache: 'no-store' }),
@@ -897,75 +942,122 @@ export default function App() {
           credentials: 'include',
           cache: 'no-store',
         }),
-        fetch(`/api/watchlist?profileId=${encodeURIComponent(currentProf)}`, { headers: effectiveHeaders, cache: 'no-store' }),
-        fetch(`/api/favorites?profileId=${encodeURIComponent(currentProf)}`, { headers: effectiveHeaders, cache: 'no-store' }),
+        fetch(`/api/watchlist?profileId=${encodeURIComponent(currentProf)}`, {
+          headers: effectiveHeaders,
+          cache: 'no-store',
+        }),
+        fetch(`/api/favorites?profileId=${encodeURIComponent(currentProf)}`, {
+          headers: effectiveHeaders,
+          cache: 'no-store',
+        }),
       ]);
 
-      let loadedItems: MediaItem[] = [];
+      const [mediaJson, famJson] = await Promise.all([
+        mediaRes.ok
+          ? (mediaRes.json().catch(() => null) as Promise<{ items: MediaItem[] } | null>)
+          : Promise.resolve(null),
+        famRes.ok
+          ? (famRes.json().catch(() => null) as Promise<{ profiles: FamilyProfile[] } | null>)
+          : Promise.resolve(null),
+      ]);
+
+      const loadedItems: MediaItem[] = mediaJson?.items || [];
+      const profilesList: FamilyProfile[] = famJson?.profiles || [];
+      const loadedProfilesCount = profilesList.length;
+      const resolvedProfileId = famJson
+        ? profilesList.some((p) => p.id === currentProf)
+          ? currentProf
+          : profilesList[0]?.id || 'default'
+        : currentProf;
+
+      let activeProgRes: Response | null = progRes;
+      let activeWlRes: Response | null = wlRes;
+      let activeFavRes: Response | null = favRes;
+
+      if (resolvedProfileId !== currentProf) {
+        storeActiveProfileId(resolvedProfileId, resolvedAccountId);
+        [activeProgRes, activeWlRes, activeFavRes] = await Promise.all([
+          fetch(`/api/progress?profileId=${encodeURIComponent(resolvedProfileId)}`, {
+            headers: effectiveHeaders,
+            credentials: 'include',
+            cache: 'no-store',
+          }).catch(() => null),
+          fetch(`/api/watchlist?profileId=${encodeURIComponent(resolvedProfileId)}`, {
+            headers: effectiveHeaders,
+            cache: 'no-store',
+          }).catch(() => null),
+          fetch(`/api/favorites?profileId=${encodeURIComponent(resolvedProfileId)}`, {
+            headers: effectiveHeaders,
+            cache: 'no-store',
+          }).catch(() => null),
+        ]);
+      }
+
+      const [progJson, wlJson, favJson] = await Promise.all([
+        activeProgRes && activeProgRes.ok
+          ? (activeProgRes
+              .json()
+              .catch(() => null) as Promise<{ progress: Record<string, WatchProgressEntry> } | null>)
+          : Promise.resolve(null),
+        activeWlRes && activeWlRes.ok
+          ? (activeWlRes
+              .json()
+              .catch(() => null) as Promise<{ watchlist?: WatchlistEntry[] } | null>)
+          : Promise.resolve(null),
+        activeFavRes && activeFavRes.ok
+          ? (activeFavRes
+              .json()
+              .catch(() => null) as Promise<{ favorites?: FavoriteEntry[] } | null>)
+          : Promise.resolve(null),
+      ]);
+
+      const nextProgressMap = progJson
+        ? mergeServerProgressMap(progJson.progress || {}, resolvedProfileId, resolvedAccountId)
+        : getProgressMap(resolvedProfileId, resolvedAccountId);
+      const nextWatchlist = wlJson
+        ? Array.isArray(wlJson.watchlist)
+          ? wlJson.watchlist
+          : []
+        : getWatchlist(resolvedProfileId, resolvedAccountId);
+      if (wlJson) {
+        saveWatchlist(nextWatchlist, resolvedProfileId, resolvedAccountId);
+      }
+      const nextFavorites = favJson
+        ? Array.isArray(favJson.favorites)
+          ? favJson.favorites
+          : []
+        : getFavorites(resolvedProfileId, resolvedAccountId);
+      if (favJson) {
+        saveFavorites(nextFavorites, resolvedProfileId, resolvedAccountId);
+      }
+
+      // Commit catalog, profile, progress, watchlist, favorites, and loading state in ONE batch
       if (mediaRes.ok) {
-        const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
-        loadedItems = mediaJson.items || [];
         setCatalog(loadedItems);
       } else if (mediaRes.status === 401) {
         setCatalog([]);
       } else {
         setCatalogError('Impossible de charger la bibliothèque locale.');
       }
-
-      let loadedProfilesCount = 0;
-      let resolvedProfileId = currentProf;
-      if (famRes.ok) {
-        const famJson = (await famRes.json()) as { profiles: FamilyProfile[] };
-        const profilesList = famJson.profiles || [];
-        loadedProfilesCount = profilesList.length;
+      if (famJson) {
         setFamilyProfiles(profilesList);
-        const resolvedProf = profilesList.some((p) => p.id === currentProf)
-          ? currentProf
-          : profilesList[0]?.id || 'default';
-        resolvedProfileId = resolvedProf;
-        if (resolvedProf !== currentProf) {
-          storeActiveProfileId(resolvedProf, resolvedAccountId);
-          setActiveProfileIdState(resolvedProf);
-        }
       }
-
       if (resolvedProfileId !== currentProf) {
-        await Promise.all([
-          refreshProgress(resolvedProfileId, effectiveTok, resolvedAccountId),
-          refreshWatchlist(resolvedProfileId, effectiveTok, resolvedAccountId),
-          refreshFavorites(resolvedProfileId, effectiveTok, resolvedAccountId),
-        ]);
-      } else {
-        if (progRes.ok) {
-          const progJson = (await progRes.json()) as { progress: Record<string, WatchProgressEntry> };
-          const serverMap = progJson.progress || {};
-          setProgressMap(mergeServerProgressMap(serverMap, currentProf, resolvedAccountId));
-          void syncUnsyncedLocalProgress(
-            serverMap,
-            currentProf,
-            resolvedAccountId,
-            effectiveTok,
-            Boolean(loadedPrivacy?.disableHistory)
-          );
-        } else {
-          setProgressMap(getProgressMap(currentProf, resolvedAccountId));
-        }
-        if (wlRes.ok) {
-          const wlJson = (await wlRes.json()) as { watchlist?: WatchlistEntry[] };
-          const serverList = Array.isArray(wlJson.watchlist) ? wlJson.watchlist : [];
-          saveWatchlist(serverList, currentProf, resolvedAccountId);
-          setWatchlist(serverList);
-        } else {
-          setWatchlist(getWatchlist(currentProf, resolvedAccountId));
-        }
-        if (favRes.ok) {
-          const favJson = (await favRes.json()) as { favorites?: FavoriteEntry[] };
-          const serverFavs = Array.isArray(favJson.favorites) ? favJson.favorites : [];
-          saveFavorites(serverFavs, currentProf, resolvedAccountId);
-          setFavorites(serverFavs);
-        } else {
-          setFavorites(getFavorites(currentProf, resolvedAccountId));
-        }
+        setActiveProfileIdState(resolvedProfileId);
+      }
+      setProgressMap(nextProgressMap);
+      setWatchlist(nextWatchlist);
+      setFavorites(nextFavorites);
+      setLoadingCatalog(false);
+
+      if (progJson) {
+        void syncUnsyncedLocalProgress(
+          progJson.progress || {},
+          resolvedProfileId,
+          resolvedAccountId,
+          effectiveTok,
+          Boolean(loadedPrivacy?.disableHistory)
+        );
       }
 
       if (initialPartyCode && loadedItems.length > 0) {
@@ -1041,22 +1133,26 @@ export default function App() {
         if (!active) return;
         const nextNotifications = payload.notifications || [];
         const nextFollowed = payload.followedKeys || [];
-        setLibraryNotifications(nextNotifications);
-        setFollowedContentKeys(new Set(nextFollowed));
-        setNotificationError('');
         void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
-        if (nextFollowed.length > 0) {
-          const snap = getNotificationPermissionSnapshot();
-          setNotificationPromptState(!snap.osEnabled && snap.hint ? snap : null);
-        } else {
-          setNotificationPromptState(null);
-        }
+        startTransition(() => {
+          setLibraryNotifications(nextNotifications);
+          setFollowedContentKeys(new Set(nextFollowed));
+          setNotificationError('');
+          if (nextFollowed.length > 0) {
+            const snap = getNotificationPermissionSnapshot();
+            setNotificationPromptState(!snap.osEnabled && snap.hint ? snap : null);
+          } else {
+            setNotificationPromptState(null);
+          }
+        });
       })
       .catch((error: unknown) => {
         if (!active) return;
-        setNotificationError(
-          error instanceof Error ? error.message : 'Impossible de charger les notifications.'
-        );
+        startTransition(() => {
+          setNotificationError(
+            error instanceof Error ? error.message : 'Impossible de charger les notifications.'
+          );
+        });
       });
     return () => {
       active = false;
@@ -1080,77 +1176,92 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const checkCatalogVersion = async () => {
-      try {
-        const headers: Record<string, string> = {};
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
-        const res = await fetch('/api/catalog/version', { headers, cache: 'no-store' });
-        if (!res.ok) return;
-        const data = (await res.json()) as { version?: number; revision?: number };
-        const nextVer = data.version ?? data.revision;
-        if (
-          typeof nextVer === 'number' &&
-          nextVer > catalogRevisionRef.current
-        ) {
-          catalogRevisionRef.current = nextVer;
-          if (authToken) {
-            const meRes = await fetch('/api/auth/me', {
-              headers: { Authorization: `Bearer ${authToken}` },
-              cache: 'no-store',
-            }).catch(() => null);
-            if (meRes && meRes.ok) {
-              const meJson = (await meRes.json()) as AuthState;
-              setAuthState(meJson);
-              if (meJson.user && meJson.refreshedToken) {
-                persistAuthToken(meJson.refreshedToken);
-              }
-              if (!meJson.user) {
-                persistAuthToken(null);
-                setPlayingMedia(null);
-                setPlayingTicket(null);
-                setPlayingTicketLoading(false);
-                if (meJson.requireAuthForMedia) {
-                  setCatalog([]);
-                  return;
+    const checkCatalogVersion = async (minAgeMs = 0) => {
+      if (minAgeMs > 0 && Date.now() - lastCatalogVersionCheckRef.current < minAgeMs) {
+        return;
+      }
+      if (inFlightVersionCheckRef.current) {
+        return inFlightVersionCheckRef.current;
+      }
+      const run = (async () => {
+        try {
+          lastCatalogVersionCheckRef.current = Date.now();
+          const headers: Record<string, string> = {};
+          if (authToken) headers.Authorization = `Bearer ${authToken}`;
+          const res = await fetch('/api/catalog/version', { headers, cache: 'no-store' });
+          if (!res.ok) return;
+          const data = (await res.json()) as { version?: number; revision?: number };
+          const nextVer = data.version ?? data.revision;
+          if (
+            typeof nextVer === 'number' &&
+            nextVer > catalogRevisionRef.current
+          ) {
+            catalogRevisionRef.current = nextVer;
+            if (authToken) {
+              const meRes = await fetch('/api/auth/me', {
+                headers: { Authorization: `Bearer ${authToken}` },
+                cache: 'no-store',
+              }).catch(() => null);
+              if (meRes && meRes.ok) {
+                const meJson = (await meRes.json()) as AuthState;
+                setAuthState(meJson);
+                if (meJson.user && meJson.refreshedToken) {
+                  persistAuthToken(meJson.refreshedToken);
+                }
+                if (!meJson.user) {
+                  persistAuthToken(null);
+                  setPlayingMedia(null);
+                  setPlayingTicket(null);
+                  setPlayingTicketLoading(false);
+                  if (meJson.requireAuthForMedia) {
+                    setCatalog([]);
+                    return;
+                  }
                 }
               }
             }
+            await refreshCatalog();
+            if (!authState.requireAuthForMedia || authState.user) {
+              loadLibraryNotifications(authToken, activeProfileId)
+                .then((payload) => {
+                  const nextNotifications = payload.notifications || [];
+                  void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
+                  startTransition(() => {
+                    setLibraryNotifications(nextNotifications);
+                    setFollowedContentKeys(new Set(payload.followedKeys || []));
+                  });
+                })
+                .catch(() => {});
+            }
           }
-          await refreshCatalog();
-          if (!authState.requireAuthForMedia || authState.user) {
-            loadLibraryNotifications(authToken, activeProfileId)
-              .then((payload) => {
-                const nextNotifications = payload.notifications || [];
-                setLibraryNotifications(nextNotifications);
-                setFollowedContentKeys(new Set(payload.followedKeys || []));
-                void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
-              })
-              .catch(() => {});
-          }
+        } catch {
+          // Ignore offline polling error
         }
-      } catch {
-        // Ignore offline polling error
-      }
+      })().finally(() => {
+        inFlightVersionCheckRef.current = null;
+      });
+      inFlightVersionCheckRef.current = run;
+      return run;
     };
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      void checkCatalogVersion();
+      void checkCatalogVersion(5000);
     }, 30_000);
     const syncProgressIfIdle = () => {
       if (playingMediaIdRef.current) return;
       if (authState.requireAuthForMedia && !authState.user) return;
       const now = Date.now();
-      if (now - lastProgressFocusRefreshRef.current < 3000) return;
+      if (now - lastProgressFocusRefreshRef.current < 5000) return;
       lastProgressFocusRefreshRef.current = now;
       refreshProgress().catch(() => {});
     };
     const onFocus = () => {
-      checkCatalogVersion().catch(() => {});
+      checkCatalogVersion(5000).catch(() => {});
       syncProgressIfIdle();
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        checkCatalogVersion().catch(() => {});
+        checkCatalogVersion(5000).catch(() => {});
         syncProgressIfIdle();
       }
     };
@@ -1750,7 +1861,7 @@ export default function App() {
         pushActor(actor);
       }
     }
-    if (out.length === 0 && item.description) {
+    if (out.length === 0 && item.description && item.description.includes('Avec')) {
       const match = /(?:^|·\s*)Avec\s+([^·.\n]+)/i.exec(item.description);
       if (match?.[1]) {
         for (const actor of match[1].split(',')) {
@@ -1762,6 +1873,7 @@ export default function App() {
   };
 
   const allSearchableMedia = useMemo(() => {
+    if (vaultEntries.length === 0) return catalog;
     const seen = new Set<string>();
     const merged: MediaItem[] = [];
     for (const item of catalog) {
@@ -1780,37 +1892,30 @@ export default function App() {
   }, [catalog, vaultEntries]);
 
   const yearOptions = useMemo(() => {
-    const years = new Set<string>();
+    const years = new Set<number>();
     for (const item of allSearchableMedia) {
       if (Number.isFinite(item.year) && item.year > 1900) {
-        years.add(String(item.year));
+        years.add(item.year);
       }
     }
-    return Array.from(years).sort((a, b) => Number(b) - Number(a));
+    return Array.from(years)
+      .sort((a, b) => b - a)
+      .map(String);
   }, [allSearchableMedia]);
 
   const actorOptions = useMemo(() => {
     const actorsMap = new Map<string, string>();
     for (const item of allSearchableMedia) {
+      const hasActors = Array.isArray(item.actors) && item.actors.length > 0;
+      const hasDescAvec = Boolean(item.description && item.description.includes('Avec'));
+      if (!hasActors && !hasDescAvec) continue;
       for (const actor of getMediaActors(item)) {
         const key = actor.toLowerCase();
         if (!actorsMap.has(key)) actorsMap.set(key, actor);
       }
     }
-    return Array.from(actorsMap.values()).sort((a, b) =>
-      a.localeCompare(b, 'fr', { sensitivity: 'base' })
-    );
+    return Array.from(actorsMap.values()).sort(FR_SORT_COLLATOR.compare);
   }, [allSearchableMedia]);
-
-  const provenanceOptions = useMemo(() => {
-    if (!isAdmin) return [];
-    const counts = new Map<string, number>();
-    for (const item of allSearchableMedia) {
-      const label = getProvenanceLabel(item);
-      counts.set(label, (counts.get(label) || 0) + 1);
-    }
-    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [allSearchableMedia, isAdmin]);
 
   const isSeriesLibraryView =
     selectedCategory === 'Séries' ||
@@ -1826,6 +1931,16 @@ export default function App() {
     selectedActor !== 'Tous' ||
     (isAdmin && !isSeriesLibraryView && selectedProvenance !== 'Toutes');
 
+  const provenanceOptions = useMemo(() => {
+    if (!isAdmin || !isFilteredViewActive) return [];
+    const counts = new Map<string, number>();
+    for (const item of allSearchableMedia) {
+      const label = getProvenanceLabel(item);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => FR_SORT_COLLATOR.compare(a[0], b[0]));
+  }, [allSearchableMedia, isAdmin, isFilteredViewActive]);
+
   const watchlistLookup = useMemo(() => buildWatchCollectionLookup(watchlist), [watchlist]);
   const favoritesLookup = useMemo(() => buildWatchCollectionLookup(favorites), [favorites]);
   const seriesWatchLookup = useMemo(
@@ -1833,7 +1948,10 @@ export default function App() {
     [catalog, isFilteredViewActive, progressMap]
   );
 
+  const hasSearchQuery = Boolean(deferredSearchQuery.trim());
+
   const indexedSearchableMedia = useMemo(() => {
+    if (!hasSearchQuery) return [];
     const normalize = (value?: string | number | null) =>
       String(value || '')
         .normalize('NFD')
@@ -1877,7 +1995,7 @@ export default function App() {
         haystack,
       };
     });
-  }, [allSearchableMedia, isAdmin]);
+  }, [allSearchableMedia, hasSearchQuery, isAdmin]);
 
   const selectedShelfItemIdSet = useMemo(
     () => (selectedShelf?.itemIds ? new Set(selectedShelf.itemIds) : null),
@@ -1887,18 +2005,24 @@ export default function App() {
   const filteredCatalog = useMemo(() => {
     if (!isFilteredViewActive) return [];
 
-    const tokens = deferredSearchQuery
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
+    const tokens = hasSearchQuery
+      ? deferredSearchQuery
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+      : [];
     const selectedActorLower = selectedActor !== 'Tous' ? selectedActor.toLowerCase() : '';
+    const checkProvenance = isAdmin && !isSeriesLibraryView && selectedProvenance !== 'Toutes';
 
-    const results: MediaItem[] = [];
-    for (const entry of indexedSearchableMedia) {
-      const { item, isSeries, actorsLower, provenanceLabel, haystack } = entry;
+    const matchesFilters = (
+      item: MediaItem,
+      isSeries: boolean,
+      actorsLower: string[] | null,
+      provenanceLabel: string | null
+    ) => {
       const catOk =
         selectedCategory === 'Tous' ||
         (selectedCategory === 'Favoris'
@@ -1910,7 +2034,7 @@ export default function App() {
               : selectedCategory === 'Séries'
                 ? isSeries
                 : !isSeries && item.category === selectedCategory);
-      if (!catOk) continue;
+      if (!catOk) return false;
 
       if (selectedShelf) {
         if (
@@ -1919,36 +2043,53 @@ export default function App() {
           selectedShelf.filterKind === 'recent-seasons' ||
           selectedShelf.filterKind === 'all-series'
         ) {
-          if (!selectedShelfItemIdSet?.has(item.id)) continue;
+          if (!selectedShelfItemIdSet?.has(item.id)) return false;
         } else {
           const itemCat = isSeries ? 'Séries' : item.category || 'Film';
-          if (itemCat !== selectedShelf.category) continue;
-          if (getPrimaryShelfGenre(item) !== selectedShelf.genre) continue;
+          if (itemCat !== selectedShelf.category) return false;
+          if (getPrimaryShelfGenre(item) !== selectedShelf.genre) return false;
         }
       }
       if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
-        continue;
+        return false;
       }
-      if (selectedActorLower && !actorsLower.includes(selectedActorLower)) {
-        continue;
+      if (selectedActorLower) {
+        const list = actorsLower ?? getMediaActors(item).map((a) => a.toLowerCase());
+        if (!list.includes(selectedActorLower)) return false;
       }
-      if (
-        isAdmin &&
-        !isSeriesLibraryView &&
-        selectedProvenance !== 'Toutes' &&
-        provenanceLabel !== selectedProvenance
-      ) {
-        continue;
+      if (checkProvenance) {
+        const prov = provenanceLabel ?? getProvenanceLabel(item);
+        if (prov !== selectedProvenance) return false;
       }
-      if (tokens.length > 0 && !tokens.every((token) => haystack.includes(token))) {
-        continue;
+      return true;
+    };
+
+    const results: MediaItem[] = [];
+    if (tokens.length > 0) {
+      for (const entry of indexedSearchableMedia) {
+        if (!matchesFilters(entry.item, entry.isSeries, entry.actorsLower, entry.provenanceLabel)) {
+          continue;
+        }
+        if (!tokens.every((token) => entry.haystack.includes(token))) {
+          continue;
+        }
+        results.push(entry.item);
       }
-      results.push(item);
+    } else {
+      for (const item of allSearchableMedia) {
+        const isSeries = isSeriesCatalogEntry(item);
+        if (!matchesFilters(item, isSeries, null, null)) {
+          continue;
+        }
+        results.push(item);
+      }
     }
     return results;
   }, [
+    allSearchableMedia,
     deferredSearchQuery,
     favoritesLookup,
+    hasSearchQuery,
     indexedSearchableMedia,
     isAdmin,
     isFilteredViewActive,
@@ -2120,12 +2261,6 @@ export default function App() {
     }
   }, [filteredDisplayGroups, filteredVisibleLimit, isFilteredViewActive]);
 
-  const mediaCollections = useMemo(
-    () => buildMediaCollections(catalog, progressMap),
-    [catalog, progressMap]
-  );
-
-  const featuredItem = catalog[0] || null;
   const activeDetailMedia = useMemo(() => {
     if (!detailContext) return null;
     return (
@@ -2134,6 +2269,16 @@ export default function App() {
       null
     );
   }, [catalog, vaultEntries, detailContext]);
+  const needsMediaCollections = Boolean(
+    activeCollectionId ||
+      (activeDetailMedia && !isSeriesCatalogEntry(activeDetailMedia))
+  );
+  const mediaCollections = useMemo(
+    () => (needsMediaCollections ? buildMediaCollections(catalog, progressMap) : []),
+    [catalog, needsMediaCollections, progressMap]
+  );
+
+  const featuredItem = catalog[0] || null;
   const activeDetailCollection = useMemo(() => {
     if (!activeDetailMedia || isSeriesCatalogEntry(activeDetailMedia)) return null;
     return findCollectionForMedia(mediaCollections, activeDetailMedia);

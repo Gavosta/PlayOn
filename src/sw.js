@@ -3,46 +3,123 @@ import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 
-self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
-    void self.skipWaiting();
-  }
-});
-
 const COVER_CACHE_NAME = 'playon-covers-v2';
 const MAX_COVER_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_COVER_CACHE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_CACHED_COVER_BYTES = 1_500_000;
 
+let coverCachePromise = null;
 let lastCoverPruneAt = 0;
 let coverPrunePromise = null;
+
+function getCoverCache() {
+  if (!coverCachePromise) {
+    coverCachePromise = caches.open(COVER_CACHE_NAME).catch((err) => {
+      coverCachePromise = null;
+      throw err;
+    });
+  }
+  return coverCachePromise;
+}
+
+async function storeCoverInCache(cache, req, networkRes) {
+  const len = Number(networkRes.headers.get('content-length') || '0');
+  const contentType = networkRes.headers.get('content-type') || '';
+  if (
+    !networkRes.ok ||
+    networkRes.status !== 200 ||
+    !contentType.startsWith('image/') ||
+    len <= 0 ||
+    len > MAX_CACHED_COVER_BYTES
+  ) {
+    return;
+  }
+  const headers = new Headers(networkRes.headers);
+  headers.set('x-playon-cached-at', String(Date.now()));
+  const cachedResponse = new Response(networkRes.body, {
+    status: networkRes.status,
+    statusText: networkRes.statusText,
+    headers,
+  });
+  await cache.put(req, cachedResponse).catch(() => {});
+  if (Date.now() - lastCoverPruneAt > 60_000) {
+    await pruneCoverCache(cache).catch(() => {});
+  }
+}
+
+async function warmCoverCacheUrls(urls) {
+  if (!Array.isArray(urls) || urls.length === 0) return;
+  const cache = await getCoverCache().catch(() => null);
+  if (!cache) return;
+  for (const rawUrl of urls.slice(0, 32)) {
+    if (typeof rawUrl !== 'string' || !rawUrl) continue;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl, self.location.origin);
+    } catch {
+      continue;
+    }
+    if (parsed.origin !== self.location.origin || !parsed.pathname.startsWith('/api/covers/')) {
+      continue;
+    }
+    const req = new Request(parsed.href, { method: 'GET' });
+    const existing = await cache.match(req).catch(() => null);
+    if (existing) continue;
+    const netRes = await fetch(req).catch(() => null);
+    if (netRes) {
+      await storeCoverInCache(cache, req, netRes).catch(() => {});
+    }
+  }
+}
+
+self.addEventListener('message', (event) => {
+  if (!event.data) return;
+  if (event.data.type === 'SKIP_WAITING') {
+    void self.skipWaiting();
+    return;
+  }
+  if (event.data.type === 'CACHE_COVER_URLS' && Array.isArray(event.data.urls)) {
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(warmCoverCacheUrls(event.data.urls));
+    } else {
+      void warmCoverCacheUrls(event.data.urls);
+    }
+  }
+});
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(self.skipWaiting());
+});
 
 async function pruneCoverCache(cache) {
   if (coverPrunePromise) return coverPrunePromise;
   coverPrunePromise = (async () => {
     const requests = await cache.keys();
     const now = Date.now();
-    const matched = await Promise.all(
-      requests.map(async (request) => ({
-        request,
-        response: await cache.match(request),
-      }))
-    );
-
     const entries = [];
     const deletions = [];
-    for (const { request, response } of matched) {
-      if (!response) {
-        deletions.push(cache.delete(request));
-        continue;
+
+    // Inspect cached responses in small batches so V8 never holds hundreds of Response objects at once
+    const BATCH_SIZE = 12;
+    for (let i = 0; i < requests.length; i += BATCH_SIZE) {
+      const slice = requests.slice(i, i + BATCH_SIZE);
+      const metas = await Promise.all(
+        slice.map(async (request) => {
+          const response = await cache.match(request).catch(() => null);
+          if (!response) return { request, missing: true, size: 0, cachedAt: 0 };
+          const size = Number(response.headers.get('content-length') || '0');
+          const cachedAt = Number(response.headers.get('x-playon-cached-at') || '0');
+          return { request, missing: false, size, cachedAt };
+        })
+      );
+
+      for (const meta of metas) {
+        if (meta.missing || !meta.size || !meta.cachedAt || now - meta.cachedAt > MAX_COVER_CACHE_AGE_MS) {
+          deletions.push(cache.delete(meta.request));
+        } else {
+          entries.push({ request: meta.request, size: meta.size, cachedAt: meta.cachedAt });
+        }
       }
-      const size = Number(response.headers.get('content-length') || '0');
-      const cachedAt = Number(response.headers.get('x-playon-cached-at') || '0');
-      if (!size || !cachedAt || now - cachedAt > MAX_COVER_CACHE_AGE_MS) {
-        deletions.push(cache.delete(request));
-        continue;
-      }
-      entries.push({ request, size, cachedAt });
     }
 
     entries.sort((a, b) => a.cachedAt - b.cachedAt);
@@ -71,38 +148,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // When online, let the browser's native C++ memory/HTTP disk cache handle immutable covers
+  // directly (<1ms) instead of queueing every <img> through ServiceWorker CacheStorage IPC.
+  if (typeof self.navigator === 'undefined' || self.navigator.onLine !== false) {
+    return;
+  }
+
   event.respondWith(
-    caches.open(COVER_CACHE_NAME).then(async (cache) => {
+    getCoverCache().then(async (cache) => {
       const cached = await cache.match(req);
       if (cached) return cached;
 
       const networkRes = await fetch(req);
-      const len = Number(networkRes.headers.get('content-length') || '0');
-      const contentType = networkRes.headers.get('content-type') || '';
-      if (
-        networkRes.ok &&
-        networkRes.status === 200 &&
-        contentType.startsWith('image/') &&
-        len > 0 &&
-        len <= MAX_CACHED_COVER_BYTES
-      ) {
-        const resClone = networkRes.clone();
-        const headers = new Headers(networkRes.headers);
-        headers.set('x-playon-cached-at', String(Date.now()));
-        const writeTask = (async () => {
-          const cachedResponse = new Response(resClone.body, {
-            status: resClone.status,
-            statusText: resClone.statusText,
-            headers,
-          });
-          await cache.put(req, cachedResponse).catch(() => {});
-          if (Date.now() - lastCoverPruneAt > 60_000) {
-            await pruneCoverCache(cache).catch(() => {});
-          }
-        })();
-        if (typeof event.waitUntil === 'function') {
-          event.waitUntil(writeTask);
-        }
+      if (typeof event.waitUntil === 'function') {
+        event.waitUntil(storeCoverInCache(cache, req, networkRes.clone()));
       }
       return networkRes;
     })
@@ -121,8 +180,9 @@ self.addEventListener('activate', (event) => {
           )
           .map((name) => caches.delete(name))
       );
-      const coverCache = await caches.open(COVER_CACHE_NAME);
+      const coverCache = await getCoverCache();
       await pruneCoverCache(coverCache);
+      await self.clients.claim();
     })
   );
 });
