@@ -5,6 +5,8 @@ import {
   buildLibraryShelves,
   extractDirectoryMediaContext,
   getPrimaryShelfGenre,
+  isHolidayChristmasMovie,
+  isHolidaySeasonActive,
   RECENT_SHELF_LIMIT,
 } from './mediaOrganization';
 
@@ -327,4 +329,97 @@ test('extractDirectoryMediaContext recovers compound genre folder under category
   });
   assert.equal(ctx.categoryFromPath, 'Film');
   assert.equal(ctx.genre, 'Horreur & Suspense');
+});
+
+test('isHolidaySeasonActive shows strictly from Dec 1 to Jan 31 every year and hides starting Feb 1', () => {
+  assert.equal(isHolidaySeasonActive(new Date(2026, 10, 30, 23, 59, 59).getTime()), false);
+  assert.equal(isHolidaySeasonActive(new Date(2026, 11, 1, 0, 0, 0).getTime()), true);
+  assert.equal(isHolidaySeasonActive(new Date(2026, 11, 14, 15, 0, 0).getTime()), true);
+  assert.equal(isHolidaySeasonActive(new Date(2026, 11, 25, 12, 0, 0).getTime()), true);
+  assert.equal(isHolidaySeasonActive(new Date(2026, 11, 31, 23, 59, 59).getTime()), true);
+  assert.equal(isHolidaySeasonActive(new Date(2027, 0, 1, 0, 0, 0).getTime()), true);
+  assert.equal(isHolidaySeasonActive(new Date(2027, 0, 31, 23, 59, 59).getTime()), true);
+  assert.equal(isHolidaySeasonActive(new Date(2027, 1, 1, 0, 0, 0).getTime()), false);
+  assert.equal(isHolidaySeasonActive(new Date(2027, 6, 15, 12, 0, 0).getTime()), false);
+});
+
+test('buildLibraryShelves displays Temps des Fêtes with only Christmas movies from Dec 1 to Jan 31 and hides on Feb 1', () => {
+  const holidayFolderFilm = mediaItem('holiday-folder-film', 'Film', '2026-12-05T10:00:00.000Z', {
+    title: 'Un Hiver Magique',
+    originType: 'host-folder',
+    sourceFolderId: 'folder-films',
+    sourceLabel: 'Films',
+    sourcePath: 'D:\\Films\\Noël\\Un Hiver Magique (2024)\\Un Hiver Magique.mp4',
+    genre: 'Noël',
+    year: 2024,
+  });
+  const holidayTitleFilm = mediaItem('home-alone', 'Film', '2026-12-03T10:00:00.000Z', {
+    title: 'Home Alone',
+    genre: 'Comédie',
+    year: 1990,
+  });
+  const holidayAnimatedFilm = mediaItem('klaus-anim', 'Animation', '2026-12-02T10:00:00.000Z', {
+    title: 'Klaus',
+    genre: 'Animation',
+    year: 2019,
+  });
+  const nonHolidayFilm = mediaItem('terminator-action', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Terminator',
+    genre: 'Science-Fiction',
+    year: 1984,
+  });
+  const holidaySeriesEpisode = mediaItem('xmas-series', 'Séries', '2026-12-11T10:00:00.000Z', {
+    title: 'Christmas Special',
+    seriesName: 'Holiday Show',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Noël',
+  });
+  const holidayMusic = mediaItem('xmas-song', 'Musique', '2026-12-11T10:00:00.000Z', {
+    title: 'All I Want For Christmas',
+    mediaKind: 'audio',
+    genre: 'Noël',
+  });
+
+  assert.equal(isHolidayChristmasMovie(holidayFolderFilm), true);
+  assert.equal(isHolidayChristmasMovie(holidayTitleFilm), true);
+  assert.equal(isHolidayChristmasMovie(holidayAnimatedFilm), true);
+  assert.equal(isHolidayChristmasMovie(nonHolidayFilm), false);
+  assert.equal(isHolidayChristmasMovie(holidaySeriesEpisode), false);
+  assert.equal(isHolidayChristmasMovie(holidayMusic), false);
+
+  const catalog = [
+    holidayFolderFilm,
+    holidayTitleFilm,
+    holidayAnimatedFilm,
+    nonHolidayFilm,
+    holidaySeriesEpisode,
+    holidayMusic,
+  ];
+
+  // Active on December 14
+  const decShelves = buildLibraryShelves(catalog, {}, new Date(2026, 11, 14, 15, 0, 0).getTime());
+  const decHolidayShelf = decShelves.find((s) => s.filterKind === 'holiday');
+  assert.ok(decHolidayShelf);
+  assert.equal(decHolidayShelf?.title, 'Temps des Fêtes');
+  assert.deepEqual(
+    decHolidayShelf?.entries.map((e) => e.item.id).sort(),
+    ['holiday-folder-film', 'home-alone', 'klaus-anim']
+  );
+  assert.equal(decShelves[0]?.filterKind, 'holiday');
+  assert.equal(
+    decShelves.some((s) => s.filterKind === 'genre' && s.category === 'Film' && s.title === 'Noël'),
+    false
+  );
+
+  // Active on January 31
+  const jan31Shelves = buildLibraryShelves(catalog, {}, new Date(2027, 0, 31, 23, 0, 0).getTime());
+  assert.ok(jan31Shelves.some((s) => s.filterKind === 'holiday'));
+
+  // Hidden on February 1
+  const feb1Shelves = buildLibraryShelves(catalog, {}, new Date(2027, 1, 1, 0, 0, 0).getTime());
+  assert.equal(
+    feb1Shelves.some((s) => s.filterKind === 'holiday'),
+    false
+  );
 });

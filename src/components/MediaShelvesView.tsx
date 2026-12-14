@@ -841,7 +841,9 @@ export const MediaShelvesView = memo(function MediaShelvesView({
   const shuffledLibraryShelves = useMemo(
     () =>
       libraryShelves.map((shelf) =>
-        shelf.filterKind === 'genre' || shelf.filterKind === 'all-series'
+        shelf.filterKind === 'genre' ||
+        shelf.filterKind === 'all-series' ||
+        shelf.filterKind === 'holiday'
           ? {
               ...shelf,
               entries: seededShuffleArray(
@@ -1383,6 +1385,89 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       {/* Featured latest additions followed by the regular genre shelves */}
       {visibleLibraryShelves.map((shelf, shelfIdx) => {
         const isFeaturedShelf = isFeaturedRecentShelf(shelf.filterKind);
+        const isHolidayShelf = shelf.filterKind === 'holiday';
+
+        if (isHolidayShelf) {
+          return (
+            <section
+              key={shelf.id}
+              aria-label={shelf.title}
+              className="playon-shelf-section relative overflow-hidden rounded-3xl border border-[#C89643]/40 bg-gradient-to-b from-[#1B1007] via-[#120B06] to-[#0A0807] shadow-[0_14px_40px_rgba(0,0,0,0.55)]"
+            >
+              <button
+                type="button"
+                onClick={() => (onOpenShelf ? onOpenShelf(shelf) : onOpenCategory(shelf.category))}
+                className="relative block w-full text-left group/header cursor-pointer focus-visible:outline-none"
+              >
+                {/* Wide desktop/tablet header using the Temps des Fêtes template banner */}
+                <div className="hidden md:block relative w-full overflow-hidden border-b border-[#C89643]/25 bg-[#160D06]">
+                  <img
+                    src="/assets/aistudio/tEMPLATE_TEMPS_DES_FETES_568f05c9.jpg"
+                    alt="Temps des Fêtes"
+                    referrerPolicy="no-referrer"
+                    className="block w-full aspect-[2322/90] min-h-[48px] object-cover object-top select-none"
+                  />
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-b from-transparent to-[#140C06]" />
+                  <div className="absolute inset-y-0 right-3 sm:right-5 flex items-center">
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/45 bg-[#140B05]/85 backdrop-blur-sm px-2.5 py-1 text-xs font-semibold text-[#FDE68A] group-hover/header:border-[#FDE68A] group-hover/header:bg-[#231308] transition-colors">
+                      <span>Tout voir</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </span>
+                  </div>
+                </div>
+
+                {/* Compact mobile header */}
+                <div className="md:hidden flex items-center justify-between gap-2 px-3.5 pt-3.5 pb-2 border-b border-[#C89643]/25 bg-gradient-to-r from-[#281509] via-[#1A0F07] to-[#120B06]">
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="h-4 w-4 shrink-0 text-[#FDE68A]" />
+                    <span className="truncate text-[17px] font-bold tracking-tight text-[#FDE68A]">
+                      {shelf.title}
+                    </span>
+                  </span>
+                  <ChevronRight className="w-5 h-5 text-[#FDE68A] shrink-0" />
+                </div>
+              </button>
+
+              <div className="relative px-3.5 pb-3.5 pt-3 sm:px-5 sm:pb-5 sm:pt-3.5">
+                <div className="pointer-events-none absolute -top-8 left-1/4 h-24 w-1/2 rounded-full bg-[#D97706]/10 blur-3xl" />
+                <ProgressiveShelfRow
+                  items={shelf.entries.slice(0, RECENT_SHELF_LIMIT)}
+                  label={shelf.title}
+                  getPreloadUrl={(entry) =>
+                    getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
+                  }
+                  renderItem={(entry, idx) => {
+                    const { item } = entry;
+                    const isWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                    return (
+                      <MediaPosterCard
+                        key={`${shelf.id}-${entry.key}`}
+                        item={item}
+                        inVault={vaultIdSet.has(item.id)}
+                        savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                        durationSec={progressMap[item.id]?.durationSec || 0}
+                        isWatched={isWatched}
+                        inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, false)}
+                        isFavorite={isMediaInCollectionLookup(favoritesLookup, item, false)}
+                        priority={shelfIdx === 0 && idx < 5}
+                        featured
+                        isFollowing={Boolean(
+                          getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!)
+                        )}
+                        onToggleFollowItem={onToggleFollow}
+                        onSelectItem={handleSelectCardItem}
+                        onToggleWatchedItem={onToggleWatched}
+                        onToggleWatchlistItem={onToggleWatchlist}
+                        onToggleFavoriteItem={onToggleFavorite}
+                      />
+                    );
+                  }}
+                />
+              </div>
+            </section>
+          );
+        }
+
         return (
         <section
           key={shelf.id}

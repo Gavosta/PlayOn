@@ -2062,7 +2062,8 @@ export default function App() {
           selectedShelf.filterKind === 'recent-films' ||
           selectedShelf.filterKind === 'recent-series' ||
           selectedShelf.filterKind === 'recent-seasons' ||
-          selectedShelf.filterKind === 'all-series'
+          selectedShelf.filterKind === 'all-series' ||
+          selectedShelf.filterKind === 'holiday'
         ) {
           if (!selectedShelfItemIdSet?.has(item.id)) return false;
         } else {
@@ -2208,7 +2209,7 @@ export default function App() {
           if (idxA !== idxB) return idxA - idxB;
           return Date.parse(b.item.createdAt || '') - Date.parse(a.item.createdAt || '');
         });
-      if (selectedShelf.filterKind === 'all-series') {
+      if (selectedShelf.filterKind === 'all-series' || selectedShelf.filterKind === 'holiday') {
         return seededShuffleArray(
           ordered,
           getShelfShuffleSeed(libraryShuffleSeed, selectedShelf.id)

@@ -1613,10 +1613,99 @@ export interface LibraryShelf {
   title: string;
   category: MediaCategory;
   genre: string;
-  filterKind?: 'recent-films' | 'recent-series' | 'recent-seasons' | 'all-series' | 'genre';
+  filterKind?: 'recent-films' | 'recent-series' | 'recent-seasons' | 'all-series' | 'holiday' | 'genre';
   itemIds?: string[];
   entries: LibraryShelfEntry[];
   latestAddedAtMs: number;
+}
+
+function normalizeHolidaySearchText(raw?: string | null): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’`´]/g, ' ')
+    .replace(/[._\-:/\\|()[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const HOLIDAY_FOLDER_OR_GENRE_REGEX =
+  /\b(noel|temps des fetes|christmas|xmas|x mas|fetes de noel|films de noel|christmas movies|holiday|holidays)\b/;
+
+const HOLIDAY_TITLE_REGEX =
+  /\b(noel|christmas|xmas|x mas|temps des fetes|pere noel|mere noel|papa noel|saint nicolas|santa claus|santa|grinch|scrooge|krampus|reveillon|jour de l an|joyeux noel|merry christmas|happy holidays|drole de noel|maman j ai rate l avion|home alone|polar express|pole express|etrange noel|nightmare before christmas|casse noisette|nutcracker|rudolph|frosty|jack frost|miracle sur la 34|miracle on 34th|love actually|the holiday|holiday inn|last holiday|holiday rush|holidate|red one|violent night|violente nuit|arthur christmas|mission noel|christmas chronicles|chroniques de noel|calendrier de l avent|advent calendar|spirited|lutin|lutins|nico le petit renne|petit renne|jingle all the way|la course au jouet|bad santa|elf|candy cane|sapin de noel|white christmas|christmas carol|cantique de noel|boule de neige|snow globe|feliz navidad|yuletide)\b/;
+
+const HOLIDAY_DESCRIPTION_REGEX =
+  /\b(pere noel|mere noel|veille de noel|soir de noel|matin de noel|nuit de noel|magie de noel|esprit de noel|temps des fetes|joyeux noel|santa claus|christmas eve|christmas spirit|christmas morning|christmas magic|north pole|pole nord|fetes de fin d annee|reveillon de noel)\b/;
+
+/**
+ * Visible strictly from December 1 (month 11) through January 31 (month 0) every year;
+ * hidden starting February 1 through November 30.
+ */
+export function isHolidaySeasonActive(referenceNowMs = Date.now()): boolean {
+  const date = new Date(referenceNowMs);
+  if (!Number.isFinite(date.getTime())) return false;
+  const month = date.getMonth();
+  return month === 11 || month === 0;
+}
+
+export function isHolidayChristmasMovie(
+  item: Pick<
+    MediaItem,
+    | 'id'
+    | 'title'
+    | 'subtitle'
+    | 'description'
+    | 'genre'
+    | 'category'
+    | 'mediaKind'
+    | 'seriesName'
+    | 'seasonNumber'
+    | 'episodeNumber'
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'originType'
+    | 'isSample'
+    | 'filename'
+    | 'collectionName'
+  >
+): boolean {
+  if (isSeriesCatalogEntry(item as MediaItem)) return false;
+  if (item.mediaKind === 'audio') return false;
+  const category = item.category || 'Film';
+  if (category !== 'Film' && category !== 'Animation') return false;
+
+  const primaryGenre = getPrimaryShelfGenre(item);
+  const mediaGenre = getMediaGenre(item);
+  const genreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre, item.sourcePath, item.sourceLabel]
+      .filter(Boolean)
+      .join(' ')
+  );
+  if (genreHaystack && HOLIDAY_FOLDER_OR_GENRE_REGEX.test(genreHaystack)) {
+    return true;
+  }
+
+  const titleHaystack = normalizeHolidaySearchText(
+    [item.title, item.subtitle, item.collectionName, item.filename].filter(Boolean).join(' ')
+  );
+  if (titleHaystack && HOLIDAY_TITLE_REGEX.test(titleHaystack)) {
+    return true;
+  }
+
+  const cleanTitle = normalizeHolidaySearchText(item.title);
+  if (cleanTitle === 'klaus' || /^klaus\s+(?:19|20)\d{2}$/.test(cleanTitle)) {
+    return true;
+  }
+
+  const descHaystack = normalizeHolidaySearchText(item.description);
+  if (descHaystack && HOLIDAY_DESCRIPTION_REGEX.test(descHaystack)) {
+    return true;
+  }
+
+  return false;
 }
 
 export function getPrimaryShelfGenre(
@@ -1778,6 +1867,50 @@ export function buildLibraryShelves(
 ): LibraryShelf[] {
   const currentYear = new Date(referenceNowMs).getUTCFullYear();
   const topRecentShelves: LibraryShelf[] = [];
+  const holidaySeasonActive = isHolidaySeasonActive(referenceNowMs);
+  let hasSeasonalHolidayShelf = false;
+
+  // 0. Seasonal "Temps des Fêtes" folder: visible ONLY from December 1 to January 31 every year,
+  //    strictly hidden starting February 1, containing only Christmas & Holiday movies.
+  if (holidaySeasonActive) {
+    const holidayEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
+    for (const item of catalog) {
+      if (!isHolidayChristmasMovie(item)) continue;
+      const exactMs = getExactAddedTimestampMs(item);
+      holidayEntries.push({
+        key: `holiday-${item.id}`,
+        item,
+        addedAtMs: exactMs ?? getItemAddedTimestampMs(item),
+        sortYear: getEffectiveShelfSortYear(item, currentYear),
+      });
+    }
+    if (holidayEntries.length > 0) {
+      holidayEntries.sort((a, b) =>
+        compareByCurrentYearDescendingThenRecent(
+          a.sortYear,
+          a.addedAtMs,
+          a.item.title,
+          b.sortYear,
+          b.addedAtMs,
+          b.item.title
+        )
+      );
+      const cleanHolidayEntries: LibraryShelfEntry[] = holidayEntries.map(
+        ({ sortYear: _sortYear, ...entry }) => entry
+      );
+      hasSeasonalHolidayShelf = true;
+      topRecentShelves.push({
+        id: 'seasonal::temps-des-fetes',
+        title: 'Temps des Fêtes',
+        category: 'Film',
+        genre: 'Noël',
+        filterKind: 'holiday',
+        itemIds: cleanHolidayEntries.map((entry) => entry.item.id),
+        entries: cleanHolidayEntries,
+        latestAddedAtMs: Math.max(...cleanHolidayEntries.map((entry) => entry.addedAtMs)),
+      });
+    }
+  }
 
   // 1. Show up to 70 movies ranked by release year descending from current year (e.g. 2026 -> 2025 -> 2024...),
   //    breaking ties within the same year by newest added on the server.
@@ -2182,6 +2315,14 @@ export function buildLibraryShelves(
     if (isSeriesCatalogEntry(item)) continue;
     const category: MediaCategory = item.category || 'Film';
     const genre = getPrimaryShelfGenre(item);
+    if (
+      hasSeasonalHolidayShelf &&
+      genre &&
+      HOLIDAY_FOLDER_OR_GENRE_REGEX.test(normalizeHolidaySearchText(genre)) &&
+      isHolidayChristmasMovie(item)
+    ) {
+      continue;
+    }
     const id = `${category}::${genre || '_base_'}`;
     let bucket = buckets.get(id);
     if (!bucket) {
@@ -2256,12 +2397,13 @@ export function buildLibraryShelves(
   });
 
   const topShelfOrder: Record<string, number> = {
-    'recent::films': 0,
-    'recent::series': 1,
-    'recent::seasons': 2,
-    'category::series': 3,
+    'seasonal::temps-des-fetes': 0,
+    'recent::films': 1,
+    'recent::series': 2,
+    'recent::seasons': 3,
+    'category::series': 4,
   };
-  topRecentShelves.sort((a, b) => (topShelfOrder[a.id] ?? 4) - (topShelfOrder[b.id] ?? 4));
+  topRecentShelves.sort((a, b) => (topShelfOrder[a.id] ?? 5) - (topShelfOrder[b.id] ?? 5));
   return [...topRecentShelves, ...shelves];
 }
 
