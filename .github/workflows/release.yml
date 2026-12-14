@@ -332,33 +332,51 @@ jobs:
 
   build-macos-client:
     needs: prepare-release-sources
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.prepare-release-sources.outputs.commit_sha }}
-          fetch-depth: 1
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-
-      - name: Prepare macOS client sources
+      - name: Ensure macOS runner DNS & hostname resolution
         shell: bash
         run: |
           set -euo pipefail
-          npm install
-          npx tsx scripts/bump-version.ts --set "${{ needs.prepare-release-sources.outputs.version }}" >/dev/null
-          npm run build
-          npx tsx scripts/build-releases.ts --extract-sources --no-zips
+          HOST_SHORT="$(hostname -s || true)"
+          HOST_FULL="$(hostname -f || hostname || true)"
+          if [ -n "$HOST_FULL" ] && ! grep -q "$HOST_FULL" /etc/hosts; then
+            echo "127.0.0.1 $HOST_FULL $HOST_SHORT" | sudo tee -a /etc/hosts >/dev/null || true
+          fi
+          if ! nslookup github.com >/dev/null 2>&1; then
+            echo "Default DNS lookup failed for github.com; applying 1.1.1.1 / 8.8.8.8 fallback..."
+            while IFS= read -r svc; do
+              if [ -z "$svc" ] || [[ "$svc" == \** ]]; then
+                continue
+              fi
+              sudo networksetup -setdnsservers "$svc" 1.1.1.1 8.8.8.8 >/dev/null 2>&1 || true
+            done < <(networksetup -listallnetworkservices | tail -n +2)
+          fi
+
+      - name: Download extracted macOS client sources
+        uses: actions/download-artifact@v8
+        with:
+          name: release-sources
+          path: release-sources
 
       - name: Build Universal macOS Player (.dmg)
         shell: bash
         run: |
-          chmod +x build/release-sources/apple-macos/build-macos-dmg.sh
-          bash build/release-sources/apple-macos/build-macos-dmg.sh out-mac
+          set -euo pipefail
+          chmod +x release-sources/apple-macos/build-macos-dmg.sh
+          OUT_DIR="$(pwd)/out-mac"
+          mkdir -p "$OUT_DIR"
+          for attempt in 1 2 3; do
+            if bash release-sources/apple-macos/build-macos-dmg.sh "$OUT_DIR"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "macOS DMG build failed after $attempt attempts" >&2
+              exit 1
+            fi
+            echo "macOS DMG build failed (attempt $attempt/3), retrying..."
+            sleep 3
+          done
 
       - name: Upload macOS .dmg player
         uses: actions/upload-artifact@v7
