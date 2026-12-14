@@ -193,4 +193,30 @@ test('pre-indexed series, season, and collection lookups match direct scan helpe
   assert.equal(isMediaInCollectionLookup(wlLookup, film, false), false);
 });
 
+test('getFastCoverUrl proxies external Amazon and TMDB artwork through /api/covers/ext', async () => {
+  const { getFastCoverUrl } = await import('./format');
 
+  const amazonThumb = getFastCoverUrl(
+    'https://m.media-amazon.com/images/M/MV5BZDIyNjBlMzUt._V1_.jpg',
+    'thumb'
+  );
+  assert.equal(
+    amazonThumb,
+    '/api/covers/ext?url=https%3A%2F%2Fm.media-amazon.com%2Fimages%2FM%2FMV5BZDIyNjBlMzUt._V1_QL75_UX400_.jpg&w=360'
+  );
+
+  const tmdbHero = getFastCoverUrl('https://image.tmdb.org/t/p/original/poster.jpg', 'hero');
+  assert.equal(
+    tmdbHero,
+    '/api/covers/ext?url=https%3A%2F%2Fimage.tmdb.org%2Ft%2Fp%2Fw780%2Fposter.jpg&w=960'
+  );
+
+  const alreadyProxied = getFastCoverUrl(
+    '/api/covers/ext?url=https%3A%2F%2Fimg.example.com%2Fa.jpg&variant=thumb',
+    'hero'
+  );
+  assert.equal(
+    alreadyProxied,
+    '/api/covers/ext?url=https%3A%2F%2Fimg.example.com%2Fa.jpg&variant=thumb&w=960'
+  );
+});

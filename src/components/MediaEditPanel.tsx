@@ -250,9 +250,17 @@ export function MediaEditPanel({
   useEffect(() => {
     let active = true;
     let wasRunning = false;
+    let timer = 0;
     const pollStatus = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
-        const res = await fetch('/api/host/sync/status');
+        const headers: Record<string, string> = {};
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const res = await fetch('/api/host/sync/status', { headers });
+        if (res.status === 404 || res.status === 405) {
+          if (timer) window.clearInterval(timer);
+          return;
+        }
         if (!res.ok || !active) return;
         const data = (await res.json()) as { running?: boolean; pendingCount?: number };
         const running = Boolean(data.running);
@@ -267,12 +275,12 @@ export function MediaEditPanel({
       }
     };
     void pollStatus();
-    const timer = window.setInterval(pollStatus, 3000);
+    timer = window.setInterval(pollStatus, 3000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [onMediaIndexed]);
+  }, [authToken, onMediaIndexed]);
 
   const browseHostDirectory = async (targetDir?: string) => {
     setFolderError('');

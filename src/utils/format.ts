@@ -876,25 +876,29 @@ export function getFastCoverUrl(
   const raw = (url || '').trim();
   if (!raw) return '';
   const targetWidth = variant === 'hero' ? 960 : 360;
+  if (raw.startsWith('/api/covers/ext?')) {
+    const parsed = new URL(raw, 'http://localhost');
+    parsed.searchParams.set('w', String(targetWidth));
+    return `${parsed.pathname}${parsed.search}`;
+  }
   if (raw.startsWith('/api/covers/')) {
     const base = raw.split('?')[0];
     return `${base}?w=${targetWidth}`;
   }
+  let optimized = raw;
   if (/^https?:\/\/m\.media-amazon\.com\/images\/M\/.+\._V1_\.(jpg|jpeg|png)$/i.test(raw)) {
     const ux = variant === 'hero' ? 960 : 400;
     const ql = variant === 'hero' ? 82 : 75;
-    return raw.replace(/\._V1_\.(jpg|jpeg|png)$/i, `._V1_QL${ql}_UX${ux}_.jpg`);
+    optimized = raw.replace(/\._V1_\.(jpg|jpeg|png)$/i, `._V1_QL${ql}_UX${ux}_.jpg`);
+  } else if (/^https?:\/\/image\.tmdb\.org\/t\/p\/original\//i.test(raw)) {
+    optimized = raw.replace('/t/p/original/', variant === 'hero' ? '/t/p/w780/' : '/t/p/w342/');
+  } else if (/^https?:\/\/is\d+-ssl\.mzstatic\.com\/.+\/600x900bb\./i.test(raw) && variant === 'thumb') {
+    optimized = raw.replace('/600x900bb.', '/300x450bb.');
   }
-  if (/^https?:\/\/image\.tmdb\.org\/t\/p\/original\//i.test(raw)) {
-    return raw.replace('/t/p/original/', variant === 'hero' ? '/t/p/w780/' : '/t/p/w342/');
+  if (/^https?:\/\//i.test(optimized)) {
+    return `/api/covers/ext?url=${encodeURIComponent(optimized)}&w=${targetWidth}`;
   }
-  if (/^https?:\/\/is\d+-ssl\.mzstatic\.com\/.+\/600x900bb\./i.test(raw) && variant === 'thumb') {
-    return raw.replace('/600x900bb.', '/300x450bb.');
-  }
-  if (/^https?:\/\//i.test(raw)) {
-    return `/api/covers/ext?url=${encodeURIComponent(raw)}&w=${targetWidth}`;
-  }
-  return raw;
+  return optimized;
 }
 
 function capTrackRecord(record?: Record<string, number>): Record<string, number> | undefined {

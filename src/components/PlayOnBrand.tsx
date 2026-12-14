@@ -305,55 +305,6 @@ export function PlayOnWelcomeSplash({
     let raf1 = 0;
     let raf2 = 0;
     let introTimer: number | undefined;
-    let soundTimer: number | undefined;
-    let audioCtx: AudioContext | null = null;
-
-    const playCollisionChime = () => {
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        audioCtx = ctx;
-        if (ctx.state === 'suspended') {
-          void ctx.resume().catch(() => {});
-        }
-        const now = ctx.currentTime;
-        const master = ctx.createGain();
-        master.gain.setValueAtTime(0.001, now);
-        master.gain.exponentialRampToValueAtTime(0.22, now + 0.025);
-        master.gain.exponentialRampToValueAtTime(0.0008, now + 0.72);
-        master.connect(ctx.destination);
-
-        // Warm sub impact
-        const subOsc = ctx.createOscillator();
-        subOsc.type = 'sine';
-        subOsc.frequency.setValueAtTime(140, now);
-        subOsc.frequency.exponentialRampToValueAtTime(48, now + 0.24);
-        subOsc.connect(master);
-        subOsc.start(now);
-        subOsc.stop(now + 0.28);
-
-        // Shimmering PlayOn triad chime
-        const notes = [392.0, 523.25, 659.25];
-        notes.forEach((freq, idx) => {
-          const osc = ctx.createOscillator();
-          const noteGain = ctx.createGain();
-          osc.type = idx === 0 ? 'triangle' : 'sine';
-          osc.frequency.setValueAtTime(freq, now + idx * 0.02);
-          noteGain.gain.setValueAtTime(0.001, now + idx * 0.02);
-          noteGain.gain.exponentialRampToValueAtTime(0.14 / (idx + 1), now + idx * 0.02 + 0.03);
-          noteGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.7);
-          osc.connect(noteGain);
-          noteGain.connect(master);
-          osc.start(now + idx * 0.02);
-          osc.stop(now + 0.72);
-        });
-      } catch {
-        // Silently ignore browser autoplay restrictions
-      }
-    };
 
     const isTvFastBoot =
       typeof document !== 'undefined' &&
@@ -375,9 +326,6 @@ export function PlayOnWelcomeSplash({
           introTimer = window.setTimeout(() => {
             if (!cancelled) setIntroDone(true);
           }, 1260);
-          soundTimer = window.setTimeout(() => {
-            if (!cancelled) playCollisionChime();
-          }, 410);
         });
       });
     }
@@ -387,10 +335,6 @@ export function PlayOnWelcomeSplash({
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
       if (introTimer !== undefined) window.clearTimeout(introTimer);
-      if (soundTimer !== undefined) window.clearTimeout(soundTimer);
-      if (audioCtx) {
-        void audioCtx.close().catch(() => {});
-      }
     };
   }, [open]);
 

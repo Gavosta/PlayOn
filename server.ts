@@ -2260,6 +2260,9 @@ async function runWithConcurrency<T>(
   await Promise.all(workers);
 }
 
+let activeHostSyncCount = 0;
+let pendingHostSyncItems = 0;
+
 async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   syncedFolders: number;
   addedCount: number;
@@ -2269,6 +2272,8 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   items: MediaItem[];
   folders: HostFolderEntry[];
 }> {
+  activeHostSyncCount += 1;
+  try {
   const folders = readHostFolders();
   let catalog = readCatalog();
   const targetFolders = targetFolderId
@@ -2460,6 +2465,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   ];
 
   if (toEnrich.length > 0) {
+    pendingHostSyncItems += toEnrich.length;
     const batchLookupCache = new Map<string, Promise<MetadataCandidate[]>>();
     await runWithConcurrency(toEnrich, 4, async (target) => {
       try {
@@ -2482,6 +2488,8 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         }
       } catch {
         metadataLookupCooldown.set(target.id, Date.now());
+      } finally {
+        pendingHostSyncItems = Math.max(0, pendingHostSyncItems - 1);
       }
     });
   }
@@ -2500,6 +2508,12 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
     items: newlyAdded,
     folders,
   };
+  } finally {
+    activeHostSyncCount = Math.max(0, activeHostSyncCount - 1);
+    if (activeHostSyncCount === 0) {
+      pendingHostSyncItems = 0;
+    }
+  }
 }
 
 function getLanUrls(port: number): string[] {
@@ -8676,6 +8690,13 @@ async function startServer() {
       items: result.items,
       folder: updatedFolder,
       version: catalogRevision,
+    });
+  });
+
+  app.get('/api/host/sync/status', requireAdmin, (_req, res) => {
+    res.json({
+      running: activeHostSyncCount > 0,
+      pendingCount: pendingHostSyncItems,
     });
   });
 
