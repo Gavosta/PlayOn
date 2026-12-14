@@ -451,3 +451,42 @@ html.playon-os-pip-active [data-playon-pip-hide="true"] {
     backdrop-filter: none !important;
   }
 }
+
+/* Amazon Fire TV / Fire Stick & TV mode GPU performance optimizations */
+html.playon-tv-perf {
+  scroll-behavior: auto !important;
+  background-color: #000000;
+}
+
+html.playon-tv-perf .backdrop-blur-xl,
+html.playon-tv-perf .backdrop-blur-md,
+html.playon-tv-perf .backdrop-blur-sm {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html.playon-tv-perf .playon-update-icon-active,
+html.playon-tv-perf .playon-notif-comet-card,
+html.playon-tv-perf .animate-pulse {
+  animation: none !important;
+}
+
+html.playon-tv-perf .playon-update-icon-idle,
+html.playon-tv-perf .playon-update-icon-active {
+  filter: none !important;
+}
+
+.playon-tv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 280px 230px;
+  contain: layout style paint;
+}
+
+html.playon-tv-perf button:focus,
+html.playon-tv-perf a:focus,
+html.playon-tv-perf input:focus,
+html.playon-tv-perf select:focus {
+  outline: 2px solid #FB923C;
+  outline-offset: 2px;
+}
+

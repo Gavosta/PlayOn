@@ -339,19 +339,32 @@ export function PlayOnWelcomeSplash({
       }
     };
 
-    // Wait two animation frames so the initial off-screen state paints before launching GPU keyframes
-    raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
-        if (cancelled) return;
-        setIntroPlaying(true);
-        introTimer = window.setTimeout(() => {
-          if (!cancelled) setIntroDone(true);
-        }, 1260);
-        soundTimer = window.setTimeout(() => {
-          if (!cancelled) playCollisionChime();
-        }, 410);
+    const isTvFastBoot =
+      typeof document !== 'undefined' &&
+      (document.documentElement.classList.contains('playon-tv-perf') ||
+        window.location.search.includes('mode=tv') ||
+        /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Fire TV/i.test(navigator.userAgent || ''));
+
+    if (isTvFastBoot) {
+      setIntroPlaying(true);
+      introTimer = window.setTimeout(() => {
+        if (!cancelled) setIntroDone(true);
+      }, 160);
+    } else {
+      // Wait two animation frames so the initial off-screen state paints before launching GPU keyframes
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          if (cancelled) return;
+          setIntroPlaying(true);
+          introTimer = window.setTimeout(() => {
+            if (!cancelled) setIntroDone(true);
+          }, 1260);
+          soundTimer = window.setTimeout(() => {
+            if (!cancelled) playCollisionChime();
+          }, 410);
+        });
       });
-    });
+    }
 
     return () => {
       cancelled = true;
@@ -499,74 +512,88 @@ export function PlayOnWelcomeSplash({
               key={`splash-lockup-${introCycle}`}
               className="relative w-full max-w-xl flex flex-col items-center gap-3.5 sm:gap-4"
             >
-              {/* Ambient warm radial glow */}
-              <div
-                aria-hidden="true"
-                className={`absolute -inset-20 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.32)_0%,rgba(251,113,133,0.16)_45%,transparent_72%)] blur-2xl pointer-events-none playon-splash-anim ${
-                  introPlaying ? 'playon-splash-anim-glow' : 'opacity-25 scale-90'
-                }`}
-              />
+              {!(
+                typeof document !== 'undefined' &&
+                document.documentElement.classList.contains('playon-tv-perf')
+              ) && (
+                <>
+                  {/* Ambient warm radial glow */}
+                  <div
+                    aria-hidden="true"
+                    className={`absolute -inset-20 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.32)_0%,rgba(251,113,133,0.16)_45%,transparent_72%)] blur-2xl pointer-events-none playon-splash-anim ${
+                      introPlaying ? 'playon-splash-anim-glow' : 'opacity-25 scale-90'
+                    }`}
+                  />
+                </>
+              )}
 
               {/* Animated Play + On luminous collision lockup */}
               <div
                 aria-label="PlayOn"
                 className="relative flex items-center justify-center gap-4 sm:gap-7 py-4 px-4"
               >
-                {/* Core luminous starburst */}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-1/2 top-1/2 w-48 h-48 sm:w-64 sm:h-64 rounded-full bg-[radial-gradient(circle,rgba(255,255,255,0.98)_0%,rgba(253,224,71,0.82)_26%,rgba(251,146,60,0.5)_52%,rgba(251,113,133,0.22)_68%,transparent_78%)] blur-md playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-burst' : 'playon-splash-pre-fx'
-                  }`}
-                />
-                {/* Anamorphic horizontal light streak */}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-1/2 top-1/2 w-72 sm:w-[28rem] h-[3.5px] rounded-full bg-gradient-to-r from-transparent via-[#FDE047] to-transparent shadow-[0_0_24px_rgba(253,224,71,0.95)] blur-[0.5px] playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-flare' : 'playon-splash-pre-fx'
-                  }`}
-                />
-                {/* Primary gold shockwave ring */}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-1/2 top-1/2 w-28 h-28 sm:w-32 sm:h-32 rounded-full border-2 border-[#FDE047]/85 shadow-[0_0_28px_rgba(251,146,60,0.85)] playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-ring-1' : 'playon-splash-pre-fx'
-                  }`}
-                />
-                {/* Secondary coral shockwave ring */}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-1/2 top-1/2 w-28 h-28 sm:w-32 sm:h-32 rounded-full border border-[#FB7185]/80 shadow-[0_0_24px_rgba(251,113,133,0.75)] playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-ring-2' : 'playon-splash-pre-fx'
-                  }`}
-                />
-                {/* Radial collision sparks */}
-                {[
-                  { dx: -64, dy: -54, color: '#FDE047' },
-                  { dx: 66, dy: -50, color: '#FB923C' },
-                  { dx: -76, dy: 40, color: '#FB7185' },
-                  { dx: 74, dy: 44, color: '#FDE047' },
-                  { dx: 0, dy: -72, color: '#FFFFFF' },
-                  { dx: 4, dy: 68, color: '#FB923C' },
-                ].map((spark, sIdx) => (
-                  <span
-                    key={sIdx}
-                    aria-hidden="true"
-                    style={
-                      {
-                        backgroundColor: spark.color,
-                        boxShadow: `0 0 12px ${spark.color}`,
-                        '--spark-dx-mid': `${Math.round(spark.dx * 0.75)}px`,
-                        '--spark-dy-mid': `${Math.round(spark.dy * 0.75)}px`,
-                        '--spark-dx-end': `${Math.round(spark.dx * 1.2)}px`,
-                        '--spark-dy-end': `${Math.round(spark.dy * 1.2)}px`,
-                      } as CSSProperties
-                    }
-                    className={`pointer-events-none absolute left-1/2 top-1/2 w-2.5 h-2.5 rounded-full playon-splash-anim ${
-                      introPlaying ? 'playon-splash-anim-spark' : 'playon-splash-pre-fx'
-                    }`}
-                  />
-                ))}
+                {!(
+                  typeof document !== 'undefined' &&
+                  document.documentElement.classList.contains('playon-tv-perf')
+                ) && (
+                  <>
+                    {/* Core luminous starburst */}
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute left-1/2 top-1/2 w-48 h-48 sm:w-64 sm:h-64 rounded-full bg-[radial-gradient(circle,rgba(255,255,255,0.98)_0%,rgba(253,224,71,0.82)_26%,rgba(251,146,60,0.5)_52%,rgba(251,113,133,0.22)_68%,transparent_78%)] blur-md playon-splash-anim ${
+                        introPlaying ? 'playon-splash-anim-burst' : 'playon-splash-pre-fx'
+                      }`}
+                    />
+                    {/* Anamorphic horizontal light streak */}
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute left-1/2 top-1/2 w-72 sm:w-[28rem] h-[3.5px] rounded-full bg-gradient-to-r from-transparent via-[#FDE047] to-transparent shadow-[0_0_24px_rgba(253,224,71,0.95)] blur-[0.5px] playon-splash-anim ${
+                        introPlaying ? 'playon-splash-anim-flare' : 'playon-splash-pre-fx'
+                      }`}
+                    />
+                    {/* Primary gold shockwave ring */}
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute left-1/2 top-1/2 w-28 h-28 sm:w-32 sm:h-32 rounded-full border-2 border-[#FDE047]/85 shadow-[0_0_28px_rgba(251,146,60,0.85)] playon-splash-anim ${
+                        introPlaying ? 'playon-splash-anim-ring-1' : 'playon-splash-pre-fx'
+                      }`}
+                    />
+                    {/* Secondary coral shockwave ring */}
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute left-1/2 top-1/2 w-28 h-28 sm:w-32 sm:h-32 rounded-full border border-[#FB7185]/80 shadow-[0_0_24px_rgba(251,113,133,0.75)] playon-splash-anim ${
+                        introPlaying ? 'playon-splash-anim-ring-2' : 'playon-splash-pre-fx'
+                      }`}
+                    />
+                    {/* Radial collision sparks */}
+                    {[
+                      { dx: -64, dy: -54, color: '#FDE047' },
+                      { dx: 66, dy: -50, color: '#FB923C' },
+                      { dx: -76, dy: 40, color: '#FB7185' },
+                      { dx: 74, dy: 44, color: '#FDE047' },
+                      { dx: 0, dy: -72, color: '#FFFFFF' },
+                      { dx: 4, dy: 68, color: '#FB923C' },
+                    ].map((spark, sIdx) => (
+                      <span
+                        key={sIdx}
+                        aria-hidden="true"
+                        style={
+                          {
+                            backgroundColor: spark.color,
+                            boxShadow: `0 0 12px ${spark.color}`,
+                            '--spark-dx-mid': `${Math.round(spark.dx * 0.75)}px`,
+                            '--spark-dy-mid': `${Math.round(spark.dy * 0.75)}px`,
+                            '--spark-dx-end': `${Math.round(spark.dx * 1.2)}px`,
+                            '--spark-dy-end': `${Math.round(spark.dy * 1.2)}px`,
+                          } as CSSProperties
+                        }
+                        className={`pointer-events-none absolute left-1/2 top-1/2 w-2.5 h-2.5 rounded-full playon-splash-anim ${
+                          introPlaying ? 'playon-splash-anim-spark' : 'playon-splash-pre-fx'
+                        }`}
+                      />
+                    ))}
+                  </>
+                )}
 
                 {/* Left word: Play */}
                 <span

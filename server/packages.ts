@@ -6763,7 +6763,7 @@ class TvMainActivity : Activity() {
         }
 
         val root = FrameLayout(this)
-        root.setBackgroundColor(Color.parseColor("#090B10"))
+        root.setBackgroundColor(Color.parseColor("#000000"))
         val fullParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -6781,7 +6781,7 @@ class TvMainActivity : Activity() {
 
         try {
             webView = WebView(this).apply {
-                setBackgroundColor(Color.parseColor("#090B10"))
+                setBackgroundColor(Color.parseColor("#000000"))
                 overScrollMode = View.OVER_SCROLL_NEVER
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
@@ -6834,6 +6834,11 @@ class TvMainActivity : Activity() {
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                safeBrowsingEnabled = false
+            }
+            @Suppress("DEPRECATION")
+            setRenderPriority(WebSettings.RenderPriority.HIGH)
             cacheMode = if (upgradedThisLaunch) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
             userAgentString = "$userAgentString PlayOnFireTV/${RELEASE_VERSION}"
         }
@@ -7118,6 +7123,16 @@ class TvMainActivity : Activity() {
                     dispatchUpdateEvent("error", 0, "Autorisation requise pour installer PlayOn TV v" + ver + ".")
                 }
             }
+        }
+        if (webViewReady && webView.visibility == View.VISIBLE && loadingLayout.visibility != View.VISIBLE && reconnectLayout.visibility != View.VISIBLE && setupLayout.visibility != View.VISIBLE) {
+            webView.requestFocus()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && webViewReady && webView.visibility == View.VISIBLE && loadingLayout.visibility != View.VISIBLE && reconnectLayout.visibility != View.VISIBLE && setupLayout.visibility != View.VISIBLE) {
+            webView.requestFocus()
         }
     }
 

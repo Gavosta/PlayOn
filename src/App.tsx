@@ -239,6 +239,19 @@ export default function App() {
     initialMode === 'host' ? 'network' : 'home'
   );
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const isFireTvUa = /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Fire TV/i.test(ua);
+    const shouldEnableTvPerf = appMode === 'tv' || isFireTvUa;
+    document.documentElement.classList.toggle('playon-tv-perf', shouldEnableTvPerf);
+    return () => {
+      if (!isFireTvUa) {
+        document.documentElement.classList.remove('playon-tv-perf');
+      }
+    };
+  }, [appMode]);
+
   const [authChecked, setAuthChecked] = useState(false);
   const [authState, setAuthState] = useState<AuthState>({
     hasAdmin: false,

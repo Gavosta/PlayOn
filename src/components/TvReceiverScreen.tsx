@@ -218,10 +218,15 @@ export function TvReceiverScreen({
   onExitTvMode,
   renderAdminView,
 }: TvReceiverScreenProps) {
+  const TV_GRID_PAGE_SIZE = 24;
   const [tvAdminOpen, setTvAdminOpen] = useState(false);
   const [tvViewMode, setTvViewMode] = useState<'library' | 'categories'>('library');
   const [tvSelectedCategory, setTvSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
   const [expandedRecentShelfIds, setExpandedRecentShelfIds] = useState<Record<string, boolean>>({});
+  const [sectionVisibleLimits, setSectionVisibleLimits] = useState<Record<string, number>>({});
+  const getSectionLimit = (key: string) => sectionVisibleLimits[key] ?? TV_GRID_PAGE_SIZE;
+  const expandSectionLimit = (key: string, nextLimit: number) =>
+    setSectionVisibleLimits((prev) => ({ ...prev, [key]: nextLimit }));
   const [session, setSession] = useState<CastSessionState | null>(null);
   const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
   const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
@@ -269,6 +274,7 @@ export function TvReceiverScreen({
   const userPausedRef = useRef<boolean>(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const lastTvSyncRef = useRef<number>(0);
+  const lastLocalProgressCommitRef = useRef<number>(0);
   const lastTvUpdatedAtRef = useRef<number>(0);
   const flushedTvMediaIdRef = useRef<string>('');
   const isTvStoppingRef = useRef<boolean>(false);
@@ -484,20 +490,27 @@ export function TvReceiverScreen({
       const pausedBeforeEnd = force && !ended && safeDur > 0 && posSec < safeDur;
       const watchedOverride = ended ? true : pausedBeforeEnd ? false : undefined;
       const now = Date.now();
-      const clientUpdatedAt = Math.max(now, lastTvUpdatedAtRef.current + 1);
-      lastTvUpdatedAtRef.current = clientUpdatedAt;
-      const entry = saveWatchProgress(
-        mediaItem.id,
-        posSec,
-        false,
-        safeDur,
-        activeProfileId,
-        mediaItem,
-        activeAccountId,
-        watchedOverride,
-        clientUpdatedAt
-      );
-      if (entry) onProgressUpdatedRef.current?.(entry);
+      const shouldCommitLocal =
+        force || ended || now - lastLocalProgressCommitRef.current >= 3500;
+      let entry: WatchProgressEntry | null = null;
+      let clientUpdatedAt = lastTvUpdatedAtRef.current;
+      if (shouldCommitLocal) {
+        lastLocalProgressCommitRef.current = now;
+        clientUpdatedAt = Math.max(now, lastTvUpdatedAtRef.current + 1);
+        lastTvUpdatedAtRef.current = clientUpdatedAt;
+        entry = saveWatchProgress(
+          mediaItem.id,
+          posSec,
+          false,
+          safeDur,
+          activeProfileId,
+          mediaItem,
+          activeAccountId,
+          watchedOverride,
+          clientUpdatedAt
+        );
+        if (entry) onProgressUpdatedRef.current?.(entry);
+      }
       if (force || ended || now - lastTvSyncRef.current >= 4000) {
         lastTvSyncRef.current = now;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -512,7 +525,7 @@ export function TvReceiverScreen({
             mediaId: mediaItem.id,
             positionSec: Math.floor(posSec),
             durationSec: Math.floor(safeDur),
-            clientUpdatedAt: entry?.updatedAt || clientUpdatedAt,
+            clientUpdatedAt: entry?.updatedAt || clientUpdatedAt || now,
             ...(typeof watchedOverride === 'boolean'
               ? { watched: watchedOverride }
               : entry?.watched === true
@@ -1091,6 +1104,48 @@ export function TvReceiverScreen({
     );
   }, [catalog, activeTvShuffleSeed]);
 
+  const { tvSeriesWatchedMap, tvSeasonWatchedMap } = useMemo(() => {
+    const seriesStats = new Map<string, { total: number; watched: number }>();
+    const seasonStats = new Map<string, { total: number; watched: number }>();
+    for (const item of catalog) {
+      if (!isSeriesMediaItem(item)) continue;
+      const sKey = normalizeSeriesLookupKey(item.seriesName || item.title) || `id:${item.id}`;
+      const isWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+      const prevS = seriesStats.get(sKey) || { total: 0, watched: 0 };
+      prevS.total += 1;
+      if (isWatched) prevS.watched += 1;
+      seriesStats.set(sKey, prevS);
+
+      const sNum = item.seasonNumber && item.seasonNumber > 0 ? Math.trunc(item.seasonNumber) : 1;
+      const seaKey = `${sKey}::${sNum}`;
+      const prevSea = seasonStats.get(seaKey) || { total: 0, watched: 0 };
+      prevSea.total += 1;
+      if (isWatched) prevSea.watched += 1;
+      seasonStats.set(seaKey, prevSea);
+    }
+    const seriesOut = new Map<string, boolean>();
+    seriesStats.forEach((v, k) => seriesOut.set(k, v.total > 0 && v.watched === v.total));
+    const seasonOut = new Map<string, boolean>();
+    seasonStats.forEach((v, k) => seasonOut.set(k, v.total > 0 && v.watched === v.total));
+    return { tvSeriesWatchedMap: seriesOut, tvSeasonWatchedMap: seasonOut };
+  }, [catalog, progressMap]);
+
+  const isSeriesCardWatchedFast = useCallback(
+    (item: MediaItem) => {
+      const sKey = normalizeSeriesLookupKey(item.seriesName || item.title) || `id:${item.id}`;
+      return tvSeriesWatchedMap.get(sKey) ?? false;
+    },
+    [tvSeriesWatchedMap]
+  );
+
+  const isSeasonCardWatchedFast = useCallback(
+    (item: MediaItem, seasonNumber: number) => {
+      const sKey = normalizeSeriesLookupKey(item.seriesName || item.title) || `id:${item.id}`;
+      return tvSeasonWatchedMap.get(`${sKey}::${seasonNumber}`) ?? false;
+    },
+    [tvSeasonWatchedMap]
+  );
+
   const tvRecentShelves = useMemo(
     () =>
       buildLibraryShelves(catalog, progressMap).filter(
@@ -1103,25 +1158,25 @@ export function TvReceiverScreen({
   );
 
   useEffect(() => {
-    // Pause background cover warming while actively playing video to save Fire TV Stick RAM and bandwidth
+    // Pause background cover warming while playing and cap queue on Fire TV Stick to keep UI responsive
     if (localMedia) return;
     const urls: string[] = [];
     for (const shelf of tvRecentShelves) {
-      for (const entry of shelf.entries.slice(0, 12)) {
+      for (const entry of shelf.entries.slice(0, 6)) {
         const u = getFastCoverUrl(entry.item.backdropUrl || entry.item.posterUrl, 'thumb');
         if (u) urls.push(u);
       }
     }
-    for (const item of tvNonSeriesItems) {
+    for (const item of tvNonSeriesItems.slice(0, 8)) {
       const u = getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb');
       if (u) urls.push(u);
     }
-    for (const grp of tvSeriesGroups) {
+    for (const grp of tvSeriesGroups.slice(0, 8)) {
       const u = getFastCoverUrl(grp.item.backdropUrl || grp.item.posterUrl, 'thumb');
       if (u) urls.push(u);
     }
     if (urls.length > 0) {
-      warmCoverUrls(urls, 36);
+      warmCoverUrls(urls, 18);
     }
   }, [localMedia, tvRecentShelves, tvNonSeriesItems, tvSeriesGroups]);
 
@@ -1720,8 +1775,9 @@ export function TvReceiverScreen({
                     <>
                       <button
                         type="button"
+                        autoFocus
                         onClick={() => startLocalTvPlayback(tvDetail.item, false)}
-                        className="inline-flex items-center gap-2 px-6 py-3 rounded-xl playon-btn-primary text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none"
+                        className="inline-flex items-center gap-2 px-6 py-3 rounded-xl playon-btn-primary text-sm font-semibold cursor-pointer focus:ring-2 focus:ring-[#FB923C] focus:outline-none"
                       >
                         <Play className="w-4 h-4 fill-current" />
                         <span>Reprendre ({formatPlayerTime(savedSec)})</span>
@@ -1729,7 +1785,7 @@ export function TvReceiverScreen({
                       <button
                         type="button"
                         onClick={() => startLocalTvPlayback(tvDetail.item, true)}
-                        className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#171C28] border border-white/15 text-sm font-semibold text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none"
+                        className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#171C28] border border-white/15 text-sm font-semibold text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer focus:ring-2 focus:ring-[#FB923C] focus:outline-none"
                       >
                         <RotateCcw className="w-4 h-4" />
                         <span>Depuis le début</span>
@@ -1738,8 +1794,9 @@ export function TvReceiverScreen({
                   ) : (
                     <button
                       type="button"
+                      autoFocus
                       onClick={() => startLocalTvPlayback(tvDetail.item, false)}
-                      className="inline-flex items-center gap-2 px-6 py-3 rounded-xl playon-btn-primary text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none"
+                      className="inline-flex items-center gap-2 px-6 py-3 rounded-xl playon-btn-primary text-sm font-semibold cursor-pointer focus:ring-2 focus:ring-[#FB923C] focus:outline-none"
                     >
                       <Play className="w-4 h-4 fill-current" />
                       <span>Lire maintenant</span>
@@ -2167,123 +2224,151 @@ export function TvReceiverScreen({
                           {bucket.groups.length}
                         </span>
                       </h2>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                        {bucket.groups.map((grp) => {
-                          const item = grp.item;
-                          const itemWatched = grp.isGroupedSeries
-                            ? isSeriesItemWatched(catalog, item, progressMap)
-                            : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
-                          const cardTitle = grp.isGroupedSeries ? item.seriesName || item.title : item.title;
-                          return (
-                            <div
-                              key={`tv-c-${bucket.category}-${item.id}`}
-                              className="group relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50"
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setTvDetail({
-                                    item,
-                                    seasonNumber: isSeriesMediaItem(item)
-                                      ? item.seasonNumber || 1
-                                      : undefined,
-                                  })
-                                }
-                                className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-                              >
-                                <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                  {item.backdropUrl || item.posterUrl ? (
-                                    <img
-                                      src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
-                                      alt={cardTitle}
-                                      loading="lazy"
-                                      decoding="async"
-                                      referrerPolicy="no-referrer"
-                                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                    />
-                                  ) : (
-                                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                      <Play className="w-10 h-10 text-[#FB923C]" />
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="p-4 space-y-1">
-                                  <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                    {cardTitle}
-                                  </h3>
-                                  <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                    {grp.isGroupedSeries
-                                      ? `Séries · ${grp.seasonCount || 1} saison(s) · ${grp.episodeCount} ép.`
-                                      : [
-                                          item.category,
-                                          item.year ? String(item.year) : '',
-                                          item.resolution,
-                                          formatDuration(item.durationSec),
-                                        ]
-                                          .filter(Boolean)
-                                          .join(' · ')}
-                                  </p>
-                                </div>
-                              </button>
-                              {onToggleWatchlist && (() => {
-                                const inWl = isMediaInWatchlist(watchlist, item, grp.isGroupedSeries);
+                      {(() => {
+                        const catKey = `cat:${bucket.category}`;
+                        const catLimit = getSectionLimit(catKey);
+                        const visibleGroups = bucket.groups.slice(0, catLimit);
+                        const hasMore = bucket.groups.length > visibleGroups.length;
+                        return (
+                          <>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
+                              {visibleGroups.map((grp) => {
+                                const item = grp.item;
+                                const itemWatched = grp.isGroupedSeries
+                                  ? isSeriesCardWatchedFast(item)
+                                  : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                                const cardTitle = grp.isGroupedSeries ? item.seriesName || item.title : item.title;
                                 return (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onToggleWatchlist(item, grp.isGroupedSeries);
-                                    }}
-                                    aria-label={
-                                      inWl
-                                        ? `Retirer ${cardTitle} de À visionner prochainement`
-                                        : `Ajouter ${cardTitle} à visionner prochainement`
-                                    }
-                                    className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center backdrop-blur-md border transition-all focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                      inWl
-                                        ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                                        : 'bg-[#090B10]/80 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
-                                    }`}
+                                  <div
+                                    key={`tv-c-${bucket.category}-${item.id}`}
+                                    className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
                                   >
-                                    {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
-                                  </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setTvDetail({
+                                          item,
+                                          seasonNumber: isSeriesMediaItem(item)
+                                            ? item.seasonNumber || 1
+                                            : undefined,
+                                        })
+                                      }
+                                      className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                                    >
+                                      <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                                        {item.backdropUrl || item.posterUrl ? (
+                                          <img
+                                            src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
+                                            alt={cardTitle}
+                                            loading="lazy"
+                                            decoding="async"
+                                            referrerPolicy="no-referrer"
+                                            className="w-full h-full object-cover"
+                                          />
+                                        ) : (
+                                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                                            <Play className="w-10 h-10 text-[#FB923C]" />
+                                          </div>
+                                        )}
+                                      </div>
+                                      <div className="p-4 space-y-1">
+                                        <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                                          {cardTitle}
+                                        </h3>
+                                        <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                                          {grp.isGroupedSeries
+                                            ? `Séries · ${grp.seasonCount || 1} saison(s) · ${grp.episodeCount} ép.`
+                                            : [
+                                                item.category,
+                                                item.year ? String(item.year) : '',
+                                                item.resolution,
+                                                formatDuration(item.durationSec),
+                                              ]
+                                                .filter(Boolean)
+                                                .join(' · ')}
+                                        </p>
+                                      </div>
+                                    </button>
+                                    {onToggleWatchlist && (() => {
+                                      const inWl = isMediaInWatchlist(watchlist, item, grp.isGroupedSeries);
+                                      return (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onToggleWatchlist(item, grp.isGroupedSeries);
+                                          }}
+                                          aria-label={
+                                            inWl
+                                              ? `Retirer ${cardTitle} de À visionner prochainement`
+                                              : `Ajouter ${cardTitle} à visionner prochainement`
+                                          }
+                                          className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                            inWl
+                                              ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
+                                              : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
+                                          }`}
+                                        >
+                                          {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
+                                        </button>
+                                      );
+                                    })()}
+                                    {onToggleWatched ? (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onToggleWatched(item, grp.isGroupedSeries);
+                                        }}
+                                        aria-label={
+                                          itemWatched
+                                            ? `Vu : marquer ${cardTitle} comme non vu`
+                                            : `Non vu : marquer ${cardTitle} comme vu`
+                                        }
+                                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                          itemWatched
+                                            ? 'bg-[#22C55E] border-white text-white'
+                                            : 'bg-[#EF4444] border-white text-white'
+                                        }`}
+                                      >
+                                        {itemWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                                      </button>
+                                    ) : (
+                                      <span
+                                        className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
+                                          itemWatched
+                                            ? 'bg-[#22C55E] border-white text-white'
+                                            : 'bg-[#EF4444] border-white text-white'
+                                        }`}
+                                      >
+                                        {itemWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                                      </span>
+                                    )}
+                                  </div>
                                 );
-                              })()}
-                              {onToggleWatched ? (
+                              })}
+                            </div>
+                            {hasMore && (
+                              <div className="flex flex-wrap items-center gap-3 pt-2">
                                 <button
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleWatched(item, grp.isGroupedSeries);
-                                  }}
-                                  aria-label={
-                                    itemWatched
-                                      ? `Vu : marquer ${cardTitle} comme non vu`
-                                      : `Non vu : marquer ${cardTitle} comme vu`
-                                  }
-                                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                    itemWatched
-                                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
-                                  }`}
+                                  onClick={() => expandSectionLimit(catKey, catLimit + TV_GRID_PAGE_SIZE)}
+                                  className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
                                 >
-                                  {itemWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                                  Afficher +{Math.min(TV_GRID_PAGE_SIZE, bucket.groups.length - visibleGroups.length)} ({bucket.groups.length - visibleGroups.length} restants)
                                 </button>
-                              ) : (
-                                <span
-                                  className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
-                                    itemWatched
-                                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
-                                  }`}
+                                <button
+                                  type="button"
+                                  onClick={() => expandSectionLimit(catKey, bucket.groups.length)}
+                                  className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
                                 >
-                                  {itemWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
+                                  Tout afficher
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </section>
                   ))}
               </div>
@@ -2302,12 +2387,12 @@ export function TvReceiverScreen({
                           ? item.seriesName || item.title
                           : item.title;
                         const wlWatched = entry.isGroupedSeries
-                          ? isSeriesItemWatched(catalog, item, progressMap)
+                          ? isSeriesCardWatchedFast(item)
                           : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
                         return (
                           <div
                             key={entry.key}
-                            className="group relative bg-[#11151E] border border-[#FB923C]/30 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]"
+                            className="playon-tv-card relative bg-[#11151E] border border-[#FB923C]/30 rounded-2xl overflow-hidden"
                           >
                             <button
                               type="button"
@@ -2317,7 +2402,7 @@ export function TvReceiverScreen({
                                   seasonNumber: entry.isGroupedSeries ? item.seasonNumber || 1 : undefined,
                                 })
                               }
-                              className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                              className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
                             >
                               <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                                 {item.backdropUrl || item.posterUrl ? (
@@ -2327,7 +2412,7 @@ export function TvReceiverScreen({
                                     loading="lazy"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                    className="w-full h-full object-cover"
                                   />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
@@ -2361,7 +2446,7 @@ export function TvReceiverScreen({
                                   onToggleWatchlist(item, entry.isGroupedSeries);
                                 }}
                                 aria-label={`Retirer ${wlTitle} de À visionner prochainement`}
-                                className="absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center bg-[#FB923C] border border-[#FDE047]/60 text-[#090B10] shadow-md focus-visible:ring-2 focus-visible:ring-white focus:outline-none cursor-pointer"
+                                className="absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center bg-[#FB923C] border border-[#FDE047]/60 text-[#090B10] focus:ring-2 focus:ring-white focus:outline-none cursor-pointer"
                               >
                                 <Bookmark className="w-4 h-4 fill-current" />
                               </button>
@@ -2378,10 +2463,10 @@ export function TvReceiverScreen({
                                     ? `Vu : marquer ${wlTitle} comme non vu`
                                     : `Non vu : marquer ${wlTitle} comme vu`
                                 }
-                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
                                   wlWatched
-                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                    ? 'bg-[#22C55E] border-white text-white'
+                                    : 'bg-[#EF4444] border-white text-white'
                                 }`}
                               >
                                 {wlWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
@@ -2423,7 +2508,7 @@ export function TvReceiverScreen({
                         return (
                           <div
                             key={`tv-feat-${item.id}`}
-                            className="group relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50"
+                            className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
                           >
                             <button
                               type="button"
@@ -2435,7 +2520,7 @@ export function TvReceiverScreen({
                                     : undefined,
                                 })
                               }
-                              className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                              className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
                             >
                               <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                                 {item.backdropUrl || item.posterUrl ? (
@@ -2445,7 +2530,7 @@ export function TvReceiverScreen({
                                     loading="lazy"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                    className="w-full h-full object-cover"
                                   />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
@@ -2484,10 +2569,10 @@ export function TvReceiverScreen({
                                       ? `Retirer ${item.title} de À visionner prochainement`
                                       : `Ajouter ${item.title} à visionner prochainement`
                                   }
-                                  className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center backdrop-blur-md border transition-all focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                  className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
                                     inWl
-                                      ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                                      : 'bg-[#090B10]/80 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
+                                      ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
+                                      : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
                                   }`}
                                 >
                                   {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
@@ -2506,10 +2591,10 @@ export function TvReceiverScreen({
                                     ? `Vu : marquer ${item.title} comme non vu`
                                     : `Non vu : marquer ${item.title} comme vu`
                                 }
-                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
                                   featWatched
-                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                    ? 'bg-[#22C55E] border-white text-white'
+                                    : 'bg-[#EF4444] border-white text-white'
                                 }`}
                               >
                                 {featWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
@@ -2518,8 +2603,8 @@ export function TvReceiverScreen({
                               <span
                                 className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
                                   featWatched
-                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                    ? 'bg-[#22C55E] border-white text-white'
+                                    : 'bg-[#EF4444] border-white text-white'
                                 }`}
                               >
                                 {featWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
@@ -2579,24 +2664,9 @@ export function TvReceiverScreen({
                           const sTitle = isSeriesShelf ? item.seriesName || item.title : item.title;
                           const targetSeason = entry.seasonNumber ?? (isSeriesShelf ? item.seasonNumber || 1 : undefined);
                           const cardWatched = isSeasonShelf && entry.seasonNumber
-                            ? (() => {
-                                const sKey = normalizeSeriesLookupKey(item.seriesName || item.title);
-                                const seasonEps = catalog.filter((ep) => {
-                                  const epKey = normalizeSeriesLookupKey(ep.seriesName || ep.title);
-                                  const sameSeries = sKey ? epKey === sKey : ep.id === item.id;
-                                  const epSeason =
-                                    ep.seasonNumber && ep.seasonNumber > 0
-                                      ? Math.trunc(ep.seasonNumber)
-                                      : 1;
-                                  return sameSeries && epSeason === entry.seasonNumber;
-                                });
-                                const list = seasonEps.length > 0 ? seasonEps : [item];
-                                return list.every((ep) =>
-                                  isWatchEntryCompleted(progressMap[ep.id], ep.durationSec)
-                                );
-                              })()
+                            ? isSeasonCardWatchedFast(item, entry.seasonNumber)
                             : isSeriesShelf
-                              ? isSeriesItemWatched(catalog, item, progressMap)
+                              ? isSeriesCardWatchedFast(item)
                               : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
                           const subtitleParts = isSeasonShelf && entry.seasonNumber
                             ? [
@@ -2620,7 +2690,7 @@ export function TvReceiverScreen({
                           return (
                             <div
                               key={`tv-rec-${shelf.id}-${entry.key}`}
-                              className="group relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50"
+                              className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
                             >
                               <button
                                 type="button"
@@ -2630,7 +2700,7 @@ export function TvReceiverScreen({
                                     seasonNumber: targetSeason,
                                   })
                                 }
-                                className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                                className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
                               >
                                 <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                                   {item.backdropUrl || item.posterUrl ? (
@@ -2640,7 +2710,7 @@ export function TvReceiverScreen({
                                       loading="lazy"
                                       decoding="async"
                                       referrerPolicy="no-referrer"
-                                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                      className="w-full h-full object-cover"
                                     />
                                   ) : (
                                     <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
@@ -2671,10 +2741,10 @@ export function TvReceiverScreen({
                                         ? `Retirer ${sTitle} de À visionner prochainement`
                                         : `Ajouter ${sTitle} à visionner prochainement`
                                     }
-                                    className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center backdrop-blur-md border transition-all focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                    className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
                                       inWl
-                                        ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                                        : 'bg-[#090B10]/80 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
+                                        ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
+                                        : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
                                     }`}
                                   >
                                     {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
@@ -2693,10 +2763,10 @@ export function TvReceiverScreen({
                                       ? `Vu : marquer ${sTitle} comme non vu`
                                       : `Non vu : marquer ${sTitle} comme vu`
                                   }
-                                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
                                     cardWatched
-                                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                      ? 'bg-[#22C55E] border-white text-white'
+                                      : 'bg-[#EF4444] border-white text-white'
                                   }`}
                                 >
                                   {cardWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
@@ -2705,8 +2775,8 @@ export function TvReceiverScreen({
                                 <span
                                   className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
                                     cardWatched
-                                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                      ? 'bg-[#22C55E] border-white text-white'
+                                      : 'bg-[#EF4444] border-white text-white'
                                   }`}
                                 >
                                   {cardWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
@@ -2721,243 +2791,295 @@ export function TvReceiverScreen({
                 })}
 
                 {/* Unified Non-Series Library (all non-series categories grouped in 1 section) */}
-                {tvNonSeriesItems.length > 0 && (
-                  <section className="space-y-4">
-                    <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
-                      <span>Films &amp; Médias</span>
-                    </h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                      {tvNonSeriesItems.map((item) => {
-                        const libWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
-                        return (
-                          <div
-                            key={`tv-lib-${item.id}`}
-                            className="group relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20"
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTvDetail({
-                                  item,
-                                  seasonNumber: undefined,
-                                })
-                              }
-                              className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                {tvNonSeriesItems.length > 0 && (() => {
+                  const nonSeriesLimit = getSectionLimit('non-series');
+                  const visibleMovies = tvNonSeriesItems.slice(0, nonSeriesLimit);
+                  const hasMoreMovies = tvNonSeriesItems.length > visibleMovies.length;
+                  return (
+                    <section className="space-y-4">
+                      <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
+                        <span>Films &amp; Médias</span>
+                        <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
+                          {tvNonSeriesItems.length}
+                        </span>
+                      </h2>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
+                        {visibleMovies.map((item) => {
+                          const libWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                          return (
+                            <div
+                              key={`tv-lib-${item.id}`}
+                              className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
                             >
-                              <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                {item.backdropUrl || item.posterUrl ? (
-                                  <img
-                                    src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
-                                    alt={item.title}
-                                    loading="lazy"
-                                    decoding="async"
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                    <Play className="w-10 h-10 text-[#FB923C]" />
-                                  </div>
-                                )}
-                              </div>
-                              <div className="p-4 space-y-1">
-                                <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                  {item.title}
-                                </h3>
-                                <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                  {[
-                                    isAdmin ? item.sourceLabel || '' : '',
-                                    item.category,
-                                    item.year ? String(item.year) : '',
-                                    item.resolution,
-                                    formatDuration(item.durationSec),
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ')}
-                                </p>
-                              </div>
-                            </button>
-                            {onToggleWatchlist && (() => {
-                              const inWl = isMediaInWatchlist(watchlist, item, false);
-                              return (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTvDetail({
+                                    item,
+                                    seasonNumber: undefined,
+                                  })
+                                }
+                                className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                              >
+                                <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                                  {item.backdropUrl || item.posterUrl ? (
+                                    <img
+                                      src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
+                                      alt={item.title}
+                                      loading="lazy"
+                                      decoding="async"
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                                      <Play className="w-10 h-10 text-[#FB923C]" />
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="p-4 space-y-1">
+                                  <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                                    {item.title}
+                                  </h3>
+                                  <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                                    {[
+                                      isAdmin ? item.sourceLabel || '' : '',
+                                      item.category,
+                                      item.year ? String(item.year) : '',
+                                      item.resolution,
+                                      formatDuration(item.durationSec),
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </p>
+                                </div>
+                              </button>
+                              {onToggleWatchlist && (() => {
+                                const inWl = isMediaInWatchlist(watchlist, item, false);
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onToggleWatchlist(item, false);
+                                    }}
+                                    aria-label={
+                                      inWl
+                                        ? `Retirer ${item.title} de À visionner prochainement`
+                                        : `Ajouter ${item.title} à visionner prochainement`
+                                    }
+                                    className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                      inWl
+                                        ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
+                                        : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
+                                    }`}
+                                  >
+                                    {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
+                                  </button>
+                                );
+                              })()}
+                              {onToggleWatched ? (
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    onToggleWatchlist(item, false);
+                                    onToggleWatched(item, false);
                                   }}
                                   aria-label={
-                                    inWl
-                                      ? `Retirer ${item.title} de À visionner prochainement`
-                                      : `Ajouter ${item.title} à visionner prochainement`
+                                    libWatched
+                                      ? `Vu : marquer ${item.title} comme non vu`
+                                      : `Non vu : marquer ${item.title} comme vu`
                                   }
-                                  className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center backdrop-blur-md border transition-all focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                    inWl
-                                      ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                                      : 'bg-[#090B10]/80 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
+                                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                    libWatched
+                                      ? 'bg-[#22C55E] border-white text-white'
+                                      : 'bg-[#EF4444] border-white text-white'
                                   }`}
                                 >
-                                  {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
+                                  {libWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
                                 </button>
-                              );
-                            })()}
-                            {onToggleWatched ? (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onToggleWatched(item, false);
-                                }}
-                                aria-label={
-                                  libWatched
-                                    ? `Vu : marquer ${item.title} comme non vu`
-                                    : `Non vu : marquer ${item.title} comme vu`
-                                }
-                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                  libWatched
-                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
-                                }`}
-                              >
-                                {libWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                              </button>
-                            ) : (
-                              <span
-                                className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
-                                  libWatched
-                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
-                                }`}
-                              >
-                                {libWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
+                              ) : (
+                                <span
+                                  className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
+                                    libWatched
+                                      ? 'bg-[#22C55E] border-white text-white'
+                                      : 'bg-[#EF4444] border-white text-white'
+                                  }`}
+                                >
+                                  {libWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {hasMoreMovies && (
+                        <div className="flex flex-wrap items-center gap-3 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => expandSectionLimit('non-series', nonSeriesLimit + TV_GRID_PAGE_SIZE)}
+                            className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvNonSeriesItems.length - visibleMovies.length)} ({tvNonSeriesItems.length - visibleMovies.length} restants)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => expandSectionLimit('non-series', tvNonSeriesItems.length)}
+                            className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            Tout afficher
+                          </button>
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
 
                 {/* Standalone Series Section */}
-                {tvSeriesGroups.length > 0 && (
-                  <section className="space-y-4">
-                    <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
-                      <Tv className="w-5 h-5 text-[#FB923C] self-center" />
-                      <span>Séries</span>
-                    </h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                      {tvSeriesGroups.map((grp) => {
-                        const item = grp.item;
-                        const sWatched = isSeriesItemWatched(catalog, item, progressMap);
-                        const sTitle = item.seriesName || item.title;
-                        return (
-                          <div
-                            key={`tv-series-${item.id}`}
-                            className="group relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50"
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTvDetail({
-                                  item,
-                                  seasonNumber: item.seasonNumber || 1,
-                                })
-                              }
-                              className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                {tvSeriesGroups.length > 0 && (() => {
+                  const seriesLimit = getSectionLimit('series');
+                  const visibleSeries = tvSeriesGroups.slice(0, seriesLimit);
+                  const hasMoreSeries = tvSeriesGroups.length > visibleSeries.length;
+                  return (
+                    <section className="space-y-4">
+                      <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
+                        <Tv className="w-5 h-5 text-[#FB923C] self-center" />
+                        <span>Séries</span>
+                        <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
+                          {tvSeriesGroups.length}
+                        </span>
+                      </h2>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
+                        {visibleSeries.map((grp) => {
+                          const item = grp.item;
+                          const sWatched = isSeriesCardWatchedFast(item);
+                          const sTitle = item.seriesName || item.title;
+                          return (
+                            <div
+                              key={`tv-series-${item.id}`}
+                              className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
                             >
-                              <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                {item.backdropUrl || item.posterUrl ? (
-                                  <img
-                                    src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
-                                    alt={sTitle}
-                                    loading="lazy"
-                                    decoding="async"
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                    <Tv className="w-10 h-10 text-[#FB923C]" />
-                                  </div>
-                                )}
-                              </div>
-                              <div className="p-4 space-y-1">
-                                <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                  {sTitle}
-                                </h3>
-                                <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                  {[
-                                    'Séries',
-                                    `${grp.seasonCount || 1} saison(s)`,
-                                    `${grp.episodeCount} ép.`,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ')}
-                                </p>
-                              </div>
-                            </button>
-                            {onToggleWatchlist && (() => {
-                              const inWl = isMediaInWatchlist(watchlist, item, true);
-                              return (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTvDetail({
+                                    item,
+                                    seasonNumber: item.seasonNumber || 1,
+                                  })
+                                }
+                                className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                              >
+                                <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                                  {item.backdropUrl || item.posterUrl ? (
+                                    <img
+                                      src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
+                                      alt={sTitle}
+                                      loading="lazy"
+                                      decoding="async"
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                                      <Tv className="w-10 h-10 text-[#FB923C]" />
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="p-4 space-y-1">
+                                  <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                                    {sTitle}
+                                  </h3>
+                                  <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                                    {[
+                                      'Séries',
+                                      `${grp.seasonCount || 1} saison(s)`,
+                                      `${grp.episodeCount} ép.`,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </p>
+                                </div>
+                              </button>
+                              {onToggleWatchlist && (() => {
+                                const inWl = isMediaInWatchlist(watchlist, item, true);
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onToggleWatchlist(item, true);
+                                    }}
+                                    aria-label={
+                                      inWl
+                                        ? `Retirer ${sTitle} de À visionner prochainement`
+                                        : `Ajouter ${sTitle} à visionner prochainement`
+                                    }
+                                    className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                      inWl
+                                        ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
+                                        : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
+                                    }`}
+                                  >
+                                    {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
+                                  </button>
+                                );
+                              })()}
+                              {onToggleWatched ? (
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    onToggleWatchlist(item, true);
+                                    onToggleWatched(item, true);
                                   }}
                                   aria-label={
-                                    inWl
-                                      ? `Retirer ${sTitle} de À visionner prochainement`
-                                      : `Ajouter ${sTitle} à visionner prochainement`
+                                    sWatched
+                                      ? `Vu : marquer la série ${sTitle} comme non vue`
+                                      : `Non vu : marquer la série ${sTitle} comme vue`
                                   }
-                                  className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center backdrop-blur-md border transition-all focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                    inWl
-                                      ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                                      : 'bg-[#090B10]/80 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
+                                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                    sWatched
+                                      ? 'bg-[#22C55E] border-white text-white'
+                                      : 'bg-[#EF4444] border-white text-white'
                                   }`}
                                 >
-                                  {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
+                                  {sWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
                                 </button>
-                              );
-                            })()}
-                            {onToggleWatched ? (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onToggleWatched(item, true);
-                                }}
-                                aria-label={
-                                  sWatched
-                                    ? `Vu : marquer la série ${sTitle} comme non vue`
-                                    : `Non vu : marquer la série ${sTitle} comme vue`
-                                }
-                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                  sWatched
-                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
-                                }`}
-                              >
-                                {sWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                              </button>
-                            ) : (
-                              <span
-                                className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
-                                  sWatched
-                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
-                                }`}
-                              >
-                                {sWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
+                              ) : (
+                                <span
+                                  className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
+                                    sWatched
+                                      ? 'bg-[#22C55E] border-white text-white'
+                                      : 'bg-[#EF4444] border-white text-white'
+                                  }`}
+                                >
+                                  {sWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {hasMoreSeries && (
+                        <div className="flex flex-wrap items-center gap-3 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => expandSectionLimit('series', seriesLimit + TV_GRID_PAGE_SIZE)}
+                            className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvSeriesGroups.length - visibleSeries.length)} ({tvSeriesGroups.length - visibleSeries.length} restants)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => expandSectionLimit('series', tvSeriesGroups.length)}
+                            className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            Tout afficher
+                          </button>
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
               </div>
             )}
           </div>
