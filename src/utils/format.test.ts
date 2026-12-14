@@ -144,3 +144,53 @@ test('monotonic timestamps, unsynced local detection, and server merge preserve 
   }
 });
 
+test('pre-indexed series, season, and collection lookups match direct scan helpers', async () => {
+  const {
+    buildSeriesWatchLookup,
+    buildWatchCollectionLookup,
+    isMediaInCollectionLookup,
+    isMediaInWatchlist,
+    isSeriesItemWatched,
+    isSeriesItemWatchedFromLookup,
+    isSeriesSeasonWatchedFromLookup,
+  } = await import('./format');
+
+  const s1e1 = { ...mediaItem('ep1', 'Séries', 'MonShow'), seasonNumber: 1, episodeNumber: 1 };
+  const s1e2 = { ...mediaItem('ep2', 'Séries', 'MonShow'), seasonNumber: 1, episodeNumber: 2 };
+  const s2e1 = { ...mediaItem('ep3', 'Séries', 'MonShow'), seasonNumber: 2, episodeNumber: 1 };
+  const film = mediaItem('film-same', 'Film', 'MonShow');
+  const catalog = [s1e1, s1e2, s2e1, film];
+
+  const progressMap = {
+    ep1: { mediaId: 'ep1', positionSec: 120, durationSec: 120, updatedAt: 1, watched: true },
+    ep2: { mediaId: 'ep2', positionSec: 120, durationSec: 120, updatedAt: 2, watched: true },
+    ep3: { mediaId: 'ep3', positionSec: 20, durationSec: 120, updatedAt: 3, watched: false },
+  };
+
+  const watchLookup = buildSeriesWatchLookup(catalog, progressMap);
+  assert.equal(
+    isSeriesItemWatchedFromLookup(watchLookup, s1e1, progressMap),
+    isSeriesItemWatched(catalog, s1e1, progressMap)
+  );
+  assert.equal(isSeriesItemWatchedFromLookup(watchLookup, s1e1, progressMap), false);
+  assert.equal(isSeriesSeasonWatchedFromLookup(watchLookup, s1e1, 1, progressMap), true);
+  assert.equal(isSeriesSeasonWatchedFromLookup(watchLookup, s2e1, 2, progressMap), false);
+
+  const watchlist = [
+    { mediaId: 'ep1', seriesName: 'monshow', addedAt: 10, title: 'MonShow', category: 'Séries' as const },
+    { mediaId: 'other-film', addedAt: 11, title: 'Other', category: 'Film' as const },
+  ];
+  const wlLookup = buildWatchCollectionLookup(watchlist);
+  assert.equal(
+    isMediaInCollectionLookup(wlLookup, s1e2, true),
+    isMediaInWatchlist(watchlist, s1e2, true)
+  );
+  assert.equal(isMediaInCollectionLookup(wlLookup, s1e2, true), true);
+  assert.equal(
+    isMediaInCollectionLookup(wlLookup, film, false),
+    isMediaInWatchlist(watchlist, film, false)
+  );
+  assert.equal(isMediaInCollectionLookup(wlLookup, film, false), false);
+});
+
+

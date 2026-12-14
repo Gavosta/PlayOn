@@ -1,6 +1,9 @@
 import {
   lazy,
+  startTransition,
   Suspense,
+  useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -55,6 +58,8 @@ import { getPlayOnServerOrigin } from './utils/clientVersion';
 import { handleTvVerticalKeyDown } from './utils/tvRemoteNavigation';
 
 import {
+  buildSeriesWatchLookup,
+  buildWatchCollectionLookup,
   clearAllWatchProgress,
   formatSeriesEpisodeLabel,
   getActiveProgressAccountId,
@@ -67,9 +72,12 @@ import {
   getSeriesEpisodesForItem,
   getUnsyncedLocalProgressEntries,
   getWatchlist,
+  isMediaInCollectionLookup,
   isMediaInFavorites,
   isMediaInWatchlist,
   isSeriesItemWatched,
+  isSeriesItemWatchedFromLookup,
+  isSeriesSeasonWatchedFromLookup,
   isWatchEntryCompleted,
   mergeServerProgressMap,
   removeWatchedFromWatchlist,
@@ -191,16 +199,6 @@ function AppChunkFallback({ label = 'Chargement…' }: { label?: string }) {
       />
       {label}
     </div>
-  );
-}
-
-function DeferredMediaPosterCard(props: ComponentProps<typeof LazyMediaPosterCard>) {
-  return (
-    <Suspense
-      fallback={<div aria-hidden="true" className="aspect-[2/3] rounded-xl bg-[#11151E] animate-pulse" />}
-    >
-      <LazyMediaPosterCard {...props} />
-    </Suspense>
   );
 }
 
@@ -408,11 +406,14 @@ export default function App() {
 
   const homeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedCategory, setSelectedCategory] = useState<FilterTab>('Tous');
   const [selectedShelf, setSelectedShelf] = useState<LibraryShelf | null>(null);
   const [selectedYear, setSelectedYear] = useState<string>('Toutes');
   const [selectedActor, setSelectedActor] = useState<string>('Tous');
   const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
+  const [filteredVisibleLimit, setFilteredVisibleLimit] = useState(48);
+  const filteredLoadMoreRef = useRef<HTMLDivElement | null>(null);
   const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
   const [launchShuffleSeed, setLaunchShuffleSeed] = useState<number>(() =>
     createRandomShuffleSeed()
@@ -516,10 +517,25 @@ export default function App() {
     getFavorites(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
 
-  const openFamilyModal = (tab: 'profiles' | 'history' = 'profiles') => {
+  const watchlistRef = useRef(watchlist);
+  watchlistRef.current = watchlist;
+  const favoritesRef = useRef(favorites);
+  favoritesRef.current = favorites;
+  const activeProfileIdRef = useRef(activeProfileId);
+  activeProfileIdRef.current = activeProfileId;
+  const authTokenRef = useRef(authToken);
+  authTokenRef.current = authToken;
+  const authUserIdRef = useRef(authState.user?.id);
+  authUserIdRef.current = authState.user?.id;
+  const followedContentKeysRef = useRef(followedContentKeys);
+  followedContentKeysRef.current = followedContentKeys;
+  const libraryNotificationsRef = useRef(libraryNotifications);
+  libraryNotificationsRef.current = libraryNotifications;
+
+  const openFamilyModal = useCallback((tab: 'profiles' | 'history' = 'profiles') => {
     setFamilyModalTab(tab);
     setFamilyModalOpen(true);
-  };
+  }, []);
 
   const refreshVault = async () => {
     try {
@@ -530,7 +546,7 @@ export default function App() {
     }
   };
 
-  const refreshUpdates = async (force = false) => {
+  const refreshUpdates = useCallback(async (force = false) => {
     try {
       const res = await fetch(`/api/updates/check${force ? '?force=1' : ''}`, {
         cache: 'no-store',
@@ -541,7 +557,7 @@ export default function App() {
     } catch {
       // Ignore offline
     }
-  };
+  }, []);
 
   const refreshFamilyProfiles = async (
     tokenOverride?: string | null,
@@ -696,20 +712,23 @@ export default function App() {
     ]);
   };
 
-  const handleClearWatchProgress = async (mediaId: string) => {
-    removeWatchProgress(mediaId, activeProfileId, authState.user?.id);
+  const handleClearWatchProgress = useCallback(async (mediaId: string) => {
+    const profileId = activeProfileIdRef.current;
+    const accountId = authUserIdRef.current;
+    const token = authTokenRef.current;
+    removeWatchProgress(mediaId, profileId, accountId);
     setProgressMap((prev) => {
       const next = { ...prev };
       delete next[mediaId];
       return next;
     });
     const headers: Record<string, string> = {};
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    if (token) headers.Authorization = `Bearer ${token}`;
     await fetch(
-      `/api/progress?profileId=${encodeURIComponent(activeProfileId)}&mediaId=${encodeURIComponent(mediaId)}`,
+      `/api/progress?profileId=${encodeURIComponent(profileId)}&mediaId=${encodeURIComponent(mediaId)}`,
       { method: 'DELETE', headers, credentials: 'include' }
     ).catch(() => {});
-  };
+  }, []);
 
   const handleClearAllWatchProgress = async () => {
     clearAllWatchProgress(activeProfileId, authState.user?.id);
@@ -980,6 +999,34 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (loadingCatalog || typeof window === 'undefined') return;
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (conn?.saveData) return;
+
+    const preloadChunks = () => {
+      void import('./components/MediaDetailView');
+      void import('./components/UpdateModal');
+      void import('./components/FamilySpaceModal');
+      if (appMode !== 'tv') {
+        void import('./components/NetworkPrivacyView');
+        void import('./components/CastView');
+        void import('./components/DownloadsView');
+      }
+    };
+
+    const winWithIdle = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof winWithIdle.requestIdleCallback === 'function') {
+      const idleId = winWithIdle.requestIdleCallback(preloadChunks, { timeout: 2200 });
+      return () => winWithIdle.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(preloadChunks, 1200);
+    return () => window.clearTimeout(timer);
+  }, [loadingCatalog, appMode]);
+
+  useEffect(() => {
     if (!authChecked) return;
     if (authState.requireAuthForMedia && !authState.user) {
       setLibraryNotifications([]);
@@ -1198,6 +1245,10 @@ export default function App() {
     Boolean(privacy?.allowOfflineDownloads) && clientPermissions.canDownloadOffline;
   const effectiveDisableHistory =
     Boolean(privacy?.disableHistory) || !clientPermissions.canViewHistory;
+  const effectiveDisableHistoryRef = useRef(effectiveDisableHistory);
+  effectiveDisableHistoryRef.current = effectiveDisableHistory;
+  const canWatchMediaRef = useRef(clientPermissions.canWatchMedia);
+  canWatchMediaRef.current = clientPermissions.canWatchMedia;
 
   useEffect(() => {
     if (activeTab === 'discover' && !clientPermissions.canSeeDiscover) {
@@ -1212,14 +1263,15 @@ export default function App() {
     [vaultEntries]
   );
 
-  const fetchStreamTicket = async (mediaId: string): Promise<string | null> => {
-    if (!authToken) return null;
+  const fetchStreamTicket = useCallback(async (mediaId: string): Promise<string | null> => {
+    const token = authTokenRef.current;
+    if (!token) return null;
     try {
       const device = getClientDeviceMeta();
       const res = await fetch(`/api/media/${encodeURIComponent(mediaId)}/stream-ticket`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${authToken}`,
+          Authorization: `Bearer ${token}`,
           'x-device-id': device.deviceId,
           'x-device-name': device.deviceName,
         },
@@ -1230,13 +1282,13 @@ export default function App() {
     } catch {
       return null;
     }
-  };
+  }, []);
 
-  const openMediaPlayer = async (
+  const openMediaPlayer = useCallback(async (
     item: MediaItem,
     trailerOrOpts: boolean | { trailer?: boolean; startFromBeginning?: boolean } = false
   ) => {
-    if (!clientPermissions.canWatchMedia) {
+    if (!canWatchMediaRef.current) {
       setPermissionNotice(
         'La lecture média est désactivée pour votre compte par l’administrateur.'
       );
@@ -1244,29 +1296,30 @@ export default function App() {
     }
     const opts =
       typeof trailerOrOpts === 'boolean' ? { trailer: trailerOrOpts } : trailerOrOpts;
+    const hasToken = Boolean(authTokenRef.current);
     setPermissionNotice('');
     setPlayTrailerInitial(Boolean(opts.trailer));
     setPlayStartFromBeginning(Boolean(opts.startFromBeginning));
     setPlayingMedia(item);
     setPlayingTicket(null);
-    setPlayingTicketLoading(Boolean(authToken));
+    setPlayingTicketLoading(hasToken);
     const ticket = await fetchStreamTicket(item.id);
     setPlayingTicket(ticket);
     setPlayingTicketLoading(false);
-  };
+  }, [fetchStreamTicket]);
 
-  const openMediaDetail = (item: MediaItem, seasonNumber?: number) => {
-    setActiveCollectionId(null);
-    setDetailContext({
-      mediaId: item.id,
-      seasonNumber:
-        seasonNumber ?? (isSeriesCatalogEntry(item) ? item.seasonNumber || 1 : undefined),
+  const openMediaDetail = useCallback((item: MediaItem, seasonNumber?: number) => {
+    startTransition(() => {
+      setActiveCollectionId(null);
+      setDetailContext({
+        mediaId: item.id,
+        seasonNumber:
+          seasonNumber ?? (isSeriesCatalogEntry(item) ? item.seasonNumber || 1 : undefined),
+      });
+      setActiveTab((prev) => (prev !== 'home' ? 'home' : prev));
     });
-    if (activeTab !== 'home') {
-      setActiveTab('home');
-    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  }, []);
 
   const handleStopPlayer = (stoppedMedia: MediaItem) => {
     if (watchParty) {
@@ -1762,63 +1815,32 @@ export default function App() {
     selectedShelf?.filterKind === 'recent-series' ||
     selectedShelf?.filterKind === 'recent-seasons';
 
-  const filteredCatalog = useMemo(() => {
+  const isFilteredViewActive =
+    Boolean(deferredSearchQuery.trim()) ||
+    Boolean(selectedShelf) ||
+    selectedCategory !== 'Tous' ||
+    selectedYear !== 'Toutes' ||
+    selectedActor !== 'Tous' ||
+    (isAdmin && !isSeriesLibraryView && selectedProvenance !== 'Toutes');
+
+  const watchlistLookup = useMemo(() => buildWatchCollectionLookup(watchlist), [watchlist]);
+  const favoritesLookup = useMemo(() => buildWatchCollectionLookup(favorites), [favorites]);
+  const seriesWatchLookup = useMemo(
+    () => (isFilteredViewActive ? buildSeriesWatchLookup(catalog, progressMap) : null),
+    [catalog, isFilteredViewActive, progressMap]
+  );
+
+  const indexedSearchableMedia = useMemo(() => {
     const normalize = (value?: string | number | null) =>
       String(value || '')
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase();
-
-    const tokens = normalize(searchQuery).trim().split(/\s+/).filter(Boolean);
-
-    return allSearchableMedia.filter((item) => {
+    return allSearchableMedia.map((item) => {
+      const actors = getMediaActors(item);
+      const actorsLower = actors.map((actor) => actor.toLowerCase());
       const isSeries = isSeriesCatalogEntry(item);
-      const catOk =
-        selectedCategory === 'Tous' ||
-        (selectedCategory === 'Favoris'
-          ? isMediaInFavorites(favorites, item, isSeries)
-          : selectedCategory === 'Hors-ligne (App)'
-            ? vaultIdSet.has(item.id)
-            : selectedCategory === 'Films & Médias'
-              ? !isSeries
-              : selectedCategory === 'Séries'
-                ? isSeries
-                : !isSeries && item.category === selectedCategory);
-      if (!catOk) return false;
-      if (selectedShelf) {
-        if (
-          selectedShelf.filterKind === 'recent-films' ||
-          selectedShelf.filterKind === 'recent-series' ||
-          selectedShelf.filterKind === 'recent-seasons' ||
-          selectedShelf.filterKind === 'all-series'
-        ) {
-          if (!selectedShelf.itemIds?.includes(item.id)) return false;
-        } else {
-          const isSeries = isSeriesCatalogEntry(item);
-          const itemCat = isSeries ? 'Séries' : item.category || 'Film';
-          if (itemCat !== selectedShelf.category) return false;
-          if (getPrimaryShelfGenre(item) !== selectedShelf.genre) return false;
-        }
-      }
-      if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
-        return false;
-      }
-      const itemActors = getMediaActors(item);
-      if (
-        selectedActor !== 'Tous' &&
-        !itemActors.some((actor) => actor.toLowerCase() === selectedActor.toLowerCase())
-      ) {
-        return false;
-      }
-      if (
-        isAdmin &&
-        !isSeriesLibraryView &&
-        selectedProvenance !== 'Toutes' &&
-        getProvenanceLabel(item) !== selectedProvenance
-      ) {
-        return false;
-      }
-      if (tokens.length === 0) return true;
+      const provenanceLabel = isAdmin ? getProvenanceLabel(item) : '';
       const haystack = normalize(
         [
           item.title,
@@ -1830,7 +1852,7 @@ export default function App() {
                 getMediaFolderBreadcrumb(item),
                 item.sourcePath,
                 item.sourceLabel,
-                getProvenanceLabel(item),
+                provenanceLabel,
               ]
             : []),
           item.mediaKind,
@@ -1840,28 +1862,106 @@ export default function App() {
           item.filename,
           item.seriesName,
           item.artistName,
-          ...itemActors,
+          ...actors,
           formatSeriesEpisodeLabel(item),
         ].join(' ')
       );
-      return tokens.every((token) => haystack.includes(token));
+      return {
+        item,
+        isSeries,
+        actorsLower,
+        provenanceLabel,
+        haystack,
+      };
     });
+  }, [allSearchableMedia, isAdmin]);
+
+  const selectedShelfItemIdSet = useMemo(
+    () => (selectedShelf?.itemIds ? new Set(selectedShelf.itemIds) : null),
+    [selectedShelf]
+  );
+
+  const filteredCatalog = useMemo(() => {
+    if (!isFilteredViewActive) return [];
+
+    const tokens = deferredSearchQuery
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+    const selectedActorLower = selectedActor !== 'Tous' ? selectedActor.toLowerCase() : '';
+
+    const results: MediaItem[] = [];
+    for (const entry of indexedSearchableMedia) {
+      const { item, isSeries, actorsLower, provenanceLabel, haystack } = entry;
+      const catOk =
+        selectedCategory === 'Tous' ||
+        (selectedCategory === 'Favoris'
+          ? isMediaInCollectionLookup(favoritesLookup, item, isSeries)
+          : selectedCategory === 'Hors-ligne (App)'
+            ? vaultIdSet.has(item.id)
+            : selectedCategory === 'Films & Médias'
+              ? !isSeries
+              : selectedCategory === 'Séries'
+                ? isSeries
+                : !isSeries && item.category === selectedCategory);
+      if (!catOk) continue;
+
+      if (selectedShelf) {
+        if (
+          selectedShelf.filterKind === 'recent-films' ||
+          selectedShelf.filterKind === 'recent-series' ||
+          selectedShelf.filterKind === 'recent-seasons' ||
+          selectedShelf.filterKind === 'all-series'
+        ) {
+          if (!selectedShelfItemIdSet?.has(item.id)) continue;
+        } else {
+          const itemCat = isSeries ? 'Séries' : item.category || 'Film';
+          if (itemCat !== selectedShelf.category) continue;
+          if (getPrimaryShelfGenre(item) !== selectedShelf.genre) continue;
+        }
+      }
+      if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
+        continue;
+      }
+      if (selectedActorLower && !actorsLower.includes(selectedActorLower)) {
+        continue;
+      }
+      if (
+        isAdmin &&
+        !isSeriesLibraryView &&
+        selectedProvenance !== 'Toutes' &&
+        provenanceLabel !== selectedProvenance
+      ) {
+        continue;
+      }
+      if (tokens.length > 0 && !tokens.every((token) => haystack.includes(token))) {
+        continue;
+      }
+      results.push(item);
+    }
+    return results;
   }, [
-    allSearchableMedia,
-    vaultIdSet,
-    favorites,
+    deferredSearchQuery,
+    favoritesLookup,
+    indexedSearchableMedia,
     isAdmin,
+    isFilteredViewActive,
     isSeriesLibraryView,
-    searchQuery,
-    selectedCategory,
-    selectedShelf,
-    selectedYear,
     selectedActor,
+    selectedCategory,
     selectedProvenance,
+    selectedShelf,
+    selectedShelfItemIdSet,
+    selectedYear,
+    vaultIdSet,
   ]);
 
   const filteredDisplayGroups = useMemo(() => {
-    if (selectedShelf?.filterKind === 'recent-seasons' && !searchQuery.trim()) {
+    if (!isFilteredViewActive || filteredCatalog.length === 0) return [];
+    if (selectedShelf?.filterKind === 'recent-seasons' && !deferredSearchQuery.trim()) {
       const visibleIds = new Set(filteredCatalog.map((item) => item.id));
       const seasonGroups: Array<{
         item: MediaItem;
@@ -1897,7 +1997,7 @@ export default function App() {
     }
 
     const grouped = groupCatalogSeriesForDisplay(filteredCatalog, progressMap);
-    if (selectedShelf && !searchQuery.trim()) {
+    if (selectedShelf && !deferredSearchQuery.trim()) {
       const orderById = new Map<string, number>();
       const orderBySeries = new Map<string, number>();
       const shelfYearBySeries = new Map<string, number>();
@@ -1951,7 +2051,7 @@ export default function App() {
       }
       return ordered;
     }
-    if (selectedCategory === 'Séries' && !searchQuery.trim()) {
+    if (selectedCategory === 'Séries' && !deferredSearchQuery.trim()) {
       const canonical = [...grouped].sort((a, b) =>
         (a.item.seriesName || a.item.title).localeCompare(
           b.item.seriesName || b.item.title,
@@ -1966,23 +2066,56 @@ export default function App() {
     }
     return grouped;
   }, [
+    deferredSearchQuery,
     filteredCatalog,
+    isFilteredViewActive,
     libraryShuffleSeed,
     progressMap,
-    searchQuery,
     selectedCategory,
     selectedShelf,
   ]);
 
   useEffect(() => {
-    if (filteredDisplayGroups.length === 0) return;
+    setFilteredVisibleLimit(48);
+  }, [
+    deferredSearchQuery,
+    selectedCategory,
+    selectedShelf,
+    selectedYear,
+    selectedActor,
+    selectedProvenance,
+  ]);
+
+  useEffect(() => {
+    if (!isFilteredViewActive || filteredDisplayGroups.length <= filteredVisibleLimit) return;
+    const node = filteredLoadMoreRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          startTransition(() => {
+            setFilteredVisibleLimit((prev) =>
+              Math.min(filteredDisplayGroups.length, prev + 48)
+            );
+          });
+        }
+      },
+      { rootMargin: '600px 0px', threshold: 0 }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [filteredDisplayGroups.length, filteredVisibleLimit, isFilteredViewActive]);
+
+  useEffect(() => {
+    if (!isFilteredViewActive || filteredDisplayGroups.length === 0) return;
     const urls = filteredDisplayGroups
+      .slice(0, Math.min(48, filteredVisibleLimit))
       .map((group) => getFastCoverUrl(group.item.posterUrl || group.item.backdropUrl, 'thumb'))
       .filter(Boolean);
     if (urls.length > 0) {
       warmCoverUrls(urls, 48);
     }
-  }, [filteredDisplayGroups]);
+  }, [filteredDisplayGroups, filteredVisibleLimit, isFilteredViewActive]);
 
   const mediaCollections = useMemo(
     () => buildMediaCollections(catalog, progressMap),
@@ -2381,11 +2514,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setDetailContext(null);
-                setActiveCollectionId(null);
-                setSelectedShelf(null);
-                setSelectedCategory('Tous');
-                setActiveTab('home');
+                startTransition(() => {
+                  setDetailContext(null);
+                  setActiveCollectionId(null);
+                  setSelectedShelf(null);
+                  setSelectedCategory('Tous');
+                  setActiveTab('home');
+                });
               }}
               className="whitespace-nowrap shrink-0 cursor-pointer"
               aria-label="PlayOn Accueil"
@@ -2411,13 +2546,15 @@ export default function App() {
                     key={tab}
                     type="button"
                     onClick={() => {
-                      if (tab === 'home') {
-                        setDetailContext(null);
-                        setActiveCollectionId(null);
-                        setSelectedShelf(null);
-                        setSelectedCategory('Tous');
-                      }
-                      setActiveTab(tab);
+                      startTransition(() => {
+                        if (tab === 'home') {
+                          setDetailContext(null);
+                          setActiveCollectionId(null);
+                          setSelectedShelf(null);
+                          setSelectedCategory('Tous');
+                        }
+                        setActiveTab(tab);
+                      });
                     }}
                     className={`relative py-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
@@ -2446,8 +2583,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setSelectedCategory('Hors-ligne (App)');
-                  setActiveTab('home');
+                  startTransition(() => {
+                    setSelectedCategory('Hors-ligne (App)');
+                    setActiveTab('home');
+                  });
                 }}
                 aria-label="Coffre hors-ligne"
                 title={`Coffre hors-ligne (${vaultEntries.length})`}
@@ -2682,11 +2821,13 @@ export default function App() {
                               value={searchQuery}
                               onChange={(e) => {
                                 const nextVal = e.target.value;
-                                setDetailContext(null);
-                                if (!searchQuery.trim() && nextVal.trim() && selectedCategory === 'Hors-ligne (App)') {
-                                  setSelectedCategory('Tous');
-                                }
                                 setSearchQuery(nextVal);
+                                startTransition(() => {
+                                  setDetailContext(null);
+                                  if (!searchQuery.trim() && nextVal.trim() && selectedCategory === 'Hors-ligne (App)') {
+                                    setSelectedCategory('Tous');
+                                  }
+                                });
                               }}
                               placeholder={
                                 isAdmin
@@ -2697,7 +2838,7 @@ export default function App() {
                               className="w-full pl-10 pr-16 py-2.5 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs sm:text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]/75 transition-colors min-h-[42px]"
                             />
                             <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-                              {searchQuery.trim() && (
+                              {deferredSearchQuery.trim() && (
                                 <span className="text-[11px] font-mono tabular-nums text-[#FDBA74]">
                                   {filteredDisplayGroups.length}
                                 </span>
@@ -2720,8 +2861,11 @@ export default function App() {
                               aria-label="Filtrer par année"
                               value={selectedYear}
                               onChange={(e) => {
-                                setDetailContext(null);
-                                setSelectedYear(e.target.value);
+                                const nextYear = e.target.value;
+                                startTransition(() => {
+                                  setDetailContext(null);
+                                  setSelectedYear(nextYear);
+                                });
                               }}
                               className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px]"
                             >
@@ -2737,8 +2881,11 @@ export default function App() {
                               aria-label="Filtrer par acteur"
                               value={selectedActor}
                               onChange={(e) => {
-                                setDetailContext(null);
-                                setSelectedActor(e.target.value);
+                                const nextActor = e.target.value;
+                                startTransition(() => {
+                                  setDetailContext(null);
+                                  setSelectedActor(nextActor);
+                                });
                               }}
                               className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[180px]"
                             >
@@ -2762,11 +2909,13 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   setSearchQuery('');
-                                  setSelectedCategory('Tous');
-                                  setSelectedShelf(null);
-                                  setSelectedYear('Toutes');
-                                  setSelectedActor('Tous');
-                                  setSelectedProvenance('Toutes');
+                                  startTransition(() => {
+                                    setSelectedCategory('Tous');
+                                    setSelectedShelf(null);
+                                    setSelectedYear('Toutes');
+                                    setSelectedActor('Tous');
+                                    setSelectedProvenance('Toutes');
+                                  });
                                 }}
                                 title="Réinitialiser les filtres"
                                 className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
@@ -2780,12 +2929,7 @@ export default function App() {
                       </div>
                     </section>
 
-                    {(Boolean(searchQuery.trim()) ||
-                      Boolean(selectedShelf) ||
-                      selectedCategory !== 'Tous' ||
-                      selectedYear !== 'Toutes' ||
-                      selectedActor !== 'Tous' ||
-                      (isAdmin && !isSeriesLibraryView && selectedProvenance !== 'Toutes')) ? (
+                    {isFilteredViewActive ? (
                       <>
                         <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-white/[0.07] pb-3">
                           <div className="space-y-1">
@@ -2872,135 +3016,158 @@ export default function App() {
                             </p>
                           </div>
                         ) : (
-                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
-                            {filteredDisplayGroups.map((group, idx) => {
-                              const item = group.item;
-                              const isGroupedSeries = group.isGroupedSeries;
-                              const groupSeasonNumber =
-                                'seasonNumber' in group && typeof group.seasonNumber === 'number'
-                                  ? group.seasonNumber
-                                  : undefined;
-                              const matchedSeasonEntry =
-                                selectedShelf?.filterKind === 'recent-seasons'
-                                  ? selectedShelf.entries.find(
-                                      (e) =>
-                                        (e.item.id === item.id ||
-                                          normalizeSeriesKey(
-                                            e.item.seriesName || extractSeriesBaseName(e.item)
-                                          ) ===
-                                            normalizeSeriesKey(
-                                              item.seriesName || extractSeriesBaseName(item)
-                                            )) &&
-                                        (!groupSeasonNumber || e.seasonNumber === groupSeasonNumber)
-                                    )
-                                  : undefined;
-                              const inVault = vaultIdSet.has(item.id);
-                              const dlProgress = downloadingIds[item.id];
-                              const isWatched = isGroupedSeries
-                                ? isSeriesItemWatched(catalog, item, progressMap)
-                                : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                          <>
+                            <Suspense fallback={<AppChunkFallback label="Chargement du catalogue…" />}>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
+                                {filteredDisplayGroups.slice(0, filteredVisibleLimit).map((group, idx) => {
+                                  const item = group.item;
+                                  const isGroupedSeries = group.isGroupedSeries;
+                                  const groupSeasonNumber =
+                                    'seasonNumber' in group && typeof group.seasonNumber === 'number'
+                                      ? group.seasonNumber
+                                      : undefined;
+                                  const matchedSeasonEntry =
+                                    selectedShelf?.filterKind === 'recent-seasons'
+                                      ? selectedShelf.entries.find(
+                                          (e) =>
+                                            (e.item.id === item.id ||
+                                              normalizeSeriesKey(
+                                                e.item.seriesName || extractSeriesBaseName(e.item)
+                                              ) ===
+                                                normalizeSeriesKey(
+                                                  item.seriesName || extractSeriesBaseName(item)
+                                                )) &&
+                                            (!groupSeasonNumber || e.seasonNumber === groupSeasonNumber)
+                                        )
+                                      : undefined;
+                                  const cardItem = matchedSeasonEntry?.item || item;
+                                  const inVault = vaultIdSet.has(item.id);
+                                  const dlProgress = downloadingIds[item.id];
+                                  const isSeasonSpotlight = Boolean(matchedSeasonEntry?.seasonNumber);
+                                  const isSeriesAction = isGroupedSeries || isSeasonSpotlight;
+                                  const isWatched =
+                                    isSeasonSpotlight && seriesWatchLookup
+                                      ? isSeriesSeasonWatchedFromLookup(
+                                          seriesWatchLookup,
+                                          cardItem,
+                                          matchedSeasonEntry!.seasonNumber!,
+                                          progressMap
+                                        )
+                                      : isGroupedSeries && seriesWatchLookup
+                                        ? isSeriesItemWatchedFromLookup(seriesWatchLookup, item, progressMap)
+                                        : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
 
-                              return (
-                                <div
-                                  key={`lib-filtered-${isGroupedSeries ? `series-${item.seriesName || item.id}-${groupSeasonNumber || 'all'}` : item.id}`}
-                                  className="flex flex-col space-y-1.5"
-                                >
-                                  <DeferredMediaPosterCard
-                                    item={matchedSeasonEntry?.item || item}
-                                    fluidWidth
-                                    inVault={inVault}
-                                    savedSec={
-                                      effectiveDisableHistory ? 0 : progressMap[item.id]?.positionSec || 0
-                                    }
-                                    durationSec={progressMap[item.id]?.durationSec || 0}
-                                    isWatched={isWatched}
-                                    inWatchlist={isMediaInWatchlist(watchlist, item, isGroupedSeries)}
-                                    isFavorite={isMediaInFavorites(favorites, item, isGroupedSeries)}
-                                    priority={idx < 12}
-                                    seriesGroup={isGroupedSeries ? group : undefined}
-                                    seasonSpotlight={
-                                      matchedSeasonEntry?.seasonNumber
-                                        ? {
-                                            seasonNumber: matchedSeasonEntry.seasonNumber,
-                                            episodeCount:
-                                              matchedSeasonEntry.seasonEpisodeCount ||
-                                              group.episodeCount ||
-                                              1,
-                                          }
-                                        : undefined
-                                    }
-                                    onClick={() =>
-                                      openMediaDetail(
-                                        matchedSeasonEntry?.item || item,
-                                        matchedSeasonEntry?.seasonNumber
-                                      )
-                                    }
-                                    onToggleWatched={() =>
-                                      handleToggleWatched(item, isGroupedSeries)
-                                    }
-                                    onToggleWatchlist={() =>
-                                      handleToggleWatchlist(item, isGroupedSeries)
-                                    }
-                                    onToggleFavorite={() =>
-                                      handleToggleFavorite(item, isGroupedSeries)
-                                    }
-                                  />
+                                  return (
+                                    <div
+                                      key={`lib-filtered-${isGroupedSeries ? `series-${item.seriesName || item.id}-${groupSeasonNumber || 'all'}` : item.id}`}
+                                      className="flex flex-col space-y-1.5"
+                                    >
+                                      <LazyMediaPosterCard
+                                        item={cardItem}
+                                        fluidWidth
+                                        inVault={inVault}
+                                        savedSec={
+                                          effectiveDisableHistory ? 0 : progressMap[item.id]?.positionSec || 0
+                                        }
+                                        durationSec={progressMap[item.id]?.durationSec || 0}
+                                        isWatched={isWatched}
+                                        inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, isSeriesAction)}
+                                        isFavorite={isMediaInCollectionLookup(favoritesLookup, item, isSeriesAction)}
+                                        priority={idx < 12}
+                                        seriesGroup={isGroupedSeries ? group : undefined}
+                                        actionAsSeriesGroup={isSeriesAction}
+                                        seasonSpotlight={
+                                          matchedSeasonEntry?.seasonNumber
+                                            ? {
+                                                seasonNumber: matchedSeasonEntry.seasonNumber,
+                                                episodeCount:
+                                                  matchedSeasonEntry.seasonEpisodeCount ||
+                                                  group.episodeCount ||
+                                                  1,
+                                              }
+                                            : undefined
+                                        }
+                                        onSelectItem={openMediaDetail}
+                                        onToggleWatchedItem={handleToggleWatched}
+                                        onToggleWatchlistItem={handleToggleWatchlist}
+                                        onToggleFavoriteItem={handleToggleFavorite}
+                                      />
 
-                                  {!isGroupedSeries && (isAdmin || inVault || effectiveAllowOffline) && (
-                                    <div className="flex items-center gap-1.5 px-0.5">
-                                      {inVault ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleRemoveFromVault(item.id)}
-                                          title="Supprimer du coffre hors-ligne"
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#171C28] text-[10px] text-[#22C55E] hover:text-[#EF4444] cursor-pointer"
-                                        >
-                                          <Lock className="w-2.5 h-2.5" />
-                                          <span>Hors-ligne</span>
-                                        </button>
-                                      ) : effectiveAllowOffline ? (
-                                        <button
-                                          type="button"
-                                          disabled={dlProgress !== undefined}
-                                          onClick={() => handleSaveToVault(item)}
-                                          title="Télécharger chiffré dans l'app"
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#171C28] text-[10px] text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer disabled:opacity-50"
-                                        >
-                                          <Download className="w-2.5 h-2.5" />
-                                          <span>
-                                            {dlProgress !== undefined ? `${dlProgress}%` : 'Coffre'}
-                                          </span>
-                                        </button>
-                                      ) : null}
+                                      {!isGroupedSeries && (isAdmin || inVault || effectiveAllowOffline) && (
+                                        <div className="flex items-center gap-1.5 px-0.5">
+                                          {inVault ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleRemoveFromVault(item.id)}
+                                              title="Supprimer du coffre hors-ligne"
+                                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#171C28] text-[10px] text-[#22C55E] hover:text-[#EF4444] cursor-pointer"
+                                            >
+                                              <Lock className="w-2.5 h-2.5" />
+                                              <span>Hors-ligne</span>
+                                            </button>
+                                          ) : effectiveAllowOffline ? (
+                                            <button
+                                              type="button"
+                                              disabled={dlProgress !== undefined}
+                                              onClick={() => handleSaveToVault(item)}
+                                              title="Télécharger chiffré dans l'app"
+                                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#171C28] text-[10px] text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer disabled:opacity-50"
+                                            >
+                                              <Download className="w-2.5 h-2.5" />
+                                              <span>
+                                                {dlProgress !== undefined ? `${dlProgress}%` : 'Coffre'}
+                                              </span>
+                                            </button>
+                                          ) : null}
 
-                                      {isAdmin && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setEditingMedia(item)}
-                                          aria-label={`Modifier ${item.title}`}
-                                          title="Modifier titre, cover art, bannière"
-                                          className="p-1 rounded-md text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer"
-                                        >
-                                          <Pencil className="w-3 h-3" />
-                                        </button>
-                                      )}
+                                          {isAdmin && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingMedia(item)}
+                                              aria-label={`Modifier ${item.title}`}
+                                              title="Modifier titre, cover art, bannière"
+                                              className="p-1 rounded-md text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                            </button>
+                                          )}
 
-                                      {isAdmin && !item.isSample && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDeleteMedia(item)}
-                                          aria-label={`Retirer ${item.title}`}
-                                          className="p-1 rounded-md text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                                        >
-                                          <Trash2 className="w-3 h-3" />
-                                        </button>
+                                          {isAdmin && !item.isSample && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDeleteMedia(item)}
+                                              aria-label={`Retirer ${item.title}`}
+                                              className="p-1 rounded-md text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </div>
                                       )}
                                     </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
+                                  );
+                                })}
+                              </div>
+                            </Suspense>
+
+                            {filteredDisplayGroups.length > filteredVisibleLimit && (
+                              <div ref={filteredLoadMoreRef} className="flex justify-center pt-4">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    startTransition(() => {
+                                      setFilteredVisibleLimit((prev) =>
+                                        Math.min(filteredDisplayGroups.length, prev + 48)
+                                      );
+                                    })
+                                  }
+                                  className="px-4 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer"
+                                >
+                                  Afficher plus ({filteredDisplayGroups.length - filteredVisibleLimit} restants)
+                                </button>
+                              </div>
+                            )}
+                          </>
                         )}
                       </>
                     ) : (
@@ -3021,58 +3188,22 @@ export default function App() {
                           onMarkNotificationsRead={handleMarkNotificationsRead}
                           onDismissNotification={handleDismissNotification}
                           onNotificationAction={handleNotificationPermissionAction}
-                          onDismissNotificationBanner={() => setNotificationPromptState(null)}
-                          onOpenNotification={(mediaId) => {
-                            const item = catalog.find((entry) => entry.id === mediaId);
-                            if (item) openMediaDetail(item);
-                          }}
+                          onDismissNotificationBanner={handleDismissNotificationBanner}
+                          onOpenNotification={handleOpenNotificationFromShelf}
                           onToggleWatched={handleToggleWatched}
                           onToggleWatchlist={handleToggleWatchlist}
                           onToggleFavorite={handleToggleFavorite}
                           activeProfileName={activeProfile?.name}
                           shuffleSeed={libraryShuffleSeed}
-                          onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
-                          onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
-                          onOpenDetail={(item, seasonNumber) => openMediaDetail(item, seasonNumber)}
-                          onOpenFavoritesFolder={() => {
-                            setDetailContext(null);
-                            setActiveCollectionId(null);
-                            setSelectedShelf(null);
-                            setSelectedCategory('Favoris');
-                            setActiveTab('home');
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
-                          onOpenShelf={(shelf) => {
-                            setDetailContext(null);
-                            setActiveCollectionId(null);
-                            setSelectedCategory('Tous');
-                            if (
-                              shelf.category === 'Séries' ||
-                              shelf.filterKind === 'recent-series' ||
-                              shelf.filterKind === 'recent-seasons'
-                            ) {
-                              setSelectedProvenance('Toutes');
-                            }
-                            setSelectedShelf(shelf);
-                            setActiveTab('home');
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
-                          onOpenCategory={(cat) => {
-                            setDetailContext(null);
-                            setActiveCollectionId(null);
-                            setSelectedShelf(null);
-                            setSelectedCategory(cat);
-                            if (cat === 'Séries') setSelectedProvenance('Toutes');
-                            setActiveTab('home');
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
-                          onOpenCast={
-                            clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
-                          }
+                          onReshuffleFeatured={handleReshuffleFeatured}
+                          onPlay={handlePlayFromShelf}
+                          onOpenDetail={openMediaDetail}
+                          onOpenFavoritesFolder={handleOpenFavoritesFolder}
+                          onOpenShelf={handleOpenShelf}
+                          onOpenCategory={handleOpenCategory}
+                          onOpenCast={clientPermissions.canCastTv ? handleOpenCastTab : undefined}
                           onClearProgress={handleClearWatchProgress}
-                          onOpenHistory={
-                            effectiveDisableHistory ? undefined : () => openFamilyModal('history')
-                          }
+                          onOpenHistory={effectiveDisableHistory ? undefined : handleOpenHistoryFromShelf}
                         />
                       </Suspense>
                     )}
@@ -3171,13 +3302,15 @@ export default function App() {
               key={tab}
               type="button"
               onClick={() => {
-                if (tab === 'home') {
-                  setDetailContext(null);
-                  setActiveCollectionId(null);
-                  setSelectedShelf(null);
-                  setSelectedCategory('Tous');
-                }
-                setActiveTab(tab);
+                startTransition(() => {
+                  if (tab === 'home') {
+                    setDetailContext(null);
+                    setActiveCollectionId(null);
+                    setSelectedShelf(null);
+                    setSelectedCategory('Tous');
+                  }
+                  setActiveTab(tab);
+                });
               }}
               className={`relative flex flex-col items-center justify-center flex-1 min-h-[44px] px-1 transition-colors cursor-pointer ${
                 active ? 'text-[#FB923C]' : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
@@ -3435,37 +3568,42 @@ export default function App() {
   );
   };
 
-  const syncWatchlistItems = async (nextItems: WatchlistEntry[]) => {
-    saveWatchlist(nextItems, activeProfileId, authState.user?.id);
+  const syncWatchlistItems = useCallback(async (nextItems: WatchlistEntry[]) => {
+    const profileId = activeProfileIdRef.current;
+    const accountId = authUserIdRef.current;
+    const token = authTokenRef.current;
+    saveWatchlist(nextItems, profileId, accountId);
     setWatchlist(nextItems);
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    if (token) headers.Authorization = `Bearer ${token}`;
     await fetch('/api/watchlist', {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        profileId: activeProfileId,
+        profileId,
         items: nextItems,
       }),
     }).catch(() => {});
-  };
+  }, []);
 
-  const pruneCompletedFromWatchlist = (
+  const pruneCompletedFromWatchlist = useCallback((
     mediaId: string,
     nextProgressMap: Record<string, WatchProgressEntry>
   ) => {
-    const mediaItem = catalog.find((m) => m.id === mediaId);
+    const currentCatalog = catalogRef.current;
+    const currentWatchlist = watchlistRef.current;
+    const mediaItem = currentCatalog.find((m) => m.id === mediaId);
     const pruned = removeWatchedFromWatchlist(
-      watchlist,
+      currentWatchlist,
       mediaId,
       mediaItem,
       nextProgressMap,
-      catalog
+      currentCatalog
     );
-    if (pruned.length !== watchlist.length) {
+    if (pruned.length !== currentWatchlist.length) {
       void syncWatchlistItems(pruned);
     }
-  };
+  }, [syncWatchlistItems]);
 
   const handlePlayerProgressUpdated = (entry: WatchProgressEntry) => {
     setProgressMap((prev) => {
@@ -3487,14 +3625,18 @@ export default function App() {
     }
   };
 
-  const handleToggleWatchlist = async (item: MediaItem, isSeriesGroup = false) => {
-    const currentlyInWatchlist = isMediaInWatchlist(watchlist, item, isSeriesGroup);
+  const handleToggleWatchlist = useCallback(async (item: MediaItem, isSeriesGroup = false) => {
+    const currentWatchlist = watchlistRef.current;
+    const profileId = activeProfileIdRef.current;
+    const accountId = authUserIdRef.current;
+    const token = authTokenRef.current;
+    const currentlyInWatchlist = isMediaInWatchlist(currentWatchlist, item, isSeriesGroup);
     const seriesKey = (item.seriesName || '').trim().toLowerCase();
     const useSeriesKey = Boolean((isSeriesGroup || item.category === 'Séries') && seriesKey);
 
     let nextList: WatchlistEntry[];
     if (currentlyInWatchlist) {
-      nextList = watchlist.filter((entry) => {
+      nextList = currentWatchlist.filter((entry) => {
         const entryKey = (entry.seriesName || '').trim().toLowerCase();
         if (useSeriesKey) {
           return entryKey ? entryKey !== seriesKey : entry.mediaId !== item.id;
@@ -3511,20 +3653,20 @@ export default function App() {
         category: item.category,
         mediaKind: item.mediaKind,
       };
-      nextList = [entry, ...watchlist];
+      nextList = [entry, ...currentWatchlist];
     }
 
-    saveWatchlist(nextList, activeProfileId, authState.user?.id);
+    saveWatchlist(nextList, profileId, accountId);
     setWatchlist(nextList);
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    if (token) headers.Authorization = `Bearer ${token}`;
     try {
       const res = await fetch('/api/watchlist', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          profileId: activeProfileId,
+          profileId,
           mediaId: item.id,
           isSeriesGroup: useSeriesKey,
           seriesName: useSeriesKey ? item.seriesName : undefined,
@@ -3534,23 +3676,27 @@ export default function App() {
       if (res.ok) {
         const data = (await res.json()) as { watchlist?: WatchlistEntry[] };
         if (Array.isArray(data.watchlist)) {
-          saveWatchlist(data.watchlist, activeProfileId, authState.user?.id);
+          saveWatchlist(data.watchlist, profileId, accountId);
           setWatchlist(data.watchlist);
         }
       }
     } catch {
       // Local optimistic copy remains saved
     }
-  };
+  }, []);
 
-  const handleToggleFavorite = async (item: MediaItem, isSeriesGroup = false) => {
-    const currentlyInFavorites = isMediaInFavorites(favorites, item, isSeriesGroup);
+  const handleToggleFavorite = useCallback(async (item: MediaItem, isSeriesGroup = false) => {
+    const currentFavorites = favoritesRef.current;
+    const profileId = activeProfileIdRef.current;
+    const accountId = authUserIdRef.current;
+    const token = authTokenRef.current;
+    const currentlyInFavorites = isMediaInFavorites(currentFavorites, item, isSeriesGroup);
     const seriesKey = (item.seriesName || '').trim().toLowerCase();
     const useSeriesKey = Boolean((isSeriesGroup || item.category === 'Séries') && seriesKey);
 
     let nextList: FavoriteEntry[];
     if (currentlyInFavorites) {
-      nextList = favorites.filter((entry) => {
+      nextList = currentFavorites.filter((entry) => {
         const entryKey = (entry.seriesName || '').trim().toLowerCase();
         if (useSeriesKey) {
           return entryKey ? entryKey !== seriesKey : entry.mediaId !== item.id;
@@ -3567,20 +3713,20 @@ export default function App() {
         category: item.category,
         mediaKind: item.mediaKind,
       };
-      nextList = [entry, ...favorites];
+      nextList = [entry, ...currentFavorites];
     }
 
-    saveFavorites(nextList, activeProfileId, authState.user?.id);
+    saveFavorites(nextList, profileId, accountId);
     setFavorites(nextList);
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    if (token) headers.Authorization = `Bearer ${token}`;
     try {
       const res = await fetch('/api/favorites', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          profileId: activeProfileId,
+          profileId,
           mediaId: item.id,
           isSeriesGroup: useSeriesKey,
           seriesName: useSeriesKey ? item.seriesName : undefined,
@@ -3590,24 +3736,29 @@ export default function App() {
       if (res.ok) {
         const data = (await res.json()) as { favorites?: FavoriteEntry[] };
         if (Array.isArray(data.favorites)) {
-          saveFavorites(data.favorites, activeProfileId, authState.user?.id);
+          saveFavorites(data.favorites, profileId, accountId);
           setFavorites(data.favorites);
         }
       }
     } catch {
       // Local optimistic copy remains saved
     }
-  };
+  }, []);
 
-  const handleToggleWatched = async (
+  const handleToggleWatched = useCallback(async (
     item: MediaItem,
     isSeriesGroup = false,
     explicitWatched?: boolean
   ) => {
-    const targets = isSeriesGroup ? getSeriesEpisodesForItem(catalog, item) : [item];
+    const currentCatalog = catalogRef.current;
+    const currentProgress = progressMapRef.current;
+    const profileId = activeProfileIdRef.current;
+    const accountId = authUserIdRef.current;
+    const token = authTokenRef.current;
+    const targets = isSeriesGroup ? getSeriesEpisodesForItem(currentCatalog, item) : [item];
     const currentlyWatched = isSeriesGroup
-      ? isSeriesItemWatched(catalog, item, progressMap)
-      : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+      ? isSeriesItemWatched(currentCatalog, item, currentProgress)
+      : isWatchEntryCompleted(currentProgress[item.id], item.durationSec);
     const watched = explicitWatched ?? !currentlyWatched;
     const updates: Record<string, WatchProgressEntry> = {};
 
@@ -3617,24 +3768,24 @@ export default function App() {
         watched ? target.durationSec : 0,
         false,
         target.durationSec,
-        activeProfileId,
+        profileId,
         target,
-        authState.user?.id,
+        accountId,
         watched
       );
       if (entry) updates[target.id] = entry;
     }
-    const nextProgressMap = { ...progressMap, ...updates };
+    const nextProgressMap = { ...currentProgress, ...updates };
     setProgressMap(nextProgressMap);
 
     if (watched) {
       pruneCompletedFromWatchlist(item.id, nextProgressMap);
     }
 
-    if (effectiveDisableHistory) return;
+    if (effectiveDisableHistoryRef.current) return;
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    if (token) headers.Authorization = `Bearer ${token}`;
     const responses = await Promise.all(
       targets.map((target) =>
         fetch('/api/progress', {
@@ -3642,7 +3793,7 @@ export default function App() {
           headers,
           credentials: 'include',
           body: JSON.stringify({
-            profileId: activeProfileId,
+            profileId,
             mediaId: target.id,
             positionSec: watched ? target.durationSec : 0,
             durationSec: target.durationSec,
@@ -3654,78 +3805,148 @@ export default function App() {
     if (responses.some((response) => !response.ok)) {
       setPermissionNotice('Impossible de synchroniser le statut vu avec le serveur.');
     }
-  };
+  }, [pruneCompletedFromWatchlist]);
 
-  const handleToggleContentFollow = async (item: MediaItem) => {
-  const followKey = getContentFollowKey(item);
-  if (!followKey) return;
-  const enabled = !followedContentKeys.has(followKey);
-  try {
-    const followedKeys = await setContentFollow(authToken, activeProfileId, followKey, enabled);
-    setFollowedContentKeys(new Set(followedKeys));
-    setNotificationError('');
-    if (enabled) {
-      const pushResult = await ensurePushSubscription(authToken, activeProfileId);
-      setNotificationPromptState(!pushResult.osEnabled && pushResult.hint ? pushResult : null);
-    } else if (followedKeys.length === 0) {
-      setNotificationPromptState(null);
-    }
-  } catch (error) {
-    setNotificationError(
-      error instanceof Error ? error.message : 'Impossible de modifier le suivi des nouveautés.'
-    );
-  }
-  };
-
-  const handleNotificationPermissionAction = async () => {
-  try {
-    const result = await triggerNotificationPermissionAction(authToken, activeProfileId);
-    setNotificationPromptState(!result.osEnabled && result.hint ? result : null);
-  } catch {
-    // Keep existing prompt state
-  }
-  };
-
-  const handleMarkNotificationsRead = async () => {
-  try {
-    const notifications = await markLibraryNotificationsRead(authToken, activeProfileId);
-    setLibraryNotifications(notifications);
-    setNotificationError('');
-  } catch (error) {
-    setNotificationError(
-      error instanceof Error ? error.message : 'Impossible de marquer les notifications comme lues.'
-    );
-  }
-  };
-
-  const handleDismissNotification = async (notificationId: string, mediaName?: string) => {
-  const normalizedTarget = (mediaName || '').trim().toLowerCase();
-  const previous = libraryNotifications;
-  setLibraryNotifications((prev) =>
-    prev.filter((item) => {
-      if (item.id === notificationId) return false;
-      if (normalizedTarget && (item.mediaName || '').trim().toLowerCase() === normalizedTarget) {
-        return false;
+  const handleToggleContentFollow = useCallback(async (item: MediaItem) => {
+    const followKey = getContentFollowKey(item);
+    if (!followKey) return;
+    const token = authTokenRef.current;
+    const profileId = activeProfileIdRef.current;
+    const enabled = !followedContentKeysRef.current.has(followKey);
+    try {
+      const followedKeys = await setContentFollow(token, profileId, followKey, enabled);
+      setFollowedContentKeys(new Set(followedKeys));
+      setNotificationError('');
+      if (enabled) {
+        const pushResult = await ensurePushSubscription(token, profileId);
+        setNotificationPromptState(!pushResult.osEnabled && pushResult.hint ? pushResult : null);
+      } else if (followedKeys.length === 0) {
+        setNotificationPromptState(null);
       }
-      return true;
-    })
-  );
-  try {
-    const notifications = await dismissLibraryNotification(
-      authToken,
-      activeProfileId,
-      notificationId,
-      mediaName
+    } catch (error) {
+      setNotificationError(
+        error instanceof Error ? error.message : 'Impossible de modifier le suivi des nouveautés.'
+      );
+    }
+  }, []);
+
+  const handleNotificationPermissionAction = useCallback(async () => {
+    try {
+      const result = await triggerNotificationPermissionAction(authTokenRef.current, activeProfileIdRef.current);
+      setNotificationPromptState(!result.osEnabled && result.hint ? result : null);
+    } catch {
+      // Keep existing prompt state
+    }
+  }, []);
+
+  const handleMarkNotificationsRead = useCallback(async () => {
+    try {
+      const notifications = await markLibraryNotificationsRead(authTokenRef.current, activeProfileIdRef.current);
+      setLibraryNotifications(notifications);
+      setNotificationError('');
+    } catch (error) {
+      setNotificationError(
+        error instanceof Error ? error.message : 'Impossible de marquer les notifications comme lues.'
+      );
+    }
+  }, []);
+
+  const handleDismissNotification = useCallback(async (notificationId: string, mediaName?: string) => {
+    const normalizedTarget = (mediaName || '').trim().toLowerCase();
+    const previous = libraryNotificationsRef.current;
+    setLibraryNotifications((prev) =>
+      prev.filter((item) => {
+        if (item.id === notificationId) return false;
+        if (normalizedTarget && (item.mediaName || '').trim().toLowerCase() === normalizedTarget) {
+          return false;
+        }
+        return true;
+      })
     );
-    setLibraryNotifications(notifications);
-    setNotificationError('');
-  } catch (error) {
-    setLibraryNotifications(previous);
-    setNotificationError(
-      error instanceof Error ? error.message : 'Impossible de retirer la notification.'
-    );
-  }
-  };
+    try {
+      const notifications = await dismissLibraryNotification(
+        authTokenRef.current,
+        activeProfileIdRef.current,
+        notificationId,
+        mediaName
+      );
+      setLibraryNotifications(notifications);
+      setNotificationError('');
+    } catch (error) {
+      setLibraryNotifications(previous);
+      setNotificationError(
+        error instanceof Error ? error.message : 'Impossible de retirer la notification.'
+      );
+    }
+  }, []);
+
+  const handleDismissNotificationBanner = useCallback(() => {
+    setNotificationPromptState(null);
+  }, []);
+
+  const handleOpenNotificationFromShelf = useCallback((mediaId: string) => {
+    const item = catalogRef.current.find((entry) => entry.id === mediaId);
+    if (item) openMediaDetail(item);
+  }, [openMediaDetail]);
+
+  const handleReshuffleFeatured = useCallback(() => {
+    setLaunchShuffleSeed(createRandomShuffleSeed());
+  }, []);
+
+  const handlePlayFromShelf = useCallback((item: MediaItem, trailer?: boolean) => {
+    void openMediaPlayer(item, Boolean(trailer));
+  }, [openMediaPlayer]);
+
+  const handleOpenFavoritesFolder = useCallback(() => {
+    startTransition(() => {
+      setDetailContext(null);
+      setActiveCollectionId(null);
+      setSelectedShelf(null);
+      setSelectedCategory('Favoris');
+      setActiveTab('home');
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleOpenShelf = useCallback((shelf: LibraryShelf) => {
+    startTransition(() => {
+      setDetailContext(null);
+      setActiveCollectionId(null);
+      setSelectedCategory('Tous');
+      if (
+        shelf.category === 'Séries' ||
+        shelf.filterKind === 'recent-series' ||
+        shelf.filterKind === 'recent-seasons'
+      ) {
+        setSelectedProvenance('Toutes');
+      }
+      setSelectedShelf(shelf);
+      setActiveTab('home');
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleOpenCategory = useCallback((cat: MediaCategory) => {
+    startTransition(() => {
+      setDetailContext(null);
+      setActiveCollectionId(null);
+      setSelectedShelf(null);
+      setSelectedCategory(cat);
+      if (cat === 'Séries') setSelectedProvenance('Toutes');
+      setActiveTab('home');
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleOpenCastTab = useCallback(() => {
+    startTransition(() => {
+      setActiveTab('cast');
+    });
+  }, []);
+
+  const handleOpenHistoryFromShelf = useCallback(() => {
+    openFamilyModal('history');
+  }, [openFamilyModal]);
 
   return (
     <>

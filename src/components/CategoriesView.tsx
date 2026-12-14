@@ -15,9 +15,10 @@ import type {
   WatchProgressEntry,
 } from '../types/media';
 import {
-  isMediaInFavorites,
-  isMediaInWatchlist,
-  isSeriesItemWatched,
+  buildSeriesWatchLookup,
+  buildWatchCollectionLookup,
+  isMediaInCollectionLookup,
+  isSeriesItemWatchedFromLookup,
   isWatchEntryCompleted,
 } from '../utils/format';
 import {
@@ -195,6 +196,13 @@ export function CategoriesView({
     return genres.sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }));
   }, [categoryBuckets, selectedCategory]);
 
+  const seriesWatchLookup = useMemo(
+    () => buildSeriesWatchLookup(catalog, progressMap),
+    [catalog, progressMap]
+  );
+  const watchlistLookup = useMemo(() => buildWatchCollectionLookup(watchlist), [watchlist]);
+  const favoritesLookup = useMemo(() => buildWatchCollectionLookup(favorites), [favorites]);
+
   const selectCategory = (category: 'Toutes' | MediaCategory) => {
     setSelectedCategory(category);
     setSelectedSourceGenre('Toutes');
@@ -203,7 +211,7 @@ export function CategoriesView({
   const renderGroupCard = (group: DisplayMediaGroup, idx: number, keyPrefix: string) => {
     const { item, isGroupedSeries } = group;
     const isWatched = isGroupedSeries
-      ? isSeriesItemWatched(catalog, item, progressMap)
+      ? isSeriesItemWatchedFromLookup(seriesWatchLookup, item, progressMap)
       : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
 
     return (
@@ -215,20 +223,15 @@ export function CategoriesView({
         savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
         durationSec={progressMap[item.id]?.durationSec || 0}
         isWatched={isWatched}
-        inWatchlist={isMediaInWatchlist(watchlist, item, isGroupedSeries)}
-        isFavorite={isMediaInFavorites(favorites, item, isGroupedSeries)}
+        inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, isGroupedSeries)}
+        isFavorite={isMediaInCollectionLookup(favoritesLookup, item, isGroupedSeries)}
         priority={idx < 12}
         seriesGroup={isGroupedSeries ? group : undefined}
-        onClick={() => onOpenDetail(item)}
-        onToggleWatched={
-          onToggleWatched ? () => onToggleWatched(item, isGroupedSeries) : undefined
-        }
-        onToggleWatchlist={
-          onToggleWatchlist ? () => onToggleWatchlist(item, isGroupedSeries) : undefined
-        }
-        onToggleFavorite={
-          onToggleFavorite ? () => onToggleFavorite(item, isGroupedSeries) : undefined
-        }
+        actionAsSeriesGroup={isGroupedSeries}
+        onSelectItem={onOpenDetail}
+        onToggleWatchedItem={onToggleWatched}
+        onToggleWatchlistItem={onToggleWatchlist}
+        onToggleFavoriteItem={onToggleFavorite}
       />
     );
   };

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Bell,
@@ -32,12 +32,14 @@ import {
   warmImmediateCoverUrls,
 } from '../utils/coverPreloader';
 import {
+  buildSeriesWatchLookup,
+  buildWatchCollectionLookup,
   formatDuration,
   formatSeriesEpisodeLabel,
   getFastCoverUrl,
-  isMediaInFavorites,
-  isMediaInWatchlist,
-  isSeriesItemWatched,
+  isMediaInCollectionLookup,
+  isSeriesItemWatchedFromLookup,
+  isSeriesSeasonWatchedFromLookup,
   isWatchEntryCompleted,
   normalizeSeriesLookupKey,
 } from '../utils/format';
@@ -134,21 +136,34 @@ function getNotificationMediaTitle(
   return notification.title || 'Nouveauté';
 }
 
-function isSeriesSeasonWatched(
-  catalog: MediaItem[],
-  item: MediaItem,
-  seasonNumber: number,
-  progressMap: Record<string, WatchProgressEntry>
-): boolean {
-  const sKey = normalizeSeriesLookupKey(item.seriesName || item.title);
-  const seasonEps = catalog.filter((ep) => {
-    const epSeriesKey = normalizeSeriesLookupKey(ep.seriesName || ep.title);
-    const sameSeries = sKey ? epSeriesKey === sKey : ep.id === item.id;
-    const epSeason = ep.seasonNumber && ep.seasonNumber > 0 ? Math.trunc(ep.seasonNumber) : 1;
-    return sameSeries && epSeason === seasonNumber;
-  });
-  const targetList = seasonEps.length > 0 ? seasonEps : [item];
-  return targetList.every((ep) => isWatchEntryCompleted(progressMap[ep.id], ep.durationSec));
+const cardViewportCallbacks = new WeakMap<Element, () => void>();
+let sharedCardViewportObserver: IntersectionObserver | null = null;
+
+function observeCardNearViewport(node: Element, onEnter: () => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    onEnter();
+    return () => {};
+  }
+  if (!sharedCardViewportObserver) {
+    sharedCardViewportObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const cb = cardViewportCallbacks.get(entry.target);
+          cardViewportCallbacks.delete(entry.target);
+          sharedCardViewportObserver?.unobserve(entry.target);
+          cb?.();
+        }
+      },
+      { rootMargin: '1100px 450px', threshold: 0 }
+    );
+  }
+  cardViewportCallbacks.set(node, onEnter);
+  sharedCardViewportObserver.observe(node);
+  return () => {
+    cardViewportCallbacks.delete(node);
+    sharedCardViewportObserver?.unobserve(node);
+  };
 }
 
 function ShelfRowScroller({
@@ -212,7 +227,7 @@ function ShelfRowScroller({
   );
 }
 
-export function MediaPosterCard({
+export const MediaPosterCard = memo(function MediaPosterCard({
   item,
   inVault,
   savedSec,
@@ -225,12 +240,18 @@ export function MediaPosterCard({
   seriesGroup,
   seasonSpotlight,
   fluidWidth = false,
+  actionAsSeriesGroup,
   onClick,
+  onSelectItem,
   onToggleWatched,
+  onToggleWatchedItem,
   onToggleWatchlist,
+  onToggleWatchlistItem,
   onToggleFavorite,
+  onToggleFavoriteItem,
   isFollowing = false,
   onToggleFollow,
+  onToggleFollowItem,
 }: {
   item: MediaItem;
   inVault: boolean;
@@ -244,15 +265,26 @@ export function MediaPosterCard({
   seriesGroup?: Pick<DisplayMediaGroup, 'isGroupedSeries' | 'episodeCount' | 'seasonCount'>;
   seasonSpotlight?: { seasonNumber: number; episodeCount: number };
   fluidWidth?: boolean;
-  onClick: () => void;
+  actionAsSeriesGroup?: boolean;
+  onClick?: () => void;
+  onSelectItem?: (item: MediaItem, seasonNumber?: number) => void;
   onToggleWatched?: () => void;
+  onToggleWatchedItem?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleWatchlist?: () => void;
+  onToggleWatchlistItem?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFavorite?: () => void;
+  onToggleFavoriteItem?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   isFollowing?: boolean;
   onToggleFollow?: () => void;
+  onToggleFollowItem?: (item: MediaItem) => void;
 }) {
   const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
   const isSeasonSpotlight = Boolean(seasonSpotlight);
+  const effectiveSeriesAction = actionAsSeriesGroup ?? (isGroupedSeries || isSeasonSpotlight);
+  const hasWatchlistAction = Boolean(onToggleWatchlist || onToggleWatchlistItem);
+  const hasWatchedAction = Boolean(onToggleWatched || onToggleWatchedItem);
+  const hasFavoriteAction = Boolean(onToggleFavorite || onToggleFavoriteItem);
+  const hasFollowAction = Boolean(onToggleFollow || onToggleFollowItem);
   const effectiveDur = item.durationSec || durationSec || 0;
   const episodeLabel = isGroupedSeries || isSeasonSpotlight ? '' : formatSeriesEpisodeLabel(item);
   const rawCoverUrl = item.posterUrl || item.backdropUrl || '';
@@ -274,22 +306,20 @@ export function MediaPosterCard({
   useEffect(() => {
     if (nearViewport || !coverSrc) return;
     const node = cardRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') {
+    if (!node) {
       setNearViewport(true);
       return;
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setNearViewport(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '1100px 450px', threshold: 0 }
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
+    return observeCardNearViewport(node, () => setNearViewport(true));
   }, [coverSrc, nearViewport]);
+
+  const handleOpen = () => {
+    if (onSelectItem) {
+      onSelectItem(item, seasonSpotlight?.seasonNumber);
+      return;
+    }
+    onClick?.();
+  };
 
   const displayTitle =
     isGroupedSeries || isSeasonSpotlight ? item.seriesName || item.title : item.title;
@@ -334,7 +364,7 @@ export function MediaPosterCard({
       }`}>
         <button
           type="button"
-          onClick={onClick}
+          onClick={handleOpen}
           aria-label={`Ouvrir ${displayTitle}`}
           className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
         >
@@ -400,13 +430,17 @@ export function MediaPosterCard({
         </button>
 
         {/* Top-left corner: À visionner prochainement (visible uniquement au survol du cover) */}
-        {onToggleWatchlist && (
+        {hasWatchlistAction && (
           <button
             type="button"
             data-tv-card-action="true"
             onClick={(e) => {
               e.stopPropagation();
-              onToggleWatchlist();
+              if (onToggleWatchlistItem) {
+                onToggleWatchlistItem(item, effectiveSeriesAction);
+              } else {
+                onToggleWatchlist?.();
+              }
             }}
             aria-label={
               inWatchlist
@@ -433,13 +467,17 @@ export function MediaPosterCard({
         )}
 
         {/* Top-right corner: Vert visible si Vu, sinon caché jusqu'au survol du cover */}
-        {onToggleWatched ? (
+        {hasWatchedAction ? (
           <button
             type="button"
             data-tv-card-action="true"
             onClick={(e) => {
               e.stopPropagation();
-              onToggleWatched();
+              if (onToggleWatchedItem) {
+                onToggleWatchedItem(item, effectiveSeriesAction);
+              } else {
+                onToggleWatched?.();
+              }
             }}
             aria-label={
               isWatched
@@ -472,12 +510,16 @@ export function MediaPosterCard({
           </div>
         ) : null}
 
-        {onToggleFollow && getContentFollowKey(item) && (
+        {hasFollowAction && getContentFollowKey(item) && (
           <button
             type="button"
             onClick={(event) => {
               event.stopPropagation();
-              onToggleFollow();
+              if (onToggleFollowItem) {
+                onToggleFollowItem(item);
+              } else {
+                onToggleFollow?.();
+              }
             }}
             aria-label={
               isFollowing
@@ -499,12 +541,16 @@ export function MediaPosterCard({
           </button>
         )}
 
-        {onToggleFavorite && (
+        {hasFavoriteAction && (
           <button
             type="button"
             onClick={(event) => {
               event.stopPropagation();
-              onToggleFavorite();
+              if (onToggleFavoriteItem) {
+                onToggleFavoriteItem(item, effectiveSeriesAction);
+              } else {
+                onToggleFavorite?.();
+              }
             }}
             aria-label={
               isFavorite
@@ -525,7 +571,7 @@ export function MediaPosterCard({
         {inVault && (
           <div
             className={`pointer-events-none absolute bottom-2 z-10 w-5 h-5 rounded-full flex items-center justify-center backdrop-blur-sm border bg-[#22C55E]/90 border-[#22C55E] text-[#090B10] opacity-0 group-hover/card:opacity-100 transition-opacity ${
-              onToggleFavorite ? 'right-10' : 'right-1.5'
+              hasFavoriteAction ? 'right-10' : 'right-1.5'
             }`}
             title="Disponible hors-ligne"
           >
@@ -536,7 +582,7 @@ export function MediaPosterCard({
 
       <button
         type="button"
-        onClick={onClick}
+        onClick={handleOpen}
         className="w-full text-left px-0.5 space-y-0.5 cursor-pointer focus-visible:outline-none"
       >
         <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors leading-tight">
@@ -550,9 +596,9 @@ export function MediaPosterCard({
       </button>
     </div>
   );
-}
+});
 
-export function MediaShelvesView({
+export const MediaShelvesView = memo(function MediaShelvesView({
   catalog,
   vaultIdSet,
   disableHistory,
@@ -580,6 +626,24 @@ export function MediaShelvesView({
   onNotificationAction,
   onDismissNotificationBanner,
 }: MediaShelvesViewProps) {
+  const seriesWatchLookup = useMemo(
+    () => buildSeriesWatchLookup(catalog, progressMap),
+    [catalog, progressMap]
+  );
+  const watchlistLookup = useMemo(() => buildWatchCollectionLookup(watchlist), [watchlist]);
+  const favoritesLookup = useMemo(() => buildWatchCollectionLookup(favorites), [favorites]);
+
+  const handleSelectCardItem = useCallback(
+    (item: MediaItem, seasonNumber?: number) => {
+      if (onOpenDetail) {
+        onOpenDetail(item, seasonNumber);
+      } else {
+        onPlay(item);
+      }
+    },
+    [onOpenDetail, onPlay]
+  );
+
   const continueWatchingItems = useMemo(() => {
     if (disableHistory) return [];
     return catalog
@@ -625,7 +689,7 @@ export function MediaShelvesView({
             key: `${keyPrefix}-series-${seriesKey}`,
             item: grouped.item,
             seriesGroup: grouped,
-            isWatched: isSeriesItemWatched(catalog, grouped.item, progressMap),
+            isWatched: isSeriesItemWatchedFromLookup(seriesWatchLookup, grouped.item, progressMap),
           });
         } else {
           if (seenKeys.has(`media:${entry.mediaId}`)) continue;
@@ -645,7 +709,7 @@ export function MediaShelvesView({
       watchlistItems: buildList(watchlist, 'wl'),
       favoriteItems: buildList(favorites, 'fav'),
     };
-  }, [catalog, favorites, progressMap, watchlist]);
+  }, [catalog, favorites, progressMap, seriesWatchLookup, watchlist]);
 
   const watchlistShelfItems = resolveShelfEntries.watchlistItems;
   const favoriteShelfItems = resolveShelfEntries.favoriteItems;
@@ -931,7 +995,8 @@ export function MediaShelvesView({
                   : 15;
               const coverSrc = item.posterUrl || item.backdropUrl;
               const episodeLabel = formatSeriesEpisodeLabel(item);
-              const inWatchlist = isMediaInWatchlist(watchlist, item, false);
+              const inWatchlist = isMediaInCollectionLookup(watchlistLookup, item, false);
+              const isFav = isMediaInCollectionLookup(favoritesLookup, item, false);
 
               return (
                 <div
@@ -1029,23 +1094,23 @@ export function MediaShelvesView({
                           onToggleFavorite(item, false);
                         }}
                         aria-label={
-                          isMediaInFavorites(favorites, item, false)
+                          isFav
                             ? `Retirer ${item.title} des Favoris`
                             : `Ajouter ${item.title} aux Favoris`
                         }
                         title={
-                          isMediaInFavorites(favorites, item, false)
+                          isFav
                             ? 'Dans vos Favoris (cliquer pour retirer)'
                             : 'Ajouter aux Favoris'
                         }
                         className={`absolute bottom-2 right-1.5 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                          isMediaInFavorites(favorites, item, false)
+                          isFav
                             ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
                             : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB7185] hover:text-[#FB7185]'
                         }`}
                       >
                         <FavoriteHeartIcon
-                          active={isMediaInFavorites(favorites, item, false)}
+                          active={isFav}
                           className="w-4 h-4"
                         />
                       </button>
@@ -1129,32 +1194,17 @@ export function MediaShelvesView({
                   savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
                   durationSec={progressMap[item.id]?.durationSec || 0}
                   isWatched={isWatched}
-                  inWatchlist={isMediaInWatchlist(watchlist, item, Boolean(seriesGroup?.isGroupedSeries))}
+                  inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, Boolean(seriesGroup?.isGroupedSeries))}
                   isFavorite={true}
                   priority={idx < 8}
                   seriesGroup={seriesGroup}
+                  actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
                   isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
-                  onToggleFollow={
-                    onToggleFollow && getContentFollowKey(item)
-                      ? () => onToggleFollow(item)
-                      : undefined
-                  }
-                  onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
-                  onToggleWatched={
-                    onToggleWatched
-                      ? () => onToggleWatched(item, Boolean(seriesGroup?.isGroupedSeries))
-                      : undefined
-                  }
-                  onToggleWatchlist={
-                    onToggleWatchlist
-                      ? () => onToggleWatchlist(item, Boolean(seriesGroup?.isGroupedSeries))
-                      : undefined
-                  }
-                  onToggleFavorite={
-                    onToggleFavorite
-                      ? () => onToggleFavorite(item, Boolean(seriesGroup?.isGroupedSeries))
-                      : undefined
-                  }
+                  onToggleFollowItem={onToggleFollow}
+                  onSelectItem={handleSelectCardItem}
+                  onToggleWatchedItem={onToggleWatched}
+                  onToggleWatchlistItem={onToggleWatchlist}
+                  onToggleFavoriteItem={onToggleFavorite}
                 />
               ))}
             </ShelfRowScroller>
@@ -1192,31 +1242,16 @@ export function MediaShelvesView({
                 durationSec={progressMap[item.id]?.durationSec || 0}
                 isWatched={isWatched}
                 inWatchlist={true}
-                isFavorite={isMediaInFavorites(favorites, item, Boolean(seriesGroup?.isGroupedSeries))}
+                isFavorite={isMediaInCollectionLookup(favoritesLookup, item, Boolean(seriesGroup?.isGroupedSeries))}
                 priority={idx < 8}
                 seriesGroup={seriesGroup}
+                actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
                 isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
-                onToggleFollow={
-                  onToggleFollow && getContentFollowKey(item)
-                    ? () => onToggleFollow(item)
-                    : undefined
-                }
-                onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
-                onToggleWatched={
-                  onToggleWatched
-                    ? () => onToggleWatched(item, Boolean(seriesGroup?.isGroupedSeries))
-                    : undefined
-                }
-                onToggleWatchlist={
-                  onToggleWatchlist
-                    ? () => onToggleWatchlist(item, Boolean(seriesGroup?.isGroupedSeries))
-                    : undefined
-                }
-                onToggleFavorite={
-                  onToggleFavorite
-                    ? () => onToggleFavorite(item, Boolean(seriesGroup?.isGroupedSeries))
-                    : undefined
-                }
+                onToggleFollowItem={onToggleFollow}
+                onSelectItem={handleSelectCardItem}
+                onToggleWatchedItem={onToggleWatched}
+                onToggleWatchlistItem={onToggleWatchlist}
+                onToggleFavoriteItem={onToggleFavorite}
               />
             ))}
           </ShelfRowScroller>
@@ -1293,9 +1328,9 @@ export function MediaShelvesView({
               const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
               const isSeriesAction = isGroupedSeries || isSeasonEntry;
               const isWatched = isSeasonEntry
-                ? isSeriesSeasonWatched(catalog, item, seasonNumber!, progressMap)
+                ? isSeriesSeasonWatchedFromLookup(seriesWatchLookup, item, seasonNumber!, progressMap)
                 : isGroupedSeries
-                  ? isSeriesItemWatched(catalog, item, progressMap)
+                  ? isSeriesItemWatchedFromLookup(seriesWatchLookup, item, progressMap)
                   : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
 
               return (
@@ -1306,11 +1341,12 @@ export function MediaShelvesView({
                   savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
                   durationSec={progressMap[item.id]?.durationSec || 0}
                   isWatched={isWatched}
-                  inWatchlist={isMediaInWatchlist(watchlist, item, isSeriesAction)}
-                  isFavorite={isMediaInFavorites(favorites, item, isSeriesAction)}
+                  inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, isSeriesAction)}
+                  isFavorite={isMediaInCollectionLookup(favoritesLookup, item, isSeriesAction)}
                   priority={shelfIdx < 2 && idx < 6}
                   featured={isFeaturedShelf}
                   seriesGroup={seriesGroup}
+                  actionAsSeriesGroup={isSeriesAction}
                   seasonSpotlight={
                     isSeasonEntry
                       ? {
@@ -1320,29 +1356,11 @@ export function MediaShelvesView({
                       : undefined
                   }
                   isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
-                  onToggleFollow={
-                    onToggleFollow && getContentFollowKey(item)
-                      ? () => onToggleFollow(item)
-                      : undefined
-                  }
-                  onClick={() =>
-                    onOpenDetail ? onOpenDetail(item, seasonNumber) : onPlay(item)
-                  }
-                  onToggleWatched={
-                    onToggleWatched
-                      ? () => onToggleWatched(item, isSeriesAction)
-                      : undefined
-                  }
-                  onToggleWatchlist={
-                    onToggleWatchlist
-                      ? () => onToggleWatchlist(item, isSeriesAction)
-                      : undefined
-                  }
-                  onToggleFavorite={
-                    onToggleFavorite
-                      ? () => onToggleFavorite(item, isSeriesAction)
-                      : undefined
-                  }
+                  onToggleFollowItem={onToggleFollow}
+                  onSelectItem={handleSelectCardItem}
+                  onToggleWatchedItem={onToggleWatched}
+                  onToggleWatchlistItem={onToggleWatchlist}
+                  onToggleFavoriteItem={onToggleFavorite}
                 />
               );
               })}
@@ -1353,4 +1371,4 @@ export function MediaShelvesView({
       })}
     </div>
   );
-}
+});

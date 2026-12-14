@@ -208,13 +208,26 @@ export function isWatchEntryCompleted(
   return isPlaybackAtCredits(entry.positionSec || 0, dur);
 }
 
+const seriesLookupKeyCache = new Map<string, string>();
+const MAX_SERIES_KEY_CACHE = 2000;
+
 export function normalizeSeriesLookupKey(seriesName?: string | null): string {
-  return String(seriesName || '')
+  const raw = String(seriesName || '');
+  if (!raw) return '';
+  const cached = seriesLookupKeyCache.get(raw);
+  if (cached !== undefined) return cached;
+  const normalized = raw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+  if (seriesLookupKeyCache.size >= MAX_SERIES_KEY_CACHE) {
+    const firstKey = seriesLookupKeyCache.keys().next().value;
+    if (firstKey !== undefined) seriesLookupKeyCache.delete(firstKey);
+  }
+  seriesLookupKeyCache.set(raw, normalized);
+  return normalized;
 }
 
 export function getSeriesEpisodesForItem(catalog: MediaItem[], item: MediaItem): MediaItem[] {
@@ -238,6 +251,108 @@ export function isSeriesItemWatched(
     episodes.length > 0 &&
     episodes.every((ep) => isWatchEntryCompleted(progressMap[ep.id], ep.durationSec))
   );
+}
+
+export interface SeriesWatchLookup {
+  seriesWatchedByKey: Map<string, boolean>;
+  seasonWatchedByKey: Map<string, boolean>;
+}
+
+export function buildSeriesWatchLookup(
+  catalog: MediaItem[],
+  progressMap: Record<string, WatchProgressEntry>
+): SeriesWatchLookup {
+  const seriesWatchedByKey = new Map<string, boolean>();
+  const seasonWatchedByKey = new Map<string, boolean>();
+
+  for (const item of catalog) {
+    const completed = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+    if (isSeriesCatalogEntry(item)) {
+      const seriesKey = normalizeSeriesLookupKey(item.seriesName);
+      if (seriesKey) {
+        const prev = seriesWatchedByKey.get(seriesKey);
+        seriesWatchedByKey.set(seriesKey, prev === undefined ? completed : prev && completed);
+      }
+      const seasonSeriesKey = normalizeSeriesLookupKey(item.seriesName || item.title);
+      if (seasonSeriesKey) {
+        const sNum = item.seasonNumber && item.seasonNumber > 0 ? Math.trunc(item.seasonNumber) : 1;
+        const seasonBucketKey = `${seasonSeriesKey}::s${sNum}`;
+        const prevSeason = seasonWatchedByKey.get(seasonBucketKey);
+        seasonWatchedByKey.set(
+          seasonBucketKey,
+          prevSeason === undefined ? completed : prevSeason && completed
+        );
+      }
+    }
+  }
+
+  return { seriesWatchedByKey, seasonWatchedByKey };
+}
+
+export function isSeriesItemWatchedFromLookup(
+  lookup: SeriesWatchLookup,
+  item: MediaItem,
+  progressMap: Record<string, WatchProgressEntry>
+): boolean {
+  const targetKey = normalizeSeriesLookupKey(item.seriesName);
+  if (!targetKey) {
+    return isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+  }
+  const matched = lookup.seriesWatchedByKey.get(targetKey);
+  return matched !== undefined
+    ? matched
+    : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+}
+
+export function isSeriesSeasonWatchedFromLookup(
+  lookup: SeriesWatchLookup,
+  item: MediaItem,
+  seasonNumber: number,
+  progressMap: Record<string, WatchProgressEntry>
+): boolean {
+  const sKey = normalizeSeriesLookupKey(item.seriesName || item.title);
+  if (!sKey) {
+    return isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+  }
+  const matched = lookup.seasonWatchedByKey.get(`${sKey}::s${seasonNumber}`);
+  return matched !== undefined
+    ? matched
+    : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+}
+
+export interface WatchCollectionLookup {
+  standaloneMediaIds: Set<string>;
+  seriesKeys: Set<string>;
+}
+
+export function buildWatchCollectionLookup(entries: WatchlistEntry[]): WatchCollectionLookup {
+  const standaloneMediaIds = new Set<string>();
+  const seriesKeys = new Set<string>();
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { standaloneMediaIds, seriesKeys };
+  }
+  for (const entry of entries) {
+    const entryKey = normalizeSeriesLookupKey(entry.seriesName);
+    if (entryKey) {
+      seriesKeys.add(entryKey);
+    } else if (entry.mediaId) {
+      standaloneMediaIds.add(entry.mediaId);
+    }
+  }
+  return { standaloneMediaIds, seriesKeys };
+}
+
+export function isMediaInCollectionLookup(
+  lookup: WatchCollectionLookup,
+  item: MediaItem,
+  isSeriesGroup = false
+): boolean {
+  if (lookup.seriesKeys.size === 0 && lookup.standaloneMediaIds.size === 0) return false;
+  if (isSeriesGroup || item.category === 'Séries') {
+    const seriesKey = normalizeSeriesLookupKey(item.seriesName);
+    if (seriesKey && lookup.seriesKeys.has(seriesKey)) return true;
+  }
+  return lookup.standaloneMediaIds.has(item.id);
 }
 
 export function isMediaInWatchlist(
