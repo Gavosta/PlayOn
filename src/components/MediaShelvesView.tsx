@@ -25,7 +25,7 @@ import type {
 } from '../types/media';
 import { FavoriteHeartIcon } from './FavoriteHeartIcon';
 import { NotificationCometBorder } from './NotificationCometBorder';
-import { SeasonalShelfBanner } from './SeasonalShelfBanner';
+import { SeasonalShelfSection } from './SeasonalShelfBanner';
 import {
   isCoverDecoded,
   markCoverDecoded,
@@ -1396,87 +1396,55 @@ export const MediaShelvesView = memo(function MediaShelvesView({
         const isHalloweenShelf = shelf.filterKind === 'halloween';
 
         if (isHolidayShelf || isRemembranceShelf || isValentineShelf || isHalloweenShelf) {
+          const seasonalKind = isRemembranceShelf
+            ? 'remembrance'
+            : isValentineShelf
+              ? 'valentine'
+              : isHalloweenShelf
+                ? 'halloween'
+                : 'holiday';
           return (
-            <section
+            <SeasonalShelfSection
               key={shelf.id}
-              aria-label={shelf.title}
-              className={`playon-shelf-section relative overflow-hidden rounded-3xl shadow-[0_14px_40px_rgba(0,0,0,0.55)] border ${
-                isRemembranceShelf
-                  ? 'border-[#B94A38]/40 bg-gradient-to-b from-[#1B0D09] via-[#120907] to-[#0A0807]'
-                  : isValentineShelf
-                    ? 'border-[#E11D48]/40 bg-gradient-to-b from-[#1D0A10] via-[#13080C] to-[#0A0809]'
-                    : isHalloweenShelf
-                      ? 'border-[#9333EA]/40 bg-gradient-to-b from-[#170B1E] via-[#120912] to-[#0A0809]'
-                      : 'border-[#C89643]/40 bg-gradient-to-b from-[#1B1007] via-[#120B06] to-[#0A0807]'
-              }`}
+              kind={seasonalKind}
+              title={shelf.title}
+              variant="web"
+              onAction={() => (onOpenShelf ? onOpenShelf(shelf) : onOpenCategory(shelf.category))}
             >
-              <button
-                type="button"
-                onClick={() => (onOpenShelf ? onOpenShelf(shelf) : onOpenCategory(shelf.category))}
-                className="relative block w-full text-left group/header cursor-pointer focus-visible:outline-none"
-              >
-                <SeasonalShelfBanner
-                  kind={
-                    isRemembranceShelf
-                      ? 'remembrance'
-                      : isValentineShelf
-                        ? 'valentine'
-                        : isHalloweenShelf
-                          ? 'halloween'
-                          : 'holiday'
-                  }
-                  title={shelf.title}
-                  variant="web"
-                />
-              </button>
-
-              <div className="relative px-3.5 pb-3.5 pt-3 sm:px-5 sm:pb-5 sm:pt-3.5">
-                <div
-                  className={`pointer-events-none absolute -top-8 left-1/4 h-24 w-1/2 rounded-full blur-3xl ${
-                    isRemembranceShelf
-                      ? 'bg-[#DC2626]/10'
-                      : isValentineShelf
-                        ? 'bg-[#E11D48]/12'
-                        : isHalloweenShelf
-                          ? 'bg-[#9333EA]/14'
-                          : 'bg-[#D97706]/10'
-                  }`}
-                />
-                <ProgressiveShelfRow
-                  items={shelf.entries.slice(0, MAX_SEASONAL_SHELF_CARDS)}
-                  label={shelf.title}
-                  getPreloadUrl={(entry) =>
-                    getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
-                  }
-                  renderItem={(entry, idx) => {
-                    const { item } = entry;
-                    const isWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
-                    return (
-                      <MediaPosterCard
-                        key={`${shelf.id}-${entry.key}`}
-                        item={item}
-                        inVault={vaultIdSet.has(item.id)}
-                        savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
-                        durationSec={progressMap[item.id]?.durationSec || 0}
-                        isWatched={isWatched}
-                        inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, false)}
-                        isFavorite={isMediaInCollectionLookup(favoritesLookup, item, false)}
-                        priority={shelfIdx === 0 && idx < 5}
-                        featured
-                        isFollowing={Boolean(
-                          getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!)
-                        )}
-                        onToggleFollowItem={onToggleFollow}
-                        onSelectItem={handleSelectCardItem}
-                        onToggleWatchedItem={onToggleWatched}
-                        onToggleWatchlistItem={onToggleWatchlist}
-                        onToggleFavoriteItem={onToggleFavorite}
-                      />
-                    );
-                  }}
-                />
-              </div>
-            </section>
+              <ProgressiveShelfRow
+                items={shelf.entries.slice(0, MAX_SEASONAL_SHELF_CARDS)}
+                label={shelf.title}
+                getPreloadUrl={(entry) =>
+                  getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
+                }
+                renderItem={(entry, idx) => {
+                  const { item } = entry;
+                  const isWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                  return (
+                    <MediaPosterCard
+                      key={`${shelf.id}-${entry.key}`}
+                      item={item}
+                      inVault={vaultIdSet.has(item.id)}
+                      savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                      durationSec={progressMap[item.id]?.durationSec || 0}
+                      isWatched={isWatched}
+                      inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, false)}
+                      isFavorite={isMediaInCollectionLookup(favoritesLookup, item, false)}
+                      priority={shelfIdx === 0 && idx < 5}
+                      featured
+                      isFollowing={Boolean(
+                        getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!)
+                      )}
+                      onToggleFollowItem={onToggleFollow}
+                      onSelectItem={handleSelectCardItem}
+                      onToggleWatchedItem={onToggleWatched}
+                      onToggleWatchlistItem={onToggleWatchlist}
+                      onToggleFavoriteItem={onToggleFavorite}
+                    />
+                  );
+                }}
+              />
+            </SeasonalShelfSection>
           );
         }
 

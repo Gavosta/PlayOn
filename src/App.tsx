@@ -2375,6 +2375,13 @@ export default function App() {
               activeProfile={activeProfile}
               authToken={authToken}
               isAdmin={isAdmin}
+              canChangeTranscode={clientPermissions.canChangeTranscode}
+              playerPreferences={playerPreferences}
+              onUpdatePlayerPreferences={(patch) => {
+                setPlayerPreferences(
+                  savePlayerPreferences(patch, activeProfileId, playerPreferencesAccountId)
+                );
+              }}
               disableHistory={Boolean(privacy?.disableHistory)}
               shuffleSeed={launchShuffleSeed}
               onReshuffleFeatured={reseedShuffleSeeds}

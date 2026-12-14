@@ -15,6 +15,7 @@ import {
   deriveMaxQualityFromAllowed,
   getAllowedVideoQualities,
   getVideoQualityPreset,
+  resolveInitialVideoQuality,
   VIDEO_QUALITY_PRESETS,
 } from '../utils/transcodePresets';
 
@@ -32,7 +33,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
     preferredAudioLayout: 'auto',
     maxQuality: 'original',
     allowedVideoQualities: [...ALL_VIDEO_QUALITY_IDS],
-    defaultClientQuality: 'auto',
+    defaultClientQuality: '1080p-medium',
     enableAutoTranscodeForIncompatible: true,
   });
   const [saving, setSaving] = useState(false);
@@ -63,6 +64,14 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
   const highestAllowedPreset = useMemo(
     () => getVideoQualityPreset(allowedQualities[0] || '720p'),
     [allowedQualities]
+  );
+
+  const autoDefaultPreset = useMemo(
+    () =>
+      getVideoQualityPreset(
+        resolveInitialVideoQuality({ ...settings, defaultClientQuality: 'auto' })
+      ),
+    [settings]
   );
 
   const updateSettings = async (patch: Partial<TranscodeSettings>) => {
@@ -460,7 +469,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             <select
               id="tc-defaultq"
               disabled={saving}
-              value={settings.defaultClientQuality || 'auto'}
+              value={settings.defaultClientQuality || '1080p-medium'}
               onChange={(e) =>
                 updateSettings({
                   defaultClientQuality: e.target.value as TranscodeSettings['defaultClientQuality'],
@@ -469,7 +478,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
               className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
             >
               <option value="auto">
-                Auto ({highestAllowedPreset.title} · {highestAllowedPreset.bitrateLabel})
+                Auto ({autoDefaultPreset.title} · {autoDefaultPreset.bitrateLabel})
               </option>
               {VIDEO_QUALITY_PRESETS.filter((p) => allowedQualities.includes(p.id)).map(
                 (preset) => (

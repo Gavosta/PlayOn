@@ -51,7 +51,9 @@ import {
   getAllowedVideoQualities,
   getVideoQualityPreset,
   isVideoTranscodeQuality,
+  pickFallbackVideoQuality,
   resolveEffectiveVideoQuality,
+  resolveInitialMediaQuality,
   resolveInitialVideoQuality,
 } from '../utils/transcodePresets';
 import {
@@ -711,7 +713,17 @@ export function VideoPlayerModal({
   const partyStateReceivedAtRef = useRef(Date.now());
   const previousPartyRoomCodeRef = useRef<string | null>(null);
 
-  const [quality, setQuality] = useState<TranscodeQuality>('original');
+  const [quality, setQuality] = useState<TranscodeQuality>(() =>
+    media
+      ? resolveInitialMediaQuality({
+          mediaKind: media.mediaKind,
+          preferredVideoQuality: playerPreferences?.videoQuality,
+          preferredAudioQuality: playerPreferences?.audioQuality,
+          settings: null,
+          canChangeTranscode,
+        })
+      : '1080p-medium'
+  );
   const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
   const userChangedQualityRef = useRef(false);
   const userChangedAudioRef = useRef(false);
@@ -1706,17 +1718,14 @@ export function VideoPlayerModal({
       settings: TranscodeSettings | null | undefined,
       canChange: boolean
     ): TranscodeQuality => {
-      if (!item) return 'original';
-      if (item.mediaKind === 'audio') {
-        return prefs?.audioQuality || 'original';
-      }
-      if (!canChange) {
-        return resolveInitialVideoQuality(settings);
-      }
-      if (prefs?.videoQuality) {
-        return resolveEffectiveVideoQuality(prefs.videoQuality, settings);
-      }
-      return resolveInitialVideoQuality(settings);
+      if (!item) return '1080p-medium';
+      return resolveInitialMediaQuality({
+        mediaKind: item.mediaKind,
+        preferredVideoQuality: prefs?.videoQuality,
+        preferredAudioQuality: prefs?.audioQuality,
+        settings,
+        canChangeTranscode: canChange,
+      });
     },
     []
   );
@@ -2576,10 +2585,14 @@ export function VideoPlayerModal({
       ? initialTicketSnapshotRef.current.ticket || streamTicket || null
       : streamTicket;
 
-  const effectiveStreamQuality: TranscodeQuality =
+  const rawStreamQuality: TranscodeQuality =
     fallbackStep >= 2 && quality === 'original' && media?.mediaKind !== 'audio'
-      ? '720p'
+      ? pickFallbackVideoQuality(2, transcodeSettings)
       : quality;
+  const effectiveStreamQuality: TranscodeQuality =
+    media?.mediaKind !== 'audio' && transcodeSettings
+      ? resolveEffectiveVideoQuality(rawStreamQuality, transcodeSettings)
+      : rawStreamQuality;
 
   const streamParams = new URLSearchParams();
   if (stableTicketForStream) streamParams.set('ticket', stableTicketForStream);
@@ -3403,6 +3416,15 @@ export function VideoPlayerModal({
   const handleQualityChange = (nextQuality: TranscodeQuality) => {
     if (!canChangeTranscode) {
       setStreamNotice('Changement de qualité verrouillé par l’administrateur.');
+      window.setTimeout(() => setStreamNotice(''), 3500);
+      return;
+    }
+    if (
+      media.mediaKind !== 'audio' &&
+      isVideoTranscodeQuality(nextQuality) &&
+      !allowedVideoQualities.includes(nextQuality)
+    ) {
+      setStreamNotice('Cette qualité n’est pas autorisée dans les réglages de transcodage du Hôte.');
       window.setTimeout(() => setStreamNotice(''), 3500);
       return;
     }

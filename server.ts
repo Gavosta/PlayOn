@@ -154,7 +154,10 @@ import type {
   WatchPartyState,
   WatchProgressEntry,
 } from './src/types/media.ts';
-import { ALL_VIDEO_QUALITY_IDS } from './src/utils/transcodePresets.ts';
+import {
+  ALL_VIDEO_QUALITY_IDS,
+  resolveServerStreamVideoQuality,
+} from './src/utils/transcodePresets.ts';
 import {
   extractDirectoryMediaContext,
   extractSeriesBaseName,
@@ -8774,14 +8777,26 @@ async function startServer() {
     req: Request,
     item: MediaItem,
     filePath: string,
-    settings: ReturnType<typeof readSettings>
+    settings: ReturnType<typeof readSettings>,
+    caller: PublicUser | null = null
   ) => {
     const rawQuality = typeof req.query.quality === 'string' ? req.query.quality : 'original';
-    const requestedQuality: TranscodeQuality = ALLOWED_STREAM_QUALITIES.has(
+    const parsedRequestedQuality: TranscodeQuality = ALLOWED_STREAM_QUALITIES.has(
       rawQuality as TranscodeQuality
     )
       ? (rawQuality as TranscodeQuality)
       : 'original';
+
+    const isOfflineDownload = req.query.download === '1';
+    const canCallerChangeTranscode = caller ? hasClientPermission(caller, 'canChangeTranscode') : true;
+    const requestedQuality: TranscodeQuality =
+      item.mediaKind !== 'audio' && !isOfflineDownload
+        ? resolveServerStreamVideoQuality({
+            requested: parsedRequestedQuality,
+            settings: settings.transcode,
+            canChangeTranscode: canCallerChangeTranscode,
+          })
+        : parsedRequestedQuality;
 
     const requestedVideoCodec: TranscodeVideoCodec = settings.transcode.preferredVideoCodec;
     const requestedAudioCodec: TranscodeAudioCodec = settings.transcode.preferredAudioCodec;
@@ -8827,7 +8842,8 @@ async function startServer() {
     const selectedAudioTrack = item.audioTracks?.[audioTrackIndex];
     const sourceAudioChannels = selectedAudioTrack?.channels || undefined;
 
-    const forceDirect = req.query.direct === '1' || req.query.download === '1';
+    const forceDirect =
+      isOfflineDownload || (req.query.direct === '1' && requestedQuality === 'original');
     const autoTranscodeNeeded =
       !forceDirect &&
       requestedQuality === 'original' &&
@@ -8987,7 +9003,7 @@ async function startServer() {
       return;
     }
 
-    const parsed = parseStreamTranscodeRequest(req, item, filePath, settings);
+    const parsed = parseStreamTranscodeRequest(req, item, filePath, settings, caller);
 
     if (req.method === 'HEAD') {
       if (parsed.shouldTranscode) {
@@ -9051,8 +9067,8 @@ async function startServer() {
   app.get('/api/stream/:id/hls/index.m3u8', async (req, res) => {
     const target = resolveAuthorizedStreamTarget(req, res);
     if (!target) return;
-    const { id, settings, item, filePath } = target;
-    const parsed = parseStreamTranscodeRequest(req, item, filePath, settings);
+    const { id, settings, caller, item, filePath } = target;
+    const parsed = parseStreamTranscodeRequest(req, item, filePath, settings, caller);
 
     const segParams = new URLSearchParams();
     if (typeof req.query.ticket === 'string' && req.query.ticket) {

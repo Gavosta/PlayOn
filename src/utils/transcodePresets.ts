@@ -235,6 +235,8 @@ export function getAllowedVideoQualities(
   return [fallback ? fallback.id : '720p'];
 }
 
+export const DEFAULT_VIDEO_CLIENT_QUALITY: VideoTranscodeQuality = '1080p-medium';
+
 export function resolveInitialVideoQuality(
   settings?: Partial<TranscodeSettings> | null
 ): VideoTranscodeQuality {
@@ -246,7 +248,24 @@ export function resolveInitialVideoQuality(
   ) {
     return settings.defaultClientQuality;
   }
-  return allowed[0] || '720p';
+  const effective = resolveEffectiveVideoQuality(DEFAULT_VIDEO_CLIENT_QUALITY, settings);
+  return isVideoTranscodeQuality(effective) ? effective : allowed[0] || '720p';
+}
+
+export function resolveInitialMediaQuality(opts: {
+  mediaKind?: 'video' | 'audio' | null;
+  preferredVideoQuality?: VideoTranscodeQuality;
+  preferredAudioQuality?: TranscodeQuality;
+  settings?: Partial<TranscodeSettings> | null;
+  canChangeTranscode?: boolean;
+}): TranscodeQuality {
+  if (opts.mediaKind === 'audio') {
+    return opts.preferredAudioQuality || 'original';
+  }
+  if (opts.canChangeTranscode !== false && opts.preferredVideoQuality) {
+    return resolveEffectiveVideoQuality(opts.preferredVideoQuality, opts.settings);
+  }
+  return resolveInitialVideoQuality(opts.settings);
 }
 
 export function resolveEffectiveVideoQuality(
@@ -274,6 +293,24 @@ export function resolveEffectiveVideoQuality(
   }
   // Otherwise return the lowest allowed quality
   return allowed[allowed.length - 1] || '720p';
+}
+
+export function resolveServerStreamVideoQuality(opts: {
+  requested: TranscodeQuality;
+  settings?: Partial<TranscodeSettings> | null;
+  canChangeTranscode?: boolean;
+}): TranscodeQuality {
+  if (
+    opts.requested === 'audio-lossless' ||
+    opts.requested === 'audio-aac' ||
+    opts.requested === 'audio-ac3'
+  ) {
+    return opts.requested;
+  }
+  if (opts.canChangeTranscode === false) {
+    return resolveInitialVideoQuality(opts.settings);
+  }
+  return resolveEffectiveVideoQuality(opts.requested, opts.settings);
 }
 
 export function pickFallbackVideoQuality(

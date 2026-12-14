@@ -88,7 +88,7 @@ export const DEFAULT_TRANSCODE_SETTINGS: TranscodeSettings = {
   preferredAudioLayout: 'auto',
   maxQuality: 'original',
   allowedVideoQualities: [...ALL_VIDEO_QUALITY_IDS],
-  defaultClientQuality: 'auto',
+  defaultClientQuality: '1080p-medium',
   enableAutoTranscodeForIncompatible: true,
 };
 

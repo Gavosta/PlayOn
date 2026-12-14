@@ -23,14 +23,16 @@ import {
 } from 'lucide-react';
 import { PlayOnUpdateIcon, PlayOnWordmark } from './PlayOnBrand';
 import { isSeriesMediaItem } from './MediaDetailView';
-import { SeasonalShelfBanner } from './SeasonalShelfBanner';
+import { SeasonalShelfSection } from './SeasonalShelfBanner';
 import type {
   CastSessionState,
   FamilyProfile,
   MediaCategory,
   MediaItem,
   TranscodeQuality,
+  TranscodeSettings,
   UpdateStatus,
+  UserPlayerPreferences,
   WatchlistEntry,
   WatchProgressEntry,
 } from '../types/media';
@@ -72,6 +74,15 @@ import {
   shouldUseNativeHlsTransport,
   type TvClientCaps,
 } from '../utils/tvPlaybackStrategy';
+import {
+  getAllowedVideoQualities,
+  getVideoQualityPreset,
+  isVideoTranscodeQuality,
+  pickFallbackVideoQuality,
+  resolveEffectiveVideoQuality,
+  resolveInitialMediaQuality,
+  resolveInitialVideoQuality,
+} from '../utils/transcodePresets';
 
 const TV_DIRECT_CONTAINER_EXTS = [
   '.mp4',
@@ -197,6 +208,9 @@ interface TvReceiverScreenProps {
   activeProfile?: FamilyProfile | null;
   authToken?: string | null;
   isAdmin?: boolean;
+  canChangeTranscode?: boolean;
+  playerPreferences?: UserPlayerPreferences | null;
+  onUpdatePlayerPreferences?: (patch: Partial<UserPlayerPreferences>) => void;
   disableHistory?: boolean;
   shuffleSeed?: number;
   onReshuffleFeatured?: () => void;
@@ -219,6 +233,9 @@ export function TvReceiverScreen({
   activeProfile = null,
   authToken = null,
   isAdmin = false,
+  canChangeTranscode = true,
+  playerPreferences = null,
+  onUpdatePlayerPreferences,
   disableHistory = false,
   shuffleSeed: externalShuffleSeed,
   onReshuffleFeatured,
@@ -244,7 +261,17 @@ export function TvReceiverScreen({
   const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
   const [streamTicket, setStreamTicket] = useState<string | null>(null);
   const [ticketLoading, setTicketLoading] = useState(false);
-  const [quality, setQuality] = useState<TranscodeQuality>('original');
+  const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
+  const [quality, setQuality] = useState<TranscodeQuality>(() =>
+    resolveInitialMediaQuality({
+      mediaKind: 'video',
+      preferredVideoQuality: playerPreferences?.videoQuality,
+      preferredAudioQuality: playerPreferences?.audioQuality,
+      settings: null,
+      canChangeTranscode,
+    })
+  );
+  const userChangedQualityRef = useRef(false);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
@@ -264,6 +291,34 @@ export function TvReceiverScreen({
     setLocalTvShuffleSeed(createRandomShuffleSeed());
   }, [activeAccountId, activeProfileId]);
   const activeTvShuffleSeed = externalShuffleSeed ?? localTvShuffleSeed;
+
+  useEffect(() => {
+    let active = true;
+    const loadSettings = () => {
+      fetch('/api/transcode/capabilities')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { settings?: TranscodeSettings } | null) => {
+          if (active && data?.settings) {
+            setTranscodeSettings(data.settings);
+          }
+        })
+        .catch(() => {});
+    };
+    loadSettings();
+    const onUpdated = (ev: Event) => {
+      const custom = ev as CustomEvent<TranscodeSettings>;
+      if (custom.detail) {
+        setTranscodeSettings(custom.detail);
+      } else {
+        loadSettings();
+      }
+    };
+    window.addEventListener('playon:transcode-settings-updated', onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('playon:transcode-settings-updated', onUpdated);
+    };
+  }, [localMedia?.id]);
 
   const tvCodecCaps = useMemo(() => detectTvCodecCaps(), []);
   const [safeMode, setSafeMode] = useState<boolean>(() => tvCodecCaps.isFireTvDevice);
@@ -419,9 +474,17 @@ export function TvReceiverScreen({
     setPlaybackError('');
     setAutoplayMutedNotice(false);
     setNeedsPlaybackGesture(false);
+    const initialVideoQuality = resolveInitialMediaQuality({
+      mediaKind: activeMedia?.mediaKind,
+      preferredVideoQuality: playerPreferences?.videoQuality,
+      preferredAudioQuality: playerPreferences?.audioQuality,
+      settings: transcodeSettings,
+      canChangeTranscode,
+    });
+    userChangedQualityRef.current = false;
     setStreamTicket(null);
     setTicketLoading(Boolean(activeMedia && activeTok));
-    setQuality('original');
+    setQuality(initialVideoQuality);
     setQualityOpen(false);
     setScrubTime(null);
     isTvStoppingRef.current = false;
@@ -447,7 +510,9 @@ export function TvReceiverScreen({
     const initialStart = Math.max(0, pendingStartPosRef.current ?? 0);
     pendingStartPosRef.current = null;
     const autoTranscoded =
-      tvCodecCaps.isFireTvDevice || isLikelyTvAutoTranscoded(activeMedia, tvCodecCaps);
+      tvCodecCaps.isFireTvDevice ||
+      initialVideoQuality !== 'original' ||
+      isLikelyTvAutoTranscoded(activeMedia, tvCodecCaps);
     isLiveTranscodeRef.current = autoTranscoded;
 
     if (initialStart > 2) {
@@ -527,6 +592,25 @@ export function TvReceiverScreen({
       active = false;
     };
   }, [localMedia?.id, tvCodecCaps]);
+
+  useEffect(() => {
+    if (!localMedia) return;
+    if (!userChangedQualityRef.current) {
+      const target = resolveInitialMediaQuality({
+        mediaKind: localMedia.mediaKind,
+        preferredVideoQuality: playerPreferences?.videoQuality,
+        preferredAudioQuality: playerPreferences?.audioQuality,
+        settings: transcodeSettings,
+        canChangeTranscode,
+      });
+      setQuality((prev) => (prev === target ? prev : target));
+    } else if (localMedia.mediaKind !== 'audio' && transcodeSettings) {
+      const allowed = getAllowedVideoQualities(transcodeSettings);
+      if (isVideoTranscodeQuality(quality) && !allowed.includes(quality)) {
+        setQuality(resolveInitialVideoQuality(transcodeSettings));
+      }
+    }
+  }, [localMedia?.id, localMedia?.mediaKind, playerPreferences, transcodeSettings, canChangeTranscode]);
 
   const syncTvProgress = useCallback(
     (mediaItem: MediaItem, posSec: number, durSec: number, force = false, ended = false) => {
@@ -1449,10 +1533,16 @@ export function TvReceiverScreen({
   if (localMedia) {
     // Lite mode caps Original progressive streams at 1080p/4.5 Mbps; safeMode enforces universal H.264 8-bit Main@L4.0 + AAC 2.0 stereo
     // right from startup on Amazon Fire TV / Fire Stick; fallbackLevel 2 steps down to 720p if the stick still struggles.
-    const activeQuality: TranscodeQuality =
-      fallbackLevel >= 2 && quality === 'original' && localMedia.mediaKind !== 'audio'
-        ? '720p'
+    const rawTvQuality: TranscodeQuality =
+      fallbackLevel >= 2 &&
+      (quality === 'original' || !userChangedQualityRef.current) &&
+      localMedia.mediaKind !== 'audio'
+        ? pickFallbackVideoQuality(2, transcodeSettings)
         : quality;
+    const activeQuality: TranscodeQuality =
+      localMedia.mediaKind !== 'audio' && transcodeSettings
+        ? resolveEffectiveVideoQuality(rawTvQuality, transcodeSettings)
+        : rawTvQuality;
 
     const params = buildTvCompatibleStreamParams({
       ticket: streamTicket,
@@ -1489,6 +1579,7 @@ export function TvReceiverScreen({
         : streamPath;
     const videoKey = `${localMedia.id}-${useHlsTransport ? 'hls' : 'mp4'}-${safeMode ? 'safe' : 'auto'}-f${fallbackLevel}-q${activeQuality}-s${Math.floor(transcodeStartSec)}-r${retryNonce}`;
 
+    const allowedTvVideoQualities = getAllowedVideoQualities(transcodeSettings);
     const qualityOptions: Array<{ id: TranscodeQuality; label: string }> =
       localMedia.mediaKind === 'audio'
         ? [
@@ -1497,13 +1588,10 @@ export function TvReceiverScreen({
             { id: 'audio-aac', label: 'AAC 320 kbps' },
             { id: 'audio-ac3', label: 'AC3 448 kbps' },
           ]
-        : [
-            { id: 'original', label: 'Original' },
-            { id: '4k', label: '4K (2160p)' },
-            { id: '2k', label: '2K (1440p)' },
-            { id: '1080p', label: '1080p' },
-            { id: '720p', label: '720p' },
-          ];
+        : allowedTvVideoQualities.map((id) => ({
+            id,
+            label: getVideoQualityPreset(id).shortLabel,
+          }));
 
     const displayedTime = scrubTime !== null ? scrubTime : currentTime;
     const effectiveDurForUi =
@@ -1548,7 +1636,11 @@ export function TvReceiverScreen({
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>
-                {activeQuality === 'original' ? 'Original' : activeQuality.toUpperCase()}
+                {activeQuality === 'original'
+                  ? 'Original'
+                  : isVideoTranscodeQuality(activeQuality)
+                    ? getVideoQualityPreset(activeQuality).shortLabel
+                    : activeQuality.toUpperCase()}
                 {safeMode ? ' · Compatible' : ''}
               </span>
             </button>
@@ -1885,9 +1977,23 @@ export function TvReceiverScreen({
                 <button
                   key={opt.id}
                   type="button"
+                  disabled={!canChangeTranscode}
                   onClick={() => {
+                    if (!canChangeTranscode) {
+                      setQualityOpen(false);
+                      return;
+                    }
+                    if (
+                      localMedia.mediaKind !== 'audio' &&
+                      isVideoTranscodeQuality(opt.id) &&
+                      !allowedTvVideoQualities.includes(opt.id)
+                    ) {
+                      setQualityOpen(false);
+                      return;
+                    }
                     const pos = getActualCurrentTime();
                     internalReloadingRef.current = true;
+                    userChangedQualityRef.current = true;
                     setFallbackLevel(0);
                     setStreamRetryCount(0);
                     setRetryNonce((n) => n + 1);
@@ -1904,8 +2010,22 @@ export function TvReceiverScreen({
                     }
                     setQuality(opt.id);
                     setQualityOpen(false);
+                    if (localMedia.mediaKind === 'audio') {
+                      if (
+                        opt.id === 'original' ||
+                        opt.id === 'audio-lossless' ||
+                        opt.id === 'audio-aac' ||
+                        opt.id === 'audio-ac3'
+                      ) {
+                        onUpdatePlayerPreferences?.({ audioQuality: opt.id });
+                      }
+                    } else if (isVideoTranscodeQuality(opt.id)) {
+                      onUpdatePlayerPreferences?.({ videoQuality: opt.id });
+                    }
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                    !canChangeTranscode ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                  } ${
                     activeQuality === opt.id
                       ? 'playon-btn-primary'
                       : 'bg-[#090B10] border border-white/10 text-[#D1D5DB]'
@@ -3026,74 +3146,8 @@ export function TvReceiverScreen({
                     isHolidayShelf || isRemembranceShelf || isValentineShelf || isHalloweenShelf;
                   const isSeasonShelf = shelf.filterKind === 'recent-seasons';
                   const isSeriesShelf = shelf.filterKind === 'recent-series' || isSeasonShelf;
-                  return (
-                    <section
-                      key={`tv-recent-${shelf.id}`}
-                      className={
-                        isRemembranceShelf
-                          ? 'rounded-3xl border border-[#B94A38]/40 bg-gradient-to-b from-[#1B0D09] via-[#120907] to-[#0A0807] overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]'
-                          : isValentineShelf
-                            ? 'rounded-3xl border border-[#E11D48]/40 bg-gradient-to-b from-[#1D0A10] via-[#13080C] to-[#0A0809] overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]'
-                            : isHalloweenShelf
-                              ? 'rounded-3xl border border-[#9333EA]/40 bg-gradient-to-b from-[#170B1E] via-[#120912] to-[#0A0809] overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]'
-                              : isHolidayShelf
-                                ? 'rounded-3xl border border-[#C89643]/40 bg-gradient-to-b from-[#1B1007] via-[#120B06] to-[#0A0807] overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]'
-                                : 'rounded-3xl border border-[#FB923C]/15 bg-gradient-to-br from-[#1B1720] via-[#11151E] to-[#0C1018] p-4 sm:p-5 space-y-4'
-                      }
-                    >
-                      {isSeasonalShelf ? (
-                        <SeasonalShelfBanner
-                          kind={
-                            isRemembranceShelf
-                              ? 'remembrance'
-                              : isValentineShelf
-                                ? 'valentine'
-                                : isHalloweenShelf
-                                  ? 'halloween'
-                                  : 'holiday'
-                          }
-                          title={shelf.title}
-                          variant="tv"
-                          actionLabel={isExpanded ? 'Réduire' : 'Tout voir'}
-                          onAction={
-                            shelf.entries.length > 24
-                              ? () =>
-                                  setExpandedRecentShelfIds((prev) => ({
-                                    ...prev,
-                                    [shelf.id]: !prev[shelf.id],
-                                  }))
-                              : undefined
-                          }
-                        />
-                      ) : (
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <Sparkles className="w-5 h-5 shrink-0 text-[#FDBA74]" />
-                            <h2 className="text-xl font-bold text-[#F4F5F7] truncate">{shelf.title}</h2>
-                            <span className="shrink-0 rounded-full border border-[#FB923C]/30 bg-[#FB923C]/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.16em] text-[#FDBA74]">
-                              Récent
-                            </span>
-                          </div>
-                          {shelf.entries.length > 24 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedRecentShelfIds((prev) => ({
-                                  ...prev,
-                                  [shelf.id]: !prev[shelf.id],
-                                }))
-                              }
-                              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-semibold text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-                            >
-                              <span>
-                                {isExpanded ? 'Réduire' : 'Tout voir'}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      <div className={isSeasonalShelf ? 'p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5' : 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5'}>
+                  const tvGridContent = (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
                         {visibleEntries.map((entry) => {
                           const item = entry.item;
                           const sTitle = isSeriesShelf ? item.seriesName || item.title : item.title;
@@ -3222,7 +3276,68 @@ export function TvReceiverScreen({
                             </div>
                           );
                         })}
+                    </div>
+                  );
+
+                  if (isSeasonalShelf) {
+                    const seasonalKind = isRemembranceShelf
+                      ? 'remembrance'
+                      : isValentineShelf
+                        ? 'valentine'
+                        : isHalloweenShelf
+                          ? 'halloween'
+                          : 'holiday';
+                    return (
+                      <SeasonalShelfSection
+                        key={`tv-recent-${shelf.id}`}
+                        kind={seasonalKind}
+                        title={shelf.title}
+                        variant="tv"
+                        actionLabel={isExpanded ? 'Réduire' : 'Tout voir'}
+                        onAction={
+                          shelf.entries.length > 24
+                            ? () =>
+                                setExpandedRecentShelfIds((prev) => ({
+                                  ...prev,
+                                  [shelf.id]: !prev[shelf.id],
+                                }))
+                            : undefined
+                        }
+                      >
+                        {tvGridContent}
+                      </SeasonalShelfSection>
+                    );
+                  }
+
+                  return (
+                    <section
+                      key={`tv-recent-${shelf.id}`}
+                      className="rounded-3xl border border-[#FB923C]/15 bg-gradient-to-br from-[#1B1720] via-[#11151E] to-[#0C1018] p-4 sm:p-5 space-y-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Sparkles className="w-5 h-5 shrink-0 text-[#FDBA74]" />
+                          <h2 className="text-xl font-bold text-[#F4F5F7] truncate">{shelf.title}</h2>
+                          <span className="shrink-0 rounded-full border border-[#FB923C]/30 bg-[#FB923C]/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.16em] text-[#FDBA74]">
+                            Récent
+                          </span>
+                        </div>
+                        {shelf.entries.length > 24 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRecentShelfIds((prev) => ({
+                                ...prev,
+                                [shelf.id]: !prev[shelf.id],
+                              }))
+                            }
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-semibold text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            <span>{isExpanded ? 'Réduire' : 'Tout voir'}</span>
+                          </button>
+                        )}
                       </div>
+                      {tvGridContent}
                     </section>
                   );
                 })}
