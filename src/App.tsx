@@ -2817,6 +2817,7 @@ export default function App() {
                             <Search className="w-4 h-4 text-[#FB923C] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                             <input
                               ref={homeSearchInputRef}
+                              name="library-search"
                               type="search"
                               value={searchQuery}
                               onChange={(e) => {
@@ -2858,6 +2859,7 @@ export default function App() {
 
                           <div className="grid grid-cols-2 md:flex md:items-center gap-2 shrink-0">
                             <select
+                              name="filter-year"
                               aria-label="Filtrer par année"
                               value={selectedYear}
                               onChange={(e) => {
@@ -2878,6 +2880,7 @@ export default function App() {
                             </select>
 
                             <select
+                              name="filter-actor"
                               aria-label="Filtrer par acteur"
                               value={selectedActor}
                               onChange={(e) => {
@@ -3358,6 +3361,7 @@ export default function App() {
               Entrez l’adresse LAN (<code className="font-mono">http://192.168.x.x:3000</code>) ou l’URL HTTPS du serveur Hôte Windows.
             </p>
             <input
+              name="remote-server-url"
               type="url"
               required
               value={remoteServerInput}

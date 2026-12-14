@@ -193,6 +193,7 @@ export function DiagnosticLogsPanel({ authToken }: DiagnosticLogsPanelProps) {
           <label className="relative min-w-[220px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9AA3B2]" />
             <input
+              name="diagnostic-logs-search"
               type="search"
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}

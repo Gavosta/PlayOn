@@ -411,6 +411,7 @@ export function AuthGatePanel({
           </div>
           <label className="flex items-center gap-2 text-xs text-[#9AA3B2] hover:text-[#D1D5DB] cursor-pointer select-none pt-0.5">
             <input
+              name="auth-show-password"
               type="checkbox"
               checked={showPassword}
               onChange={(e) => setShowPassword(e.target.checked)}
@@ -463,6 +464,7 @@ export function AuthGatePanel({
         {mode === 'login' && (
           <label className="flex items-center gap-2.5 text-xs text-[#D1D5DB] cursor-pointer select-none">
             <input
+              name="auth-remember-credentials"
               type="checkbox"
               checked={rememberCredentials}
               onChange={(e) => {

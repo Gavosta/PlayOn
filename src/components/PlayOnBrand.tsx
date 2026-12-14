@@ -669,6 +669,7 @@ export function PlayOnWelcomeSplash({
 
                       <input
                         ref={pinInputRef}
+                        name="profile-pin"
                         type="password"
                         inputMode="numeric"
                         autoComplete="off"

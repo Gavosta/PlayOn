@@ -682,6 +682,7 @@ export function NetworkPrivacyView({
                 </div>
                 <label className="flex items-center gap-2 text-xs text-[#9AA3B2] hover:text-[#D1D5DB] cursor-pointer select-none pt-0.5">
                   <input
+                    name="admin-show-password"
                     type="checkbox"
                     checked={showAdminPass}
                     onChange={(e) => setShowAdminPass(e.target.checked)}
@@ -693,6 +694,7 @@ export function NetworkPrivacyView({
 
               <label className="flex items-center gap-2.5 text-xs text-[#D1D5DB] cursor-pointer select-none">
                 <input
+                  name="admin-remember-login"
                   type="checkbox"
                   checked={rememberAdminLogin}
                   onChange={(e) => {
@@ -811,6 +813,7 @@ export function NetworkPrivacyView({
             {privacy?.hasPinConfigured && (
               <form onSubmit={handleUnlock} className="flex items-center gap-2">
                 <input
+                  name="admin-unlock-pin"
                   type="password"
                   value={unlockPinInput}
                   onChange={(e) => setUnlockPinInput(e.target.value)}
@@ -1497,6 +1500,7 @@ export function NetworkPrivacyView({
 
                 <label className="flex items-center gap-2.5 text-sm text-[#D1D5DB] cursor-pointer">
                   <input
+                    name="network-tls-enabled"
                     type="checkbox"
                     checked={tlsEnabled}
                     onChange={(e) => setTlsEnabled(e.target.checked)}
@@ -1536,6 +1540,7 @@ export function NetworkPrivacyView({
                     </p>
                   </div>
                   <input
+                    name="privacy-require-auth"
                     type="checkbox"
                     checked={Boolean(privacy?.requireAuthForMedia)}
                     onChange={(e) => {
@@ -1559,6 +1564,7 @@ export function NetworkPrivacyView({
                     </p>
                   </div>
                   <input
+                    name="privacy-allow-self-registration"
                     type="checkbox"
                     checked={Boolean(privacy?.allowSelfRegistration)}
                     onChange={(e) => onSavePrivacy({ allowSelfRegistration: e.target.checked })}
@@ -1576,6 +1582,7 @@ export function NetworkPrivacyView({
                     </p>
                   </div>
                   <input
+                    name="privacy-require-invite-code"
                     type="checkbox"
                     checked={Boolean(privacy?.requireInviteCode)}
                     onChange={(e) => {
@@ -1603,6 +1610,7 @@ export function NetworkPrivacyView({
                     </p>
                   </div>
                   <input
+                    name="privacy-zero-telemetry"
                     type="checkbox"
                     checked={Boolean(privacy?.zeroTelemetry)}
                     onChange={(e) => onSavePrivacy({ zeroTelemetry: e.target.checked })}
@@ -1620,6 +1628,7 @@ export function NetworkPrivacyView({
                     </p>
                   </div>
                   <input
+                    name="privacy-disable-history"
                     type="checkbox"
                     checked={Boolean(privacy?.disableHistory)}
                     onChange={(e) => onSavePrivacy({ disableHistory: e.target.checked })}
@@ -1637,6 +1646,7 @@ export function NetworkPrivacyView({
                     </p>
                   </div>
                   <input
+                    name="privacy-allow-offline-downloads"
                     type="checkbox"
                     checked={Boolean(privacy?.allowOfflineDownloads)}
                     onChange={(e) =>
@@ -1650,6 +1660,7 @@ export function NetworkPrivacyView({
               <div className="pt-4 border-t border-white/[0.08] space-y-4">
                 <form onSubmit={handleSetPin} className="flex flex-wrap items-center gap-2">
                   <input
+                    name="privacy-backup-pin"
                     type="password"
                     minLength={4}
                     value={newPinInput}

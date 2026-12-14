@@ -520,6 +520,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
           </p>
         </div>
         <input
+          name="transcode-auto-incompatible"
           type="checkbox"
           disabled={saving}
           checked={settings.enableAutoTranscodeForIncompatible}

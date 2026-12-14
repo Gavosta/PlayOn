@@ -1358,6 +1358,7 @@ export function MediaEditPanel({
                       <div className="md:col-span-4 space-y-1">
                         <label className="block text-[11px] text-[#9AA3B2]">Chemin</label>
                         <input
+                          name="folder-edit-path"
                           type="text"
                           value={editPath}
                           onChange={(e) => setEditPath(e.target.value)}
@@ -1367,6 +1368,7 @@ export function MediaEditPanel({
                       <div className="md:col-span-3 space-y-1">
                         <label className="block text-[11px] text-[#9AA3B2]">Libellé</label>
                         <input
+                          name="folder-edit-label"
                           type="text"
                           value={editLabel}
                           onChange={(e) => setEditLabel(e.target.value)}
@@ -1376,6 +1378,7 @@ export function MediaEditPanel({
                       <div className="md:col-span-2 space-y-1">
                         <label className="block text-[11px] text-[#9AA3B2]">Catégorie</label>
                         <select
+                          name="folder-edit-category"
                           value={editCategory}
                           onChange={(e) => setEditCategory(e.target.value as MediaCategory)}
                           className="w-full px-2 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
@@ -1479,6 +1482,7 @@ export function MediaEditPanel({
             <div className="relative">
               <Search className="w-4 h-4 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                name="media-edit-search"
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -1489,6 +1493,7 @@ export function MediaEditPanel({
             </div>
 
             <select
+              name="media-edit-category-filter"
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value as 'all' | MediaCategory)}
               aria-label="Filtrer par catégorie dans Media Edit"
@@ -1939,6 +1944,7 @@ export function MediaEditPanel({
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="inline-flex items-center justify-center min-h-[38px] px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
                             <input
+                              name="media-edit-cover-file"
                               type="file"
                               accept="image/*"
                               className="sr-only"
@@ -1974,6 +1980,7 @@ export function MediaEditPanel({
                           )}
                         </div>
                         <input
+                          name="media-edit-poster-url"
                           type="text"
                           value={draft.posterUrl}
                           onChange={(e) => updateDraftField('posterUrl', e.target.value)}
@@ -2030,6 +2037,7 @@ export function MediaEditPanel({
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="inline-flex items-center justify-center min-h-[38px] px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
                             <input
+                              name="media-edit-backdrop-file"
                               type="file"
                               accept="image/*"
                               className="sr-only"
@@ -2065,6 +2073,7 @@ export function MediaEditPanel({
                           )}
                         </div>
                         <input
+                          name="media-edit-backdrop-url"
                           type="text"
                           value={draft.backdropUrl}
                           onChange={(e) => updateDraftField('backdropUrl', e.target.value)}
@@ -2092,6 +2101,7 @@ export function MediaEditPanel({
                     </p>
                     <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                       <input
+                        name="media-edit-lookup-query"
                         type="text"
                         value={lookupQuery}
                         onChange={(e) => setLookupQuery(e.target.value)}
@@ -2105,6 +2115,7 @@ export function MediaEditPanel({
                         className="flex-1 min-w-[170px] min-h-[40px] px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                       />
                       <select
+                        name="media-edit-lookup-source"
                         value={lookupSource}
                         onChange={(e) =>
                           setLookupSource(
