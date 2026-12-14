@@ -43,6 +43,22 @@ const persistentCoverCaches = new Map<string, PersistentCoverCacheState>();
 
 const inFlightResizes = new Map<string, Promise<string | null>>();
 const inFlightExtDownloads = new Map<string, Promise<string | null>>();
+const failedExtCache = new Map<string, number>();
+const FAILED_EXT_TTL_MS = 15 * 60 * 1000;
+const MAX_FAILED_EXT_ENTRIES = 500;
+const FALLBACK_EXT_COVER_SVG = Buffer.from(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 540" width="360" height="540">` +
+    `<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">` +
+    `<stop offset="0%" stop-color="#1B2232"/>` +
+    `<stop offset="55%" stop-color="#121724"/>` +
+    `<stop offset="100%" stop-color="#090B10"/>` +
+    `</linearGradient></defs>` +
+    `<rect width="360" height="540" fill="url(#bg)"/>` +
+    `<circle cx="180" cy="270" r="34" fill="rgba(251,146,60,0.12)" stroke="rgba(251,146,60,0.45)" stroke-width="2"/>` +
+    `<polygon points="170,254 170,286 198,270" fill="#FB923C"/>` +
+    `</svg>`,
+  'utf8'
+);
 
 let activeThumbJobs = 0;
 const thumbWaitQueue: Array<() => void> = [];
@@ -451,8 +467,24 @@ async function ensureExternalCoverCached(coversDir: string, rawUrl: string): Pro
   const existing = findExistingExtFile(coversDir, hash);
   if (existing) return existing;
 
+  const failedUntil = failedExtCache.get(hash);
+  if (failedUntil && failedUntil > Date.now()) {
+    return null;
+  }
+  if (failedUntil) {
+    failedExtCache.delete(hash);
+  }
+
   const inflight = inFlightExtDownloads.get(hash);
   if (inflight) return inflight;
+
+  const markFailed = () => {
+    if (failedExtCache.size >= MAX_FAILED_EXT_ENTRIES) {
+      const oldest = failedExtCache.keys().next().value;
+      if (oldest) failedExtCache.delete(oldest);
+    }
+    failedExtCache.set(hash, Date.now() + FAILED_EXT_TTL_MS);
+  };
 
   const job = (async () => {
     const controller = new AbortController();
@@ -482,21 +514,34 @@ async function ensureExternalCoverCached(coversDir: string, rawUrl: string): Pro
           res = await fetchImage(canonicalAmazonUrl);
         }
       }
-      if (!res.ok) return null;
+      if (!res.ok) {
+        markFailed();
+        return null;
+      }
       if (res.url) {
         try {
           const finalUrl = new URL(res.url);
-          if (isBlockedExternalHost(finalUrl.hostname)) return null;
+          if (isBlockedExternalHost(finalUrl.hostname)) {
+            markFailed();
+            return null;
+          }
         } catch {
+          markFailed();
           return null;
         }
       }
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length === 0 || buf.length > 15 * 1024 * 1024) return null;
+      if (buf.length === 0 || buf.length > 15 * 1024 * 1024) {
+        markFailed();
+        return null;
+      }
 
       const magic = detectImageMagicFormat(buf);
-      if (!ctype.startsWith('image/') && !magic) return null;
+      if (!ctype.startsWith('image/') && !magic) {
+        markFailed();
+        return null;
+      }
 
       const ext = magic
         ? magic.ext
@@ -520,8 +565,10 @@ async function ensureExternalCoverCached(coversDir: string, rawUrl: string): Pro
       fs.writeFileSync(tmpPath, buf);
       fs.renameSync(tmpPath, destPath);
       registerPersistentCacheFile(coversDir, destPath);
+      failedExtCache.delete(hash);
       return destPath;
     } catch {
+      markFailed();
       return null;
     } finally {
       clearTimeout(timer);
@@ -623,7 +670,11 @@ export async function serveExternalCover(
 
   const origPath = await ensureExternalCoverCached(coversDir, rawUrl);
   if (!origPath || !fs.existsSync(origPath)) {
-    res.status(404).end();
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=900');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-PlayOn-Cover-Fallback', '1');
+    res.send(FALLBACK_EXT_COVER_SVG);
     return;
   }
 

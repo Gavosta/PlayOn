@@ -634,6 +634,20 @@ export function FamilySpaceModal({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
+                    type="text"
+                    name="family-pin-username"
+                    autoComplete="username"
+                    value={
+                      pinTarget.profile.username ||
+                      pinTarget.profile.linkedUsername ||
+                      pinTarget.profile.name
+                    }
+                    readOnly
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    className="sr-only"
+                  />
+                  <input
                     name="family-pin-check"
                     type="password"
                     autoComplete="off"
@@ -805,6 +819,7 @@ export function FamilySpaceModal({
                     <input
                       id="edit-prof-user"
                       type="text"
+                      autoComplete="username"
                       maxLength={32}
                       value={editUsername}
                       onChange={(e) => setEditUsername(e.target.value)}
@@ -1033,6 +1048,7 @@ export function FamilySpaceModal({
                     <input
                       id="fam-username"
                       type="text"
+                      autoComplete="username"
                       required={createRemoteLogin}
                       maxLength={32}
                       value={usernameInput}
@@ -1330,7 +1346,7 @@ export function FamilySpaceModal({
                               alt={title}
                               width={56}
                               height={84}
-                              loading="lazy"
+                              loading="eager"
                               decoding="async"
                               referrerPolicy="no-referrer"
                               className="w-full h-full object-cover"

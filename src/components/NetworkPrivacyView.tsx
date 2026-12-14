@@ -1,4 +1,7 @@
 import {
+  lazy,
+  startTransition,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -33,18 +36,52 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
-import { AdminDashboardPanel } from './AdminDashboardPanel';
-import { AnnouncementAdminPanel } from './AnnouncementAdminPanel';
 import { AuthGatePanel } from './AuthGatePanel';
-import { DiagnosticLogsPanel } from './DiagnosticLogsPanel';
-import { HostRemoteUpdateCard } from './HostRemoteUpdateCard';
-import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
-import { MediaEditPanel } from './MediaEditPanel';
-import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
-import { SysNestIntegrationPanel } from './SysNestIntegrationPanel';
-import { SystemRestartPanel } from './SystemRestartPanel';
-import { TranscodePanel } from './TranscodePanel';
-import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
+
+const AdminDashboardPanel = lazy(async () => {
+  const m = await import('./AdminDashboardPanel');
+  return { default: m.AdminDashboardPanel };
+});
+const AnnouncementAdminPanel = lazy(async () => {
+  const m = await import('./AnnouncementAdminPanel');
+  return { default: m.AnnouncementAdminPanel };
+});
+const DiagnosticLogsPanel = lazy(async () => {
+  const m = await import('./DiagnosticLogsPanel');
+  return { default: m.DiagnosticLogsPanel };
+});
+const HostRemoteUpdateCard = lazy(async () => {
+  const m = await import('./HostRemoteUpdateCard');
+  return { default: m.HostRemoteUpdateCard };
+});
+const HostUsersApprovalPanel = lazy(async () => {
+  const m = await import('./HostUsersApprovalPanel');
+  return { default: m.HostUsersApprovalPanel };
+});
+const MediaEditPanel = lazy(async () => {
+  const m = await import('./MediaEditPanel');
+  return { default: m.MediaEditPanel };
+});
+const StreamBridgeIntegrationPanel = lazy(async () => {
+  const m = await import('./StreamBridgeIntegrationPanel');
+  return { default: m.StreamBridgeIntegrationPanel };
+});
+const SysNestIntegrationPanel = lazy(async () => {
+  const m = await import('./SysNestIntegrationPanel');
+  return { default: m.SysNestIntegrationPanel };
+});
+const SystemRestartPanel = lazy(async () => {
+  const m = await import('./SystemRestartPanel');
+  return { default: m.SystemRestartPanel };
+});
+const TranscodePanel = lazy(async () => {
+  const m = await import('./TranscodePanel');
+  return { default: m.TranscodePanel };
+});
+const UsersAndTunnelPanel = lazy(async () => {
+  const m = await import('./UsersAndTunnelPanel');
+  return { default: m.UsersAndTunnelPanel };
+});
 import type {
   AdminWatchPartyOverview,
   AuthState,
@@ -256,10 +293,12 @@ export function NetworkPrivacyView({
   const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
 
   const updateNavScrollEdges = useCallback(() => {
-    const el = adminNavRef.current;
-    if (!el) return;
-    setCanScrollTabsLeft(el.scrollLeft > 4);
-    setCanScrollTabsRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+    window.requestAnimationFrame(() => {
+      const el = adminNavRef.current;
+      if (!el) return;
+      setCanScrollTabsLeft(el.scrollLeft > 4);
+      setCanScrollTabsRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+    });
   }, []);
 
   useEffect(() => {
@@ -279,15 +318,39 @@ export function NetworkPrivacyView({
     };
   }, [updateNavScrollEdges]);
 
+  const selectHostTab = useCallback(
+    (
+      nextTab:
+        | 'dashboard'
+        | 'announcements'
+        | 'users'
+        | 'media'
+        | 'apps'
+        | 'network'
+        | 'diagnostics'
+        | 'system-restart'
+    ) => {
+      startTransition(() => {
+        setHostTab(nextTab);
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     const navEl = adminNavRef.current;
     if (!navEl) return;
-    const activeBtn = navEl.querySelector<HTMLElement>(`[data-admin-tab="${hostTab}"]`);
-    if (activeBtn) {
-      activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-    }
+    const rafId = window.requestAnimationFrame(() => {
+      const activeBtn = navEl.querySelector<HTMLElement>(`[data-admin-tab="${hostTab}"]`);
+      if (activeBtn) {
+        activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+    });
     const timer = window.setTimeout(updateNavScrollEdges, 220);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timer);
+    };
   }, [hostTab, updateNavScrollEdges]);
 
   const scrollAdminTabs = useCallback((direction: -1 | 1) => {
@@ -813,6 +876,16 @@ export function NetworkPrivacyView({
             {privacy?.hasPinConfigured && (
               <form onSubmit={handleUnlock} className="flex items-center gap-2">
                 <input
+                  type="text"
+                  name="admin-unlock-username"
+                  autoComplete="username"
+                  value="admin"
+                  readOnly
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="sr-only"
+                />
+                <input
                   name="admin-unlock-pin"
                   type="password"
                   autoComplete="current-password"
@@ -974,7 +1047,7 @@ export function NetworkPrivacyView({
               </button>
               <button
                 type="button"
-                onClick={() => setHostTab('network')}
+                onClick={() => selectHostTab('network')}
                 className="text-xs font-medium text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer whitespace-nowrap"
               >
                 Réseau →
@@ -1013,7 +1086,7 @@ export function NetworkPrivacyView({
           <button
             type="button"
             data-admin-tab="dashboard"
-            onClick={() => setHostTab('dashboard')}
+            onClick={() => selectHostTab('dashboard')}
             className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               hostTab === 'dashboard'
                 ? 'text-[#F4F5F7] font-semibold'
@@ -1033,7 +1106,7 @@ export function NetworkPrivacyView({
           <button
             type="button"
             data-admin-tab="users"
-            onClick={() => setHostTab('users')}
+            onClick={() => selectHostTab('users')}
             className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               hostTab === 'users'
                 ? 'text-[#F4F5F7] font-semibold'
@@ -1062,7 +1135,7 @@ export function NetworkPrivacyView({
           <button
             type="button"
             data-admin-tab="announcements"
-            onClick={() => setHostTab('announcements')}
+            onClick={() => selectHostTab('announcements')}
             className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               hostTab === 'announcements'
                 ? 'text-[#F4F5F7] font-semibold'
@@ -1082,7 +1155,7 @@ export function NetworkPrivacyView({
           <button
             type="button"
             data-admin-tab="media"
-            onClick={() => setHostTab('media')}
+            onClick={() => selectHostTab('media')}
             className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               hostTab === 'media'
                 ? 'text-[#F4F5F7] font-semibold'
@@ -1105,7 +1178,7 @@ export function NetworkPrivacyView({
           <button
             type="button"
             data-admin-tab="apps"
-            onClick={() => setHostTab('apps')}
+            onClick={() => selectHostTab('apps')}
             className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               hostTab === 'apps'
                 ? 'text-[#F4F5F7] font-semibold'
@@ -1125,7 +1198,7 @@ export function NetworkPrivacyView({
           <button
             type="button"
             data-admin-tab="network"
-            onClick={() => setHostTab('network')}
+            onClick={() => selectHostTab('network')}
             className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               hostTab === 'network'
                 ? 'text-[#F4F5F7] font-semibold'
@@ -1145,7 +1218,7 @@ export function NetworkPrivacyView({
           <button
             type="button"
             data-admin-tab="diagnostics"
-            onClick={() => setHostTab('diagnostics')}
+            onClick={() => selectHostTab('diagnostics')}
             className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               hostTab === 'diagnostics'
                 ? 'text-[#F4F5F7] font-semibold'
@@ -1165,7 +1238,7 @@ export function NetworkPrivacyView({
           <button
             type="button"
             data-admin-tab="system-restart"
-            onClick={() => setHostTab('system-restart')}
+            onClick={() => selectHostTab('system-restart')}
             className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               hostTab === 'system-restart'
                 ? 'text-[#F4F5F7] font-semibold'
@@ -1195,80 +1268,88 @@ export function NetworkPrivacyView({
         )}
       </div>
 
-      {hostTab === 'dashboard' && (
-        <AdminDashboardPanel
-          authToken={authToken}
-          isHostAdminOnly={isHostAdminOnly}
-          isRemoteClientOnly={isRemoteClientOnly}
-        />
-      )}
-
-      {hostTab === 'announcements' && <AnnouncementAdminPanel authToken={authToken} />}
-      {hostTab === 'diagnostics' && <DiagnosticLogsPanel authToken={authToken} />}
-      {hostTab === 'system-restart' && (
-        <SystemRestartPanel
-          authToken={authToken}
-          isSyncingCatalog={isSyncingCatalog}
-          onSyncCatalog={onSyncCatalog}
-        />
-      )}
-
-      {hostTab === 'users' && (
-        <HostUsersApprovalPanel
-          authState={authState}
-          authToken={authToken}
-          network={network}
-          privacy={privacy}
-          onSavePrivacy={onSavePrivacy}
-          onOpenAuthModal={onOpenAuthModal}
-          onCountsChanged={setHostCounts}
-          onSwitchToNetworkTab={() => setHostTab('network')}
-        />
-      )}
-
-      {hostTab === 'media' && (
-        <div className="space-y-6">
-          <MediaEditPanel
-            catalog={catalog}
+      <Suspense
+        fallback={
+          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 flex items-center gap-3 text-xs text-[#9AA3B2]">
+            <Loader2 className="w-4 h-4 animate-spin text-[#FB923C]" />
+            <span>Chargement de la section…</span>
+          </div>
+        }
+      >
+        {hostTab === 'dashboard' && (
+          <AdminDashboardPanel
             authToken={authToken}
-            onMediaIndexed={onMediaIndexed}
-            onMediaUpdated={(updated) => onMediaUpdated?.(updated)}
-            onMediaDeleted={(deletedId) => onMediaDeleted?.(deletedId)}
+            isHostAdminOnly={isHostAdminOnly}
+            isRemoteClientOnly={isRemoteClientOnly}
           />
-          <TranscodePanel authToken={authToken} />
-        </div>
-      )}
+        )}
 
-      {hostTab === 'apps' && (
-        <div className="space-y-6">
-          <section className="space-y-3">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
-              StreamBridge
-            </h2>
-            <StreamBridgeIntegrationPanel authToken={authToken} />
-          </section>
-          <section className="space-y-3">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
-              SysNest
-            </h2>
-            <SysNestIntegrationPanel authToken={authToken} />
-          </section>
-        </div>
-      )}
-
-      {hostTab === 'network' && (
-        <div className="space-y-6">
-          <HostRemoteUpdateCard
+        {hostTab === 'announcements' && <AnnouncementAdminPanel authToken={authToken} />}
+        {hostTab === 'diagnostics' && <DiagnosticLogsPanel authToken={authToken} />}
+        {hostTab === 'system-restart' && (
+          <SystemRestartPanel
             authToken={authToken}
-            initialUpdateStatus={updateStatus}
-            onUpdated={onTunnelUpdated}
+            isSyncingCatalog={isSyncingCatalog}
+            onSyncCatalog={onSyncCatalog}
           />
+        )}
 
-          <UsersAndTunnelPanel
+        {hostTab === 'users' && (
+          <HostUsersApprovalPanel
+            authState={authState}
             authToken={authToken}
             network={network}
-            onTunnelUpdated={onTunnelUpdated}
+            privacy={privacy}
+            onSavePrivacy={onSavePrivacy}
+            onOpenAuthModal={onOpenAuthModal}
+            onCountsChanged={setHostCounts}
+            onSwitchToNetworkTab={() => selectHostTab('network')}
           />
+        )}
+
+        {hostTab === 'media' && (
+          <div className="space-y-6">
+            <MediaEditPanel
+              catalog={catalog}
+              authToken={authToken}
+              onMediaIndexed={onMediaIndexed}
+              onMediaUpdated={(updated) => onMediaUpdated?.(updated)}
+              onMediaDeleted={(deletedId) => onMediaDeleted?.(deletedId)}
+            />
+            <TranscodePanel authToken={authToken} />
+          </div>
+        )}
+
+        {hostTab === 'apps' && (
+          <div className="space-y-6">
+            <section className="space-y-3">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                StreamBridge
+              </h2>
+              <StreamBridgeIntegrationPanel authToken={authToken} />
+            </section>
+            <section className="space-y-3">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                SysNest
+              </h2>
+              <SysNestIntegrationPanel authToken={authToken} />
+            </section>
+          </div>
+        )}
+
+        {hostTab === 'network' && (
+          <div className="space-y-6">
+            <HostRemoteUpdateCard
+              authToken={authToken}
+              initialUpdateStatus={updateStatus}
+              onUpdated={onTunnelUpdated}
+            />
+
+            <UsersAndTunnelPanel
+              authToken={authToken}
+              network={network}
+              onTunnelUpdated={onTunnelUpdated}
+            />
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-6">
@@ -1661,6 +1742,16 @@ export function NetworkPrivacyView({
               <div className="pt-4 border-t border-white/[0.08] space-y-4">
                 <form onSubmit={handleSetPin} className="flex flex-wrap items-center gap-2">
                   <input
+                    type="text"
+                    name="privacy-backup-username"
+                    autoComplete="username"
+                    value={authState.user?.username || 'admin'}
+                    readOnly
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    className="sr-only"
+                  />
+                  <input
                     name="privacy-backup-pin"
                     type="password"
                     autoComplete="new-password"
@@ -1696,6 +1787,7 @@ export function NetworkPrivacyView({
           </div>
         </div>
       )}
+      </Suspense>
     </div>
   );
 }

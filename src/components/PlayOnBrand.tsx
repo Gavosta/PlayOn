@@ -668,6 +668,17 @@ export function PlayOnWelcomeSplash({
                       </div>
 
                       <input
+                        type="text"
+                        name="profile-pin-username"
+                        autoComplete="username"
+                        value={resolveProfileUsername(pinTarget)}
+                        readOnly
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        className="sr-only"
+                      />
+
+                      <input
                         ref={pinInputRef}
                         name="profile-pin"
                         type="password"

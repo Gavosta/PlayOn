@@ -852,7 +852,7 @@ export function ClientAccessControlModal({
                                 alt={item.title}
                                 width={32}
                                 height={40}
-                                loading="lazy"
+                                loading="eager"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover"
@@ -1100,6 +1100,16 @@ export function ClientAccessControlModal({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                type="text"
+                name="client-reset-username"
+                autoComplete="username"
+                value={user.username}
+                readOnly
+                tabIndex={-1}
+                aria-hidden="true"
+                className="sr-only"
+              />
               <div className="relative">
                 <input
                   name="client-reset-new-password"

@@ -368,7 +368,7 @@ export function AuthGatePanel({
               required
               minLength={2}
               maxLength={48}
-              autoComplete="name"
+              autoComplete="username"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="ex. Julien"

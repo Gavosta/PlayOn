@@ -2070,7 +2070,7 @@ export function TvReceiverScreen({
                             width={64}
                             height={96}
                             referrerPolicy="no-referrer"
-                            loading="lazy"
+                            loading="eager"
                             decoding="async"
                             className="w-16 aspect-[2/3] rounded-lg object-cover shrink-0 border border-white/10"
                           />
@@ -2467,7 +2467,7 @@ export function TvReceiverScreen({
                                             alt={cardTitle}
                                             width={480}
                                             height={270}
-                                            loading="lazy"
+                                            loading="eager"
                                             decoding="async"
                                             referrerPolicy="no-referrer"
                                             className="w-full h-full object-cover"
@@ -2618,7 +2618,7 @@ export function TvReceiverScreen({
                                     alt={wlTitle}
                                     width={480}
                                     height={270}
-                                    loading="lazy"
+                                    loading="eager"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
                                     className="w-full h-full object-cover"
@@ -2738,7 +2738,7 @@ export function TvReceiverScreen({
                                     alt={item.title}
                                     width={480}
                                     height={270}
-                                    loading="lazy"
+                                    loading="eager"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
                                     className="w-full h-full object-cover"
@@ -2920,7 +2920,7 @@ export function TvReceiverScreen({
                                       alt={sTitle}
                                       width={480}
                                       height={270}
-                                      loading="lazy"
+                                      loading="eager"
                                       decoding="async"
                                       referrerPolicy="no-referrer"
                                       className="w-full h-full object-cover"
@@ -3041,7 +3041,7 @@ export function TvReceiverScreen({
                                       alt={item.title}
                                       width={480}
                                       height={270}
-                                      loading="lazy"
+                                      loading="eager"
                                       decoding="async"
                                       referrerPolicy="no-referrer"
                                       className="w-full h-full object-cover"
@@ -3191,7 +3191,7 @@ export function TvReceiverScreen({
                                       alt={sTitle}
                                       width={480}
                                       height={270}
-                                      loading="lazy"
+                                      loading="eager"
                                       decoding="async"
                                       referrerPolicy="no-referrer"
                                       className="w-full h-full object-cover"

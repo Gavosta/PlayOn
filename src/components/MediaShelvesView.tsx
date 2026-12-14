@@ -295,9 +295,11 @@ export const MediaPosterCard = memo(function MediaPosterCard({
     () => Boolean(priority) || isCoverDecoded(coverSrc)
   );
   const [coverLoaded, setCoverLoaded] = useState(() => isCoverDecoded(coverSrc));
+  const [coverFailed, setCoverFailed] = useState(false);
 
   useEffect(() => {
     setCoverLoaded(isCoverDecoded(coverSrc));
+    setCoverFailed(false);
     if (priority || isCoverDecoded(coverSrc)) {
       setNearViewport(true);
     }
@@ -368,34 +370,43 @@ export const MediaPosterCard = memo(function MediaPosterCard({
           aria-label={`Ouvrir ${displayTitle}`}
           className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
         >
-          {coverSrc ? (
-            <img
-              src={coverSrc}
-              alt={displayTitle}
-              width={360}
-              height={540}
-              referrerPolicy="no-referrer"
-              loading={priority || nearViewport ? 'eager' : 'lazy'}
-              fetchPriority={priority ? 'high' : undefined}
-              decoding="async"
-              onLoad={(e) => {
-                markCoverDecoded(coverSrc);
-                if (e.currentTarget.currentSrc) {
-                  markCoverDecoded(e.currentTarget.currentSrc);
-                }
-                setCoverLoaded(true);
-              }}
-              onError={(e) => {
-                if (rawCoverUrl && e.currentTarget.src.includes('/api/covers/ext?')) {
-                  e.currentTarget.src = rawCoverUrl;
-                  return;
-                }
-                setCoverLoaded(true);
-              }}
-              className={`w-full h-full object-cover group-hover/card:scale-105 transition-[transform,opacity] duration-150 ${
-                coverLoaded ? 'opacity-100' : 'opacity-0'
-              }`}
-            />
+          {coverSrc && !coverFailed ? (
+            priority || nearViewport ? (
+              <img
+                src={coverSrc}
+                alt={displayTitle}
+                width={360}
+                height={540}
+                referrerPolicy="no-referrer"
+                loading="eager"
+                fetchPriority={priority ? 'high' : undefined}
+                decoding="async"
+                onLoad={(e) => {
+                  markCoverDecoded(coverSrc);
+                  if (e.currentTarget.currentSrc) {
+                    markCoverDecoded(e.currentTarget.currentSrc);
+                  }
+                  setCoverLoaded(true);
+                }}
+                onError={(e) => {
+                  if (
+                    rawCoverUrl &&
+                    !/^https?:\/\//i.test(rawCoverUrl) &&
+                    e.currentTarget.src.includes('/api/covers/ext?')
+                  ) {
+                    e.currentTarget.src = rawCoverUrl;
+                    return;
+                  }
+                  setCoverFailed(true);
+                  setCoverLoaded(true);
+                }}
+                className={`w-full h-full object-cover group-hover/card:scale-105 transition-[transform,opacity] duration-150 ${
+                  coverLoaded ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+            ) : (
+              <span aria-hidden="true" className="block w-full h-full bg-[#151923]" />
+            )
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] via-[#121724] to-[#090B10]">
               {item.mediaKind === 'audio' ? (

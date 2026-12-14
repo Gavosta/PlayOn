@@ -155,7 +155,7 @@ function pumpPreloadQueues(): void {
     void loadAndDecodeImage(nextUrl).finally(() => {
       activePreloads = Math.max(0, activePreloads - 1);
       if (highPriorityQueue.length > 0) {
-        pumpPreloadQueues();
+        window.setTimeout(pumpPreloadQueues, 0);
       } else if (backgroundQueue.length > 0) {
         scheduleBackgroundPump();
       }

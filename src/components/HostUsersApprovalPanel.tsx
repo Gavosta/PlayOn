@@ -2867,6 +2867,16 @@ export function HostUsersApprovalPanel({
             </p>
 
             <div className="space-y-2">
+              <input
+                type="text"
+                name="host-modal-username"
+                autoComplete="username"
+                value={passwordTargetUser.username}
+                readOnly
+                tabIndex={-1}
+                aria-hidden="true"
+                className="sr-only"
+              />
               <div className="relative">
                 <input
                   name="host-modal-new-password"
@@ -3035,7 +3045,7 @@ export function HostUsersApprovalPanel({
                                 alt={entry.title || entry.mediaId}
                                 width={48}
                                 height={64}
-                                loading="lazy"
+                                loading="eager"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover"

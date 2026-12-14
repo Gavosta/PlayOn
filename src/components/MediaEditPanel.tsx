@@ -1541,7 +1541,7 @@ export function MediaEditPanel({
                             width={60}
                             height={90}
                             referrerPolicy="no-referrer"
-                            loading="lazy"
+                            loading="eager"
                             decoding="async"
                             className="w-full h-full object-cover"
                           />
@@ -1624,7 +1624,7 @@ export function MediaEditPanel({
                               width={66}
                               height={99}
                               referrerPolicy="no-referrer"
-                              loading="lazy"
+                              loading="eager"
                               decoding="async"
                               className="w-full h-full object-cover"
                             />
@@ -1699,7 +1699,7 @@ export function MediaEditPanel({
                                       width={36}
                                       height={54}
                                       referrerPolicy="no-referrer"
-                                      loading="lazy"
+                                      loading="eager"
                                       decoding="async"
                                       className="w-full h-full object-cover"
                                     />
@@ -1744,7 +1744,7 @@ export function MediaEditPanel({
                                               width={42}
                                               height={63}
                                               referrerPolicy="no-referrer"
-                                              loading="lazy"
+                                              loading="eager"
                                               decoding="async"
                                               className="w-full h-full object-cover"
                                             />

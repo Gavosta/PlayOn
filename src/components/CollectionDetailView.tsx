@@ -72,7 +72,7 @@ export function SagaPosterArt({
             alt={collection.title}
             width={180}
             height={270}
-            loading={idx < 4 ? 'eager' : 'lazy'}
+            loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
@@ -453,7 +453,7 @@ export function CollectionDetailView({
                         alt={item.title}
                         width={360}
                         height={540}
-                        loading={idx < 14 ? 'eager' : 'lazy'}
+                        loading="eager"
                         decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
@@ -613,7 +613,7 @@ export function CollectionDetailView({
                           alt={album.title}
                           width={320}
                           height={320}
-                          loading="lazy"
+                          loading="eager"
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
@@ -743,7 +743,7 @@ export function CollectionDetailView({
                           alt={sg.seriesName}
                           width={360}
                           height={540}
-                          loading="lazy"
+                          loading="eager"
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"

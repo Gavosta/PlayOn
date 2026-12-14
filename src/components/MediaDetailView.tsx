@@ -666,7 +666,7 @@ export function MediaDetailView({
                           alt={sagaMovie.title}
                           width={360}
                           height={540}
-                          loading="lazy"
+                          loading="eager"
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
@@ -873,7 +873,7 @@ export function MediaDetailView({
                           alt={ep.title}
                           width={320}
                           height={180}
-                          loading="lazy"
+                          loading="eager"
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-200"
@@ -1060,7 +1060,7 @@ export function MediaDetailView({
                           alt={item.title}
                           width={360}
                           height={540}
-                          loading="lazy"
+                          loading="eager"
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
