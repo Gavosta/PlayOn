@@ -284,3 +284,71 @@ test('normalizeExternalImageUrl and isSafeLocalCoverFallback guard against direc
   assert.equal(isSafeLocalCoverFallback('https://m.media-amazon.com/images/a.jpg'), false);
 });
 
+test('episodes and films are marked watched when 4 minutes remain until the end', async () => {
+  const { isPlaybackAtCredits, isWatchEntryCompleted } = await import('./format');
+
+  // 22-minute episode (1320s): false at 5 min remaining, true at 4 min remaining
+  assert.equal(isPlaybackAtCredits(1020, 1320), false);
+  assert.equal(isPlaybackAtCredits(1080, 1320), true);
+
+  // 45-minute episode (2700s): false at 5 min remaining, true at 4 min remaining
+  assert.equal(isPlaybackAtCredits(2400, 2700), false);
+  assert.equal(isPlaybackAtCredits(2460, 2700), true);
+
+  // 1h40 film (6000s): false at 5 min remaining, true at 4 min remaining
+  assert.equal(isPlaybackAtCredits(5700, 6000), false);
+  assert.equal(isPlaybackAtCredits(5760, 6000), true);
+
+  // 6-minute short episode (360s): true at 4 min remaining (120s = 33%)
+  assert.equal(isPlaybackAtCredits(60, 360), false);
+  assert.equal(isPlaybackAtCredits(120, 360), true);
+
+  // 4m30s short clip (270s): does not falsely mark watched at 30s
+  assert.equal(isPlaybackAtCredits(30, 270), false);
+  assert.equal(isPlaybackAtCredits(255, 270), true);
+
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    },
+  });
+
+  try {
+    const epAt4MinLeft = saveWatchProgress(
+      'ep-45m',
+      2460,
+      false,
+      2700,
+      'default',
+      undefined,
+      'test-4min'
+    );
+    assert.equal(epAt4MinLeft?.watched, true);
+    assert.equal(isWatchEntryCompleted(epAt4MinLeft, 2700), true);
+    assert.equal(getSavedProgress('ep-45m', 'default', 'test-4min'), 0);
+
+    const filmAt4MinLeft = saveWatchProgress(
+      'film-100m',
+      5760,
+      false,
+      6000,
+      'default',
+      undefined,
+      'test-4min'
+    );
+    assert.equal(filmAt4MinLeft?.watched, true);
+    assert.equal(isWatchEntryCompleted(filmAt4MinLeft, 6000), true);
+  } finally {
+    if (originalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    } else {
+      Reflect.deleteProperty(globalThis, 'localStorage');
+    }
+  }
+});
+
+

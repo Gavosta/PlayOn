@@ -41,6 +41,7 @@ import {
   getFastCoverUrl,
   getSavedProgress,
   isMediaInWatchlist,
+  isPlaybackAtCredits,
   isSeriesItemWatched,
   isWatchEntryCompleted,
   normalizeSeriesLookupKey,
@@ -287,6 +288,7 @@ export function TvReceiverScreen({
   const lastUiSyncMsRef = useRef<number>(0);
   const lastTvUpdatedAtRef = useRef<number>(0);
   const flushedTvMediaIdRef = useRef<string>('');
+  const tvCreditsMarkedMediaRef = useRef<string>('');
   const isTvStoppingRef = useRef<boolean>(false);
   const seekLockUntilRef = useRef<number>(0);
   const internalReloadingRef = useRef<boolean>(false);
@@ -516,11 +518,19 @@ export function TvReceiverScreen({
         durSec: safeDur,
         ended,
       };
-      const pausedBeforeEnd = force && !ended && safeDur > 0 && posSec < safeDur;
-      const watchedOverride = ended ? true : pausedBeforeEnd ? false : undefined;
+      const reachedCredits = isPlaybackAtCredits(posSec, safeDur);
+      const justReachedCredits =
+        (ended || reachedCredits) && tvCreditsMarkedMediaRef.current !== mediaItem.id;
+      if (justReachedCredits) {
+        tvCreditsMarkedMediaRef.current = mediaItem.id;
+      } else if (!ended && !reachedCredits && tvCreditsMarkedMediaRef.current === mediaItem.id) {
+        tvCreditsMarkedMediaRef.current = '';
+      }
+      const pausedBeforeEnd = force && !ended && !reachedCredits && safeDur > 0 && posSec < safeDur;
+      const watchedOverride = ended || reachedCredits ? true : pausedBeforeEnd ? false : undefined;
       const now = Date.now();
       const shouldCommitLocal =
-        force || ended || now - lastLocalProgressCommitRef.current >= 3500;
+        force || ended || justReachedCredits || now - lastLocalProgressCommitRef.current >= 3500;
       let entry: WatchProgressEntry | null = null;
       let clientUpdatedAt = lastTvUpdatedAtRef.current;
       if (shouldCommitLocal) {
@@ -540,7 +550,7 @@ export function TvReceiverScreen({
         );
         if (entry) onProgressUpdatedRef.current?.(entry);
       }
-      if (force || ended || now - lastTvSyncRef.current >= 4000) {
+      if (force || ended || justReachedCredits || now - lastTvSyncRef.current >= 4000) {
         lastTvSyncRef.current = now;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -548,7 +558,7 @@ export function TvReceiverScreen({
           method: 'POST',
           headers,
           credentials: 'include',
-          keepalive: force || ended,
+          keepalive: force || ended || justReachedCredits,
           body: JSON.stringify({
             profileId: activeProfileId,
             mediaId: mediaItem.id,

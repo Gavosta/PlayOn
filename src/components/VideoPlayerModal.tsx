@@ -1140,6 +1140,8 @@ export function VideoPlayerModal({
         (reachedCredits || watchedOverride === true) && creditsMarkedMediaRef.current !== targetMedia.id;
       if (justReachedCredits) {
         creditsMarkedMediaRef.current = targetMedia.id;
+      } else if (!reachedCredits && watchedOverride !== true && creditsMarkedMediaRef.current === targetMedia.id) {
+        creditsMarkedMediaRef.current = '';
       }
 
       const now = Date.now();
@@ -1207,8 +1209,15 @@ export function VideoPlayerModal({
             ? targetMedia.durationSec
             : 0;
       const effectiveDur = durSec > 0 ? durSec : fallbackDur;
-      const pausedBeforeEnd = !ended && effectiveDur > 0 && posSec < effectiveDur;
-      persistProgressForMedia(targetMedia, posSec, effectiveDur, true, pausedBeforeEnd ? false : undefined);
+      const reachedCredits = isPlaybackAtCredits(posSec, effectiveDur);
+      const pausedBeforeEnd = !ended && !reachedCredits && effectiveDur > 0 && posSec < effectiveDur;
+      persistProgressForMedia(
+        targetMedia,
+        posSec,
+        effectiveDur,
+        true,
+        ended || reachedCredits ? true : pausedBeforeEnd ? false : undefined
+      );
     },
     [knownDuration, media?.id, persistProgressForMedia]
   );

@@ -188,11 +188,11 @@ export function isPlaybackAtCredits(positionSec: number, durationSec: number): b
   if (!Number.isFinite(positionSec) || positionSec <= 0) return false;
   const ratio = positionSec / durationSec;
   const remaining = durationSec - positionSec;
-  if (durationSec >= 3600) {
-    return ratio >= 0.91 || remaining <= 240;
+  if (durationSec >= 480) {
+    return remaining <= 240;
   }
-  if (durationSec >= 900) {
-    return ratio >= 0.92 || remaining <= 90;
+  if (durationSec >= 300) {
+    return (remaining <= 240 && ratio >= 0.3) || ratio >= 0.92;
   }
   return ratio >= 0.92 || remaining <= 15;
 }
