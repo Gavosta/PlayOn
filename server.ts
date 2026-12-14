@@ -6308,9 +6308,9 @@ async function startServer() {
 
   app.get('/api/announcements/stream', (req, res) => {
     const user = getAuthenticatedUser(req);
-    res.setHeader('Content-Type', 'text/event-stream');
+    req.socket?.setTimeout?.(0);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store, no-transform');
-    res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
@@ -9826,9 +9826,10 @@ async function startServer() {
     }
 
     const isReceiver = req.query.role === 'receiver';
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
+    req.socket?.setTimeout?.(0);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
     record.subscribers.add(res);
@@ -10081,9 +10082,10 @@ async function startServer() {
       }
     }
 
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
+    req.socket?.setTimeout?.(0);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
     record.subscribers.add(res);

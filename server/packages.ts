@@ -2334,7 +2334,7 @@ namespace PlayOnHostAdmin
             {
                 if (File.Exists(b))
                 {
-                    var psi = new ProcessStartInfo(b, "--app=" + targetUrl + " --start-maximized --no-first-run");
+                    var psi = new ProcessStartInfo(b, "--app=" + targetUrl + " --start-maximized --disable-pinch --overscroll-history-navigation=0 --no-first-run");
                     psi.WindowStyle = ProcessWindowStyle.Maximized;
                     Process.Start(psi);
                     MaximizePlayOnAppWindowAsync("PlayOn");
@@ -4033,7 +4033,7 @@ namespace PlayOnPlayer
             {
                 if (File.Exists(b))
                 {
-                    var psi = new ProcessStartInfo(b, "--app=" + clientUrl + " --start-maximized --disable-background-networking --no-first-run");
+                    var psi = new ProcessStartInfo(b, "--app=" + clientUrl + " --start-maximized --disable-pinch --overscroll-history-navigation=0 --disable-background-networking --no-first-run");
                     psi.WindowStyle = ProcessWindowStyle.Maximized;
                     try
                     {
@@ -4243,7 +4243,7 @@ $BrowserCandidates = @(
 
 $Browser = $BrowserCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($Browser) {
-  Start-Process -FilePath $Browser -WindowStyle Maximized -ArgumentList "--app=$ClientUrl", "--start-maximized", "--disable-background-networking", "--no-first-run"
+  Start-Process -FilePath $Browser -WindowStyle Maximized -ArgumentList "--app=$ClientUrl", "--start-maximized", "--disable-pinch", "--overscroll-history-navigation=0", "--disable-background-networking", "--no-first-run"
 } else {
   Start-Process $ClientUrl
 }
@@ -4468,6 +4468,8 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         webView = WKWebView(frame: window.contentView?.bounds ?? .zero, configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.allowsBackForwardNavigationGestures = true
+        webView.allowsMagnification = false
+        webView.magnification = 1.0
         webView.pageZoom = 1.0
         webView.navigationDelegate = self
         webView.uiDelegate = self

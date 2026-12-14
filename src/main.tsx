@@ -7,8 +7,10 @@ import './index.css';
 import {
   capturePlayerClientVersionFromUrl,
 } from './utils/clientVersion';
+import { installZoomLock } from './utils/zoomLock';
 
 capturePlayerClientVersionFromUrl();
+installZoomLock();
 
 function BootedRoot() {
   useEffect(() => {
