@@ -77,7 +77,7 @@ export function CategoriesView({
   const effectiveShuffleSeed = shuffleSeed ?? localShuffleSeed;
   const [selectedCategory, setSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
   const [selectedSourceGenre, setSelectedSourceGenre] = useState('Toutes');
-  const CATEGORIES_PAGE_SIZE = 36;
+  const CATEGORIES_PAGE_SIZE = 84;
   const [visibleLimit, setVisibleLimit] = useState(CATEGORIES_PAGE_SIZE);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
@@ -119,23 +119,21 @@ export function CategoriesView({
           rawCount: shuffled.length,
         });
       } else {
-        const sorted = [...items]
-          .sort(
-            (a, b) =>
-              (b.year || 0) - (a.year || 0) ||
-              a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' })
-          )
-          .map((item): DisplayMediaGroup => ({
-            item,
-            isGroupedSeries: false,
-            episodeCount: 1,
-            seasonCount: 0,
-          }));
+        const groups = items.map((item): DisplayMediaGroup => ({
+          item,
+          isGroupedSeries: false,
+          episodeCount: 1,
+          seasonCount: 0,
+        }));
+        const shuffled = seededShuffleArray(
+          groups,
+          getShelfShuffleSeed(effectiveShuffleSeed, `category::${entry.category}`)
+        );
         out.push({
           category: entry.category,
           label: entry.label,
-          groups: sorted,
-          rawCount: sorted.length,
+          groups: shuffled,
+          rawCount: shuffled.length,
         });
       }
     }
@@ -151,11 +149,6 @@ export function CategoriesView({
     for (const extraCat of extraCategories) {
       const items = catalog
         .filter((item) => item.category === extraCat && !isSeriesMediaItem(item))
-        .sort(
-          (a, b) =>
-            (b.year || 0) - (a.year || 0) ||
-            a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' })
-        )
         .map((item): DisplayMediaGroup => ({
           item,
           isGroupedSeries: false,
@@ -163,11 +156,15 @@ export function CategoriesView({
           seasonCount: 0,
         }));
       if (items.length > 0) {
+        const shuffledExtra = seededShuffleArray(
+          items,
+          getShelfShuffleSeed(effectiveShuffleSeed, `category::${extraCat}`)
+        );
         out.push({
           category: extraCat,
           label: extraCat,
-          groups: items,
-          rawCount: items.length,
+          groups: shuffledExtra,
+          rawCount: shuffledExtra.length,
         });
       }
     }
@@ -438,7 +435,7 @@ export function CategoriesView({
                   </h2>
                 </button>
 
-                {bucket.groups.length > 12 && (
+                {bucket.groups.length > 24 && (
                   <button
                     type="button"
                     onClick={() => selectCategory(bucket.category)}
@@ -452,7 +449,7 @@ export function CategoriesView({
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
                 {bucket.groups
-                  .slice(0, 16)
+                  .slice(0, 32)
                   .map((group, idx) =>
                     renderGroupCard(
                       group,

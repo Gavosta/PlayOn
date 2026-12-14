@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { PlayOnUpdateIcon, PlayOnWordmark } from './PlayOnBrand';
 import { isSeriesMediaItem } from './MediaDetailView';
+import { SeasonalShelfBanner } from './SeasonalShelfBanner';
 import type {
   CastSessionState,
   FamilyProfile,
@@ -229,7 +230,7 @@ export function TvReceiverScreen({
   onExitTvMode,
   renderAdminView,
 }: TvReceiverScreenProps) {
-  const TV_GRID_PAGE_SIZE = 24;
+  const TV_GRID_PAGE_SIZE = 60;
   const [tvAdminOpen, setTvAdminOpen] = useState(false);
   const [tvViewMode, setTvViewMode] = useState<'library' | 'categories'>('library');
   const [tvSelectedCategory, setTvSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
@@ -259,6 +260,9 @@ export function TvReceiverScreen({
   const [localTvShuffleSeed, setLocalTvShuffleSeed] = useState<number>(() =>
     createRandomShuffleSeed()
   );
+  useEffect(() => {
+    setLocalTvShuffleSeed(createRandomShuffleSeed());
+  }, [activeAccountId, activeProfileId]);
   const activeTvShuffleSeed = externalShuffleSeed ?? localTvShuffleSeed;
 
   const tvCodecCaps = useMemo(() => detectTvCodecCaps(), []);
@@ -1263,18 +1267,34 @@ export function TvReceiverScreen({
     const eligible = catalog.filter((item) =>
       isMovieReleasedWithinLastThreeWeeksCurrentYear(item)
     );
+    const shuffledEligible = seededShuffleArray(eligible, activeTvShuffleSeed);
+    let combined = shuffledEligible;
+    if (shuffledEligible.length < 24) {
+      const seenIds = new Set(shuffledEligible.map((item) => item.id));
+      const fallbackFilms = seededShuffleArray(
+        catalog.filter(
+          (item) =>
+            !isSeriesMediaItem(item) &&
+            item.category === 'Film' &&
+            !seenIds.has(item.id)
+        ),
+        getShelfShuffleSeed(activeTvShuffleSeed, 'tv::featured-fallback')
+      );
+      combined = [...shuffledEligible, ...fallbackFilms];
+    }
     return {
-      totalEligible: eligible.length,
-      items: seededShuffleArray(eligible, activeTvShuffleSeed).slice(0, 30),
+      totalEligible: combined.length,
+      items: combined.slice(0, 48),
     };
   }, [catalog, activeTvShuffleSeed]);
 
   const tvNonSeriesItems = useMemo(
     () =>
-      catalog
-        .filter((item) => !isSeriesMediaItem(item))
-        .sort((a, b) => (b.year || 0) - (a.year || 0) || a.title.localeCompare(b.title, 'fr')),
-    [catalog]
+      seededShuffleArray(
+        catalog.filter((item) => !isSeriesMediaItem(item)),
+        getShelfShuffleSeed(activeTvShuffleSeed, 'tv::non-series')
+      ),
+    [activeTvShuffleSeed, catalog]
   );
 
   const tvSeriesGroups = useMemo(() => {
@@ -1339,13 +1359,19 @@ export function TvReceiverScreen({
       buildLibraryShelves(catalog, progressMap)
         .filter(
           (shelf) =>
+            shelf.filterKind === 'remembrance' ||
+            shelf.filterKind === 'valentine' ||
+            shelf.filterKind === 'halloween' ||
             shelf.filterKind === 'holiday' ||
             shelf.filterKind === 'recent-films' ||
             shelf.filterKind === 'recent-series' ||
             shelf.filterKind === 'recent-seasons'
         )
         .map((shelf) =>
-          shelf.filterKind === 'holiday'
+          shelf.filterKind === 'holiday' ||
+          shelf.filterKind === 'remembrance' ||
+          shelf.filterKind === 'valentine' ||
+          shelf.filterKind === 'halloween'
             ? {
                 ...shelf,
                 entries: seededShuffleArray(
@@ -1400,15 +1426,17 @@ export function TvReceiverScreen({
             groups: tvSeriesGroups,
           };
         }
-        const items = catalog
-          .filter((item) => item.category === def.category && !isSeriesMediaItem(item))
-          .sort((a, b) => (b.year || 0) - (a.year || 0) || a.title.localeCompare(b.title, 'fr'))
-          .map((item) => ({
-            item,
-            isGroupedSeries: false,
-            episodeCount: 1,
-            seasonCount: 0,
-          }));
+        const items = seededShuffleArray(
+          catalog
+            .filter((item) => item.category === def.category && !isSeriesMediaItem(item))
+            .map((item) => ({
+              item,
+              isGroupedSeries: false,
+              episodeCount: 1,
+              seasonCount: 0,
+            })),
+          getShelfShuffleSeed(activeTvShuffleSeed, `tv-cat::${def.category}`)
+        );
         return {
           category: def.category,
           label: def.label,
@@ -1416,7 +1444,7 @@ export function TvReceiverScreen({
         };
       })
       .filter((bucket) => bucket.groups.length > 0);
-  }, [catalog, tvSeriesGroups]);
+  }, [activeTvShuffleSeed, catalog, tvSeriesGroups]);
 
   if (localMedia) {
     // Lite mode caps Original progressive streams at 1080p/4.5 Mbps; safeMode enforces universal H.264 8-bit Main@L4.0 + AAC 2.0 stereo
@@ -2986,51 +3014,57 @@ export function TvReceiverScreen({
                   )}
                 </section>
 
-                {/* Temps des Fêtes (Dec 1 – Jan 31), Nouveautés Films, Nouveautés Séries & Nouvelles saisons ajoutées */}
+                {/* Jour du Souvenir (Nov 1 – Nov 14), Halloween (Oct 1 – Nov 1), Saint-Valentin (Feb 1 – Feb 20), Temps des Fêtes (Dec 1 – Jan 31), Nouveautés Films, Nouveautés Séries & Nouvelles saisons ajoutées */}
                 {tvRecentShelves.map((shelf) => {
                   const isExpanded = Boolean(expandedRecentShelfIds[shelf.id]);
-                  const visibleEntries = isExpanded ? shelf.entries : shelf.entries.slice(0, 12);
+                  const visibleEntries = isExpanded ? shelf.entries : shelf.entries.slice(0, 24);
                   const isHolidayShelf = shelf.filterKind === 'holiday';
+                  const isRemembranceShelf = shelf.filterKind === 'remembrance';
+                  const isValentineShelf = shelf.filterKind === 'valentine';
+                  const isHalloweenShelf = shelf.filterKind === 'halloween';
+                  const isSeasonalShelf =
+                    isHolidayShelf || isRemembranceShelf || isValentineShelf || isHalloweenShelf;
                   const isSeasonShelf = shelf.filterKind === 'recent-seasons';
                   const isSeriesShelf = shelf.filterKind === 'recent-series' || isSeasonShelf;
                   return (
                     <section
                       key={`tv-recent-${shelf.id}`}
                       className={
-                        isHolidayShelf
-                          ? 'rounded-3xl border border-[#C89643]/40 bg-gradient-to-b from-[#1B1007] via-[#120B06] to-[#0A0807] overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]'
-                          : 'rounded-3xl border border-[#FB923C]/15 bg-gradient-to-br from-[#1B1720] via-[#11151E] to-[#0C1018] p-4 sm:p-5 space-y-4'
+                        isRemembranceShelf
+                          ? 'rounded-3xl border border-[#B94A38]/40 bg-gradient-to-b from-[#1B0D09] via-[#120907] to-[#0A0807] overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]'
+                          : isValentineShelf
+                            ? 'rounded-3xl border border-[#E11D48]/40 bg-gradient-to-b from-[#1D0A10] via-[#13080C] to-[#0A0809] overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]'
+                            : isHalloweenShelf
+                              ? 'rounded-3xl border border-[#9333EA]/40 bg-gradient-to-b from-[#170B1E] via-[#120912] to-[#0A0809] overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]'
+                              : isHolidayShelf
+                                ? 'rounded-3xl border border-[#C89643]/40 bg-gradient-to-b from-[#1B1007] via-[#120B06] to-[#0A0807] overflow-hidden shadow-[0_14px_40px_rgba(0,0,0,0.55)]'
+                                : 'rounded-3xl border border-[#FB923C]/15 bg-gradient-to-br from-[#1B1720] via-[#11151E] to-[#0C1018] p-4 sm:p-5 space-y-4'
                       }
                     >
-                      {isHolidayShelf ? (
-                        <div className="relative w-full overflow-hidden border-b border-[#C89643]/25 bg-[#160D06]">
-                          <img
-                            src="/assets/aistudio/tEMPLATE_TEMPS_DES_FETES_568f05c9.jpg"
-                            alt="Temps des Fêtes"
-                            referrerPolicy="no-referrer"
-                            className="hidden sm:block w-full aspect-[2322/90] min-h-[52px] object-cover object-top select-none"
-                          />
-                          <div className="sm:hidden flex items-center gap-2.5 px-4 py-3">
-                            <Sparkles className="w-5 h-5 shrink-0 text-[#FDE68A]" />
-                            <h2 className="text-xl font-bold text-[#FDE68A] truncate">{shelf.title}</h2>
-                          </div>
-                          {shelf.entries.length > 12 && (
-                            <div className="sm:absolute sm:inset-y-0 sm:right-4 flex items-center px-4 pb-3 sm:p-0">
-                              <button
-                                type="button"
-                                onClick={() =>
+                      {isSeasonalShelf ? (
+                        <SeasonalShelfBanner
+                          kind={
+                            isRemembranceShelf
+                              ? 'remembrance'
+                              : isValentineShelf
+                                ? 'valentine'
+                                : isHalloweenShelf
+                                  ? 'halloween'
+                                  : 'holiday'
+                          }
+                          title={shelf.title}
+                          variant="tv"
+                          actionLabel={isExpanded ? 'Réduire' : 'Tout voir'}
+                          onAction={
+                            shelf.entries.length > 24
+                              ? () =>
                                   setExpandedRecentShelfIds((prev) => ({
                                     ...prev,
                                     [shelf.id]: !prev[shelf.id],
                                   }))
-                                }
-                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#140B05]/85 backdrop-blur-sm border border-[#D4AF37]/45 text-xs font-semibold text-[#FDE68A] hover:border-[#FDE68A] focus-visible:ring-2 focus-visible:ring-[#FDE68A] focus:outline-none cursor-pointer"
-                              >
-                                <span>{isExpanded ? 'Réduire' : 'Tout voir'}</span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                              : undefined
+                          }
+                        />
                       ) : (
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex items-center gap-2.5 min-w-0">
@@ -3040,7 +3074,7 @@ export function TvReceiverScreen({
                               Récent
                             </span>
                           </div>
-                          {shelf.entries.length > 12 && (
+                          {shelf.entries.length > 24 && (
                             <button
                               type="button"
                               onClick={() =>
@@ -3059,7 +3093,7 @@ export function TvReceiverScreen({
                         </div>
                       )}
 
-                      <div className={isHolidayShelf ? 'p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5' : 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5'}>
+                      <div className={isSeasonalShelf ? 'p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5' : 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5'}>
                         {visibleEntries.map((entry) => {
                           const item = entry.item;
                           const sTitle = isSeriesShelf ? item.seriesName || item.title : item.title;

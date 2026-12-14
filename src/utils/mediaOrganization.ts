@@ -1613,7 +1613,16 @@ export interface LibraryShelf {
   title: string;
   category: MediaCategory;
   genre: string;
-  filterKind?: 'recent-films' | 'recent-series' | 'recent-seasons' | 'all-series' | 'holiday' | 'genre';
+  filterKind?:
+    | 'recent-films'
+    | 'recent-series'
+    | 'recent-seasons'
+    | 'all-series'
+    | 'holiday'
+    | 'remembrance'
+    | 'valentine'
+    | 'halloween'
+    | 'genre';
   itemIds?: string[];
   entries: LibraryShelfEntry[];
   latestAddedAtMs: number;
@@ -1702,6 +1711,293 @@ export function isHolidayChristmasMovie(
 
   const descHaystack = normalizeHolidaySearchText(item.description);
   if (descHaystack && HOLIDAY_DESCRIPTION_REGEX.test(descHaystack)) {
+    return true;
+  }
+
+  return false;
+}
+
+const REMEMBRANCE_EXPLICIT_FOLDER_REGEX =
+  /\b(jour du souvenir|remembrance|remembrance day|war true story|guerre true story|guerre histoire vraie|films de guerre histoire vraie)\b/;
+
+const REMEMBRANCE_EXCLUDED_GENRE_REGEX =
+  /\b(science fiction|sci fi|fantastique|fantasy|horreur|horror|comedie|comedy|animation|anime|western|musical|romance)\b/;
+
+const REMEMBRANCE_EXCLUDED_TITLE_REGEX =
+  /\b(star wars|world war z|tropic thunder|tonnerre sous les tropiques|rambo|inglourious basterds|starship troopers|pacific rim|warcraft|captain america|wonder woman|edge of tomorrow|tomorrow war|transformers|g i joe|avengers|godzilla)\b/;
+
+const REMEMBRANCE_WAR_SIGNAL_REGEX =
+  /\b(guerre|war|wwi|wwii|ww1|ww2|premiere guerre|seconde guerre|deuxieme guerre|world war|bataille|battle|soldat|soldats|soldier|soldiers|armee|army|marines|navy seals|seal team|regiment|bataillon|battalion|platoon|commando|commandos|debarquement|normandie|normandy|d day|pearl harbor|dunkerque|dunkirk|stalingrad|iwo jima|okinawa|verdun|vimy|gallipoli|passchendaele|vietnam|irak|iraq|afghanistan|mogadiscio|mogadishu|somalie|somalia|sniper|porte avions|sous marin|u boat|resistance|maquis|camp de concentration|auschwitz|holocaust|holocauste|tranchees|trenches|infanterie|infantry|parachutiste|paratrooper|airborne|militaire|military)\b/;
+
+const REMEMBRANCE_TRUE_STORY_SIGNAL_REGEX =
+  /\b(true story|based on a true story|based on true events|inspired by a true story|inspired by true events|real life|actual events|true account|historical account|biographical|biopic|histoire vraie|tire d une histoire vraie|inspire d une histoire vraie|inspire de faits reels|base sur une histoire vraie|base sur des faits reels|faits reels|fait reel|veritable histoire|d apres une histoire vraie|d apres des faits reels)\b/;
+
+const REMEMBRANCE_KNOWN_WAR_TRUE_STORY_TITLES_REGEX =
+  /\b(hacksaw ridge|tu ne tueras point|dunkirk|dunkerque|black hawk down|la chute du faucon noir|american sniper|lone survivor|du sang et des larmes|13 hours|thirteen hours|zero dark thirty|schindler s list|la liste de schindler|the pianist|le pianiste|darkest hour|les heures sombres|unbroken|invincible|we were soldiers|nous etions soldats|flags of our fathers|memoires de nos peres|letters from iwo jima|lettres d iwo jima|midway|tora tora tora|patton|valkyrie|walkyrie|operation mincemeat|la ruse|anthropoid|defiance|les insurges|hotel rwanda|the imitation game|imitation game|joyeux noel|indigenes|la rafle|downfall|la chute|der untergang|the longest day|le jour le plus long|a bridge too far|un pont trop loin|the great escape|la grande evasion|glory|gettysburg|passchendaele|hyena road|greyhound|uss greyhound|devotion|the outpost|assaut sur l avant poste|12 strong|horse soldiers|rescue dawn|born on the fourth of july|ne un 4 juillet|the zone of interest|la zone d interet|warfare|enemy at the gates|the covenant|platoon|empire of the sun|l empire du soleil|the killing fields|la dechirure|gallipoli|courage under fire|a l epreuve du feu|the thin red line|la ligne rouge|das boot|mosul|kilo two bravo|kajaki|the forgotten battle|la bataille oubliee|narvik|the 12th man|le 12e homme|max manus|flame & citron|flammen & citronen|son of saul|le fils de saul|the railway man|les voies du destin|unbroken path to redemption|megan leavey|thank you for your service|taking chance|the siege of jadotville|danger close|brest fortress|the eagle has landed|the battle of britain|bataille d angleterre|the dam busters|briseurs de barrages|sand castle|jarhead|all quiet on the western front|a l ouest rien de nouveau|1917)\b/;
+
+/**
+ * Visible strictly from November 1 through November 14 every year;
+ * hidden starting November 15 through October 31.
+ */
+export function isRemembranceSeasonActive(referenceNowMs = Date.now()): boolean {
+  const date = new Date(referenceNowMs);
+  if (!Number.isFinite(date.getTime())) return false;
+  const month = date.getMonth();
+  const day = date.getDate();
+  return month === 10 && day >= 1 && day <= 14;
+}
+
+export function isRemembranceWarTrueStoryMovie(
+  item: Pick<
+    MediaItem,
+    | 'id'
+    | 'title'
+    | 'subtitle'
+    | 'description'
+    | 'genre'
+    | 'category'
+    | 'mediaKind'
+    | 'seriesName'
+    | 'seasonNumber'
+    | 'episodeNumber'
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'originType'
+    | 'isSample'
+    | 'filename'
+    | 'collectionName'
+  >
+): boolean {
+  if (isSeriesCatalogEntry(item as MediaItem)) return false;
+  if (item.mediaKind === 'audio') return false;
+  const category = item.category || 'Film';
+  if (category !== 'Film') return false;
+
+  const primaryGenre = getPrimaryShelfGenre(item);
+  const mediaGenre = getMediaGenre(item);
+  const genreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre].filter(Boolean).join(' ')
+  );
+  const titleHaystack = normalizeHolidaySearchText(
+    [item.title, item.subtitle, item.collectionName, item.filename].filter(Boolean).join(' ')
+  );
+
+  if (REMEMBRANCE_EXCLUDED_TITLE_REGEX.test(titleHaystack)) {
+    return false;
+  }
+  if (genreHaystack && REMEMBRANCE_EXCLUDED_GENRE_REGEX.test(genreHaystack)) {
+    return false;
+  }
+
+  const folderOrGenreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre, item.sourcePath, item.sourceLabel]
+      .filter(Boolean)
+      .join(' ')
+  );
+  if (folderOrGenreHaystack && REMEMBRANCE_EXPLICIT_FOLDER_REGEX.test(folderOrGenreHaystack)) {
+    return true;
+  }
+
+  if (titleHaystack && REMEMBRANCE_KNOWN_WAR_TRUE_STORY_TITLES_REGEX.test(titleHaystack)) {
+    return true;
+  }
+
+  const descHaystack = normalizeHolidaySearchText(item.description);
+  const fullText = [genreHaystack, folderOrGenreHaystack, titleHaystack, descHaystack]
+    .filter(Boolean)
+    .join(' ');
+  if (!fullText) return false;
+
+  const hasWarSignal = REMEMBRANCE_WAR_SIGNAL_REGEX.test(fullText);
+  if (!hasWarSignal) return false;
+
+  return REMEMBRANCE_TRUE_STORY_SIGNAL_REGEX.test(fullText);
+}
+
+const VALENTINE_EXPLICIT_FOLDER_OR_GENRE_REGEX =
+  /\b(saint valentin|st valentin|valentine|valentines|valentine s day|romance|romantique|film d amour|films d amour|comedie romantique|romantic comedy|romcom|amour|love story|love stories)\b/;
+
+const VALENTINE_EXCLUDED_GENRE_REGEX =
+  /\b(horreur|horror|slasher|gore|epouvante|zombie|guerre|war|documentaire|documentary|policier|crime)\b/;
+
+const VALENTINE_EXCLUDED_TITLE_REGEX =
+  /\b(saw|scream|terrifier|conjuring|annabelle|insidious|resident evil|final destination|destination finale|chucky|halloween|friday the 13th|vendredi 13|nightmare on elm street|my bloody valentine|meurtres a la saint valentin)\b/;
+
+const VALENTINE_KNOWN_LOVE_TITLES_REGEX =
+  /\b(titanic|the notebook|n oublie jamais|pretty woman|notting hill|coup de foudre a notting hill|dirty dancing|ghost|love actually|bridget jones|la la land|p s i love you|me before you|avant toi|a star is born|romeo juliet|romeo et juliette|pride and prejudice|orgueil et prejuges|moulin rouge|amelie|le fabuleux destin d amelie poulain|jeux d enfants|un jour|one day|nos etoiles contraires|the fault in our stars|500 days of summer|500 jours ensemble|eternal sunshine|when harry met sally|quand harry rencontre sally|sleepless in seattle|nuits blanches a seattle|you ve got mail|vous avez un message|crazy rich asians|the proposal|la proposition|how to lose a guy in 10 days|comment se faire larguer en 10 lecons|10 things i hate about you|10 bonnes raisons de te larguer|breakfast at tiffany s|casablanca|love story|before sunrise|before sunset|dear john|cher john|safe haven|un havre de paix|the vow|je te promets|about time|il etait temps|silver linings playbook|happiness therapy|palm springs|anyone but you|tout sauf toi|past lives|purple hearts|nos coeurs meurtris|a travers ma fenetre|a tous les garcons|to all the boys|marry me|ticket to paradise|portrait de la jeune fille en feu|out of africa|the english patient|le patient anglais|doctor zhivago|gone with the wind|autant en emporte le vent|the princess bride|princess bride|serendipity|un amour a new york|sweet home alabama|maid in manhattan|27 dresses|27 robes|the wedding planner|un mariage trop parfait|leap year|friends with benefits|sexe entre amis|no strings attached|sex friends|love rosie|a walk to remember|le temps d un automne|five feet apart|midnight sun|everything everything|the age of adaline|adaline|brooklyn|blue valentine|the shape of water|la forme de l eau|sense and sensibility|raison et sentiments|jane eyre|wuthering heights|les hauts de hurlevent|l arnacoeur|un bonheur n arrive jamais seul|prete moi ta main|hors de prix|l amour dure trois ans|un homme a la hauteur|love at first sight|coup de foudre|it ends with us|jamais plus|the idea of you|l idee d etre avec toi)\b/;
+
+const VALENTINE_DESCRIPTION_LOVE_REGEX =
+  /\b(histoire d amour|grand amour|coup de foudre|tombe amoureux|tombe amoureuse|tombent amoureux|passion amoureuse|saint valentin|valentine s day|romance|love story|fall in love|falls in love|falling in love|true love|soulmate|soulmates|ame soeur|ames soeurs|triangle amoureux|love triangle|comedie romantique|romantic comedy|romantic drama)\b/;
+
+/**
+ * Visible strictly from February 1 through February 20 every year;
+ * hidden starting February 21 through January 31.
+ */
+export function isValentineSeasonActive(referenceNowMs = Date.now()): boolean {
+  const date = new Date(referenceNowMs);
+  if (!Number.isFinite(date.getTime())) return false;
+  const month = date.getMonth();
+  const day = date.getDate();
+  return month === 1 && day >= 1 && day <= 20;
+}
+
+export function isValentineLoveMovie(
+  item: Pick<
+    MediaItem,
+    | 'id'
+    | 'title'
+    | 'subtitle'
+    | 'description'
+    | 'genre'
+    | 'category'
+    | 'mediaKind'
+    | 'seriesName'
+    | 'seasonNumber'
+    | 'episodeNumber'
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'originType'
+    | 'isSample'
+    | 'filename'
+    | 'collectionName'
+  >
+): boolean {
+  if (isSeriesCatalogEntry(item as MediaItem)) return false;
+  if (item.mediaKind === 'audio') return false;
+  const category = item.category || 'Film';
+  if (category !== 'Film') return false;
+
+  const primaryGenre = getPrimaryShelfGenre(item);
+  const mediaGenre = getMediaGenre(item);
+  const titleHaystack = normalizeHolidaySearchText(
+    [item.title, item.subtitle, item.collectionName, item.filename].filter(Boolean).join(' ')
+  );
+  if (titleHaystack && VALENTINE_EXCLUDED_TITLE_REGEX.test(titleHaystack)) {
+    return false;
+  }
+
+  const folderOrGenreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre, item.sourcePath, item.sourceLabel]
+      .filter(Boolean)
+      .join(' ')
+  );
+  if (
+    folderOrGenreHaystack &&
+    /\b(saint valentin|st valentin|film d amour|films d amour)\b/.test(folderOrGenreHaystack)
+  ) {
+    return true;
+  }
+
+  const genreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre].filter(Boolean).join(' ')
+  );
+  const hasExplicitRomanceGenre = Boolean(
+    folderOrGenreHaystack && VALENTINE_EXPLICIT_FOLDER_OR_GENRE_REGEX.test(folderOrGenreHaystack)
+  );
+  if (genreHaystack && VALENTINE_EXCLUDED_GENRE_REGEX.test(genreHaystack) && !hasExplicitRomanceGenre) {
+    return false;
+  }
+
+  if (hasExplicitRomanceGenre) {
+    return true;
+  }
+
+  if (titleHaystack && VALENTINE_KNOWN_LOVE_TITLES_REGEX.test(titleHaystack)) {
+    return true;
+  }
+
+  const descHaystack = normalizeHolidaySearchText(item.description);
+  if (descHaystack && VALENTINE_DESCRIPTION_LOVE_REGEX.test(descHaystack)) {
+    return true;
+  }
+
+  return false;
+}
+
+const HALLOWEEN_EXPLICIT_FOLDER_OR_GENRE_REGEX =
+  /\b(halloween|horreur|horror|epouvante|slasher|gore|films d horreur|film d horreur|horror movies)\b/;
+
+const HALLOWEEN_EXCLUDED_GENRE_REGEX =
+  /\b(pour enfants|jeunesse|enfants|kids|animation|documentaire|documentary|romance|comedie romantique|musique|music|concert|podcast)\b/;
+
+const HALLOWEEN_KNOWN_HORROR_TITLES_REGEX =
+  /\b(halloween|the shining|shining|the exorcist|l exorciste|scream|a nightmare on elm street|les griffes de la nuit|friday the 13th|vendredi 13|saw|conjuring|the conjuring|annabelle|insidious|sinister|the ring|le cercle|the grudge|ca|pennywise|get out|hereditary|heredite|midsommar|the witch|babadook|the babadook|paranormal activity|poltergeist|carrie|psycho|psychose|alien|the thing|evil dead|chucky|child s play|jeu d enfant|hellraiser|candyman|texas chainsaw massacre|massacre a la tronconneuse|final destination|destination finale|the nun|la nonne|smile|m3gan|talk to me|la main|terrifier|nope|pearl|maxxxine|nosferatu|dracula|frankenstein|the omen|la malediction|rosemary s baby|blair witch|the blair witch project|28 days later|28 jours plus tard|train to busan|dernier train pour busan|a quiet place|sans un bruit|the descent|martyrs|haute tension|lights out|dans le noir|happy death day|ready or not|wedding nightmare|trick r treat|the mist|pet sematary|simetierre|doctor sleep|longlegs|the substance|alien romulus|late night with the devil|sinners|my bloody valentine|meurtres a la saint valentin|jeepers creepers|the strangers|les intrus|hostel|the cabin in the woods|la cabane dans les bois|it follows|the autopsy of jane doe|the others|les autres|sixth sense|sixieme sens|sleepy hollow|the crow|suspiria|nosferatu)\b/;
+
+const HALLOWEEN_DESCRIPTION_HORROR_REGEX =
+  /\b(film d horreur|horror film|horror movie|epouvante|maison hantee|haunted house|esprit malefique|evil spirit|entite malefique|possession demoniaque|exorcisme|exorcism|tueur masque|masked killer|slasher|morts vivants|zombie|zombies|loup garou|werewolf|sorciere|sorcieres|malediction|nuit d halloween|halloween night|phenomenes paranormaux|paranormal|demoniaque|demonic)\b/;
+
+/**
+ * Visible strictly from October 1 through November 1 every year;
+ * hidden starting November 2 through September 30.
+ */
+export function isHalloweenSeasonActive(referenceNowMs = Date.now()): boolean {
+  const date = new Date(referenceNowMs);
+  if (!Number.isFinite(date.getTime())) return false;
+  const month = date.getMonth();
+  const day = date.getDate();
+  return (month === 9 && day >= 1 && day <= 31) || (month === 10 && day === 1);
+}
+
+export function isHalloweenHorrorMovie(
+  item: Pick<
+    MediaItem,
+    | 'id'
+    | 'title'
+    | 'subtitle'
+    | 'description'
+    | 'genre'
+    | 'category'
+    | 'mediaKind'
+    | 'seriesName'
+    | 'seasonNumber'
+    | 'episodeNumber'
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'originType'
+    | 'isSample'
+    | 'filename'
+    | 'collectionName'
+  >
+): boolean {
+  if (isSeriesCatalogEntry(item as MediaItem)) return false;
+  if (item.mediaKind === 'audio') return false;
+  const category = item.category || 'Film';
+  if (category !== 'Film') return false;
+
+  const primaryGenre = getPrimaryShelfGenre(item);
+  const mediaGenre = getMediaGenre(item);
+  const folderOrGenreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre, item.sourcePath, item.sourceLabel]
+      .filter(Boolean)
+      .join(' ')
+  );
+  const genreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre].filter(Boolean).join(' ')
+  );
+
+  const hasExplicitHorrorSignal = Boolean(
+    folderOrGenreHaystack && HALLOWEEN_EXPLICIT_FOLDER_OR_GENRE_REGEX.test(folderOrGenreHaystack)
+  );
+  if (hasExplicitHorrorSignal) {
+    return true;
+  }
+
+  if (genreHaystack && HALLOWEEN_EXCLUDED_GENRE_REGEX.test(genreHaystack)) {
+    return false;
+  }
+
+  const titleHaystack = normalizeHolidaySearchText(
+    [item.title, item.subtitle, item.collectionName, item.filename].filter(Boolean).join(' ')
+  );
+  if (titleHaystack && HALLOWEEN_KNOWN_HORROR_TITLES_REGEX.test(titleHaystack)) {
+    return true;
+  }
+
+  const descHaystack = normalizeHolidaySearchText(item.description);
+  if (descHaystack && HALLOWEEN_DESCRIPTION_HORROR_REGEX.test(descHaystack)) {
     return true;
   }
 
@@ -1868,10 +2164,140 @@ export function buildLibraryShelves(
   const currentYear = new Date(referenceNowMs).getUTCFullYear();
   const topRecentShelves: LibraryShelf[] = [];
   const holidaySeasonActive = isHolidaySeasonActive(referenceNowMs);
+  const remembranceSeasonActive = isRemembranceSeasonActive(referenceNowMs);
+  const valentineSeasonActive = isValentineSeasonActive(referenceNowMs);
+  const halloweenSeasonActive = isHalloweenSeasonActive(referenceNowMs);
   let hasSeasonalHolidayShelf = false;
+  let hasSeasonalValentineShelf = false;
+  let hasSeasonalHalloweenShelf = false;
 
-  // 0. Seasonal "Temps des Fêtes" folder: visible ONLY from December 1 to January 31 every year,
-  //    strictly hidden starting February 1, containing only Christmas & Holiday movies.
+  // 0a. Seasonal "Jour du Souvenir" folder: visible ONLY from November 1 to November 14 every year,
+  //     strictly hidden starting November 15, containing only true-story war movies.
+  if (remembranceSeasonActive) {
+    const remembranceEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
+    for (const item of catalog) {
+      if (!isRemembranceWarTrueStoryMovie(item)) continue;
+      const exactMs = getExactAddedTimestampMs(item);
+      remembranceEntries.push({
+        key: `remembrance-${item.id}`,
+        item,
+        addedAtMs: exactMs ?? getItemAddedTimestampMs(item),
+        sortYear: getEffectiveShelfSortYear(item, currentYear),
+      });
+    }
+    if (remembranceEntries.length > 0) {
+      remembranceEntries.sort((a, b) =>
+        compareByCurrentYearDescendingThenRecent(
+          a.sortYear,
+          a.addedAtMs,
+          a.item.title,
+          b.sortYear,
+          b.addedAtMs,
+          b.item.title
+        )
+      );
+      const cleanRemembranceEntries: LibraryShelfEntry[] = remembranceEntries.map(
+        ({ sortYear: _sortYear, ...entry }) => entry
+      );
+      topRecentShelves.push({
+        id: 'seasonal::jour-du-souvenir',
+        title: 'Jour du Souvenir',
+        category: 'Film',
+        genre: 'Guerre',
+        filterKind: 'remembrance',
+        itemIds: cleanRemembranceEntries.map((entry) => entry.item.id),
+        entries: cleanRemembranceEntries,
+        latestAddedAtMs: Math.max(...cleanRemembranceEntries.map((entry) => entry.addedAtMs)),
+      });
+    }
+  }
+
+  // 0a-bis. Seasonal "Halloween" folder: visible ONLY from October 1 to November 1 every year,
+  //         strictly hidden starting November 2, containing only horror movies.
+  if (halloweenSeasonActive) {
+    const halloweenEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
+    for (const item of catalog) {
+      if (!isHalloweenHorrorMovie(item)) continue;
+      const exactMs = getExactAddedTimestampMs(item);
+      halloweenEntries.push({
+        key: `halloween-${item.id}`,
+        item,
+        addedAtMs: exactMs ?? getItemAddedTimestampMs(item),
+        sortYear: getEffectiveShelfSortYear(item, currentYear),
+      });
+    }
+    if (halloweenEntries.length > 0) {
+      halloweenEntries.sort((a, b) =>
+        compareByCurrentYearDescendingThenRecent(
+          a.sortYear,
+          a.addedAtMs,
+          a.item.title,
+          b.sortYear,
+          b.addedAtMs,
+          b.item.title
+        )
+      );
+      const cleanHalloweenEntries: LibraryShelfEntry[] = halloweenEntries.map(
+        ({ sortYear: _sortYear, ...entry }) => entry
+      );
+      hasSeasonalHalloweenShelf = true;
+      topRecentShelves.push({
+        id: 'seasonal::halloween',
+        title: 'Halloween',
+        category: 'Film',
+        genre: 'Horreur',
+        filterKind: 'halloween',
+        itemIds: cleanHalloweenEntries.map((entry) => entry.item.id),
+        entries: cleanHalloweenEntries,
+        latestAddedAtMs: Math.max(...cleanHalloweenEntries.map((entry) => entry.addedAtMs)),
+      });
+    }
+  }
+
+  // 0b. Seasonal "Saint-Valentin" folder: visible ONLY from February 1 to February 20 every year,
+  //     strictly hidden starting February 21, containing only love/romance movies.
+  if (valentineSeasonActive) {
+    const valentineEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
+    for (const item of catalog) {
+      if (!isValentineLoveMovie(item)) continue;
+      const exactMs = getExactAddedTimestampMs(item);
+      valentineEntries.push({
+        key: `valentine-${item.id}`,
+        item,
+        addedAtMs: exactMs ?? getItemAddedTimestampMs(item),
+        sortYear: getEffectiveShelfSortYear(item, currentYear),
+      });
+    }
+    if (valentineEntries.length > 0) {
+      valentineEntries.sort((a, b) =>
+        compareByCurrentYearDescendingThenRecent(
+          a.sortYear,
+          a.addedAtMs,
+          a.item.title,
+          b.sortYear,
+          b.addedAtMs,
+          b.item.title
+        )
+      );
+      const cleanValentineEntries: LibraryShelfEntry[] = valentineEntries.map(
+        ({ sortYear: _sortYear, ...entry }) => entry
+      );
+      hasSeasonalValentineShelf = true;
+      topRecentShelves.push({
+        id: 'seasonal::saint-valentin',
+        title: 'Saint-Valentin',
+        category: 'Film',
+        genre: 'Romance',
+        filterKind: 'valentine',
+        itemIds: cleanValentineEntries.map((entry) => entry.item.id),
+        entries: cleanValentineEntries,
+        latestAddedAtMs: Math.max(...cleanValentineEntries.map((entry) => entry.addedAtMs)),
+      });
+    }
+  }
+
+  // 0c. Seasonal "Temps des Fêtes" folder: visible ONLY from December 1 to January 31 every year,
+  //     strictly hidden starting February 1, containing only Christmas & Holiday movies.
   if (holidaySeasonActive) {
     const holidayEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
     for (const item of catalog) {
@@ -2323,6 +2749,22 @@ export function buildLibraryShelves(
     ) {
       continue;
     }
+    if (
+      hasSeasonalValentineShelf &&
+      genre &&
+      /\b(saint valentin|st valentin|valentine|valentines)\b/.test(normalizeHolidaySearchText(genre)) &&
+      isValentineLoveMovie(item)
+    ) {
+      continue;
+    }
+    if (
+      hasSeasonalHalloweenShelf &&
+      genre &&
+      /\bhalloween\b/.test(normalizeHolidaySearchText(genre)) &&
+      isHalloweenHorrorMovie(item)
+    ) {
+      continue;
+    }
     const id = `${category}::${genre || '_base_'}`;
     let bucket = buckets.get(id);
     if (!bucket) {
@@ -2397,13 +2839,16 @@ export function buildLibraryShelves(
   });
 
   const topShelfOrder: Record<string, number> = {
-    'seasonal::temps-des-fetes': 0,
-    'recent::films': 1,
-    'recent::series': 2,
-    'recent::seasons': 3,
-    'category::series': 4,
+    'seasonal::jour-du-souvenir': 0,
+    'seasonal::halloween': 1,
+    'seasonal::saint-valentin': 2,
+    'seasonal::temps-des-fetes': 3,
+    'recent::films': 4,
+    'recent::series': 5,
+    'recent::seasons': 6,
+    'category::series': 7,
   };
-  topRecentShelves.sort((a, b) => (topShelfOrder[a.id] ?? 5) - (topShelfOrder[b.id] ?? 5));
+  topRecentShelves.sort((a, b) => (topShelfOrder[a.id] ?? 8) - (topShelfOrder[b.id] ?? 8));
   return [...topRecentShelves, ...shelves];
 }
 

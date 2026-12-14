@@ -413,7 +413,8 @@ export default function App() {
   const [selectedYear, setSelectedYear] = useState<string>('Toutes');
   const [selectedActor, setSelectedActor] = useState<string>('Tous');
   const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
-  const [filteredVisibleLimit, setFilteredVisibleLimit] = useState(36);
+  const FILTERED_GRID_PAGE_SIZE = 84;
+  const [filteredVisibleLimit, setFilteredVisibleLimit] = useState(FILTERED_GRID_PAGE_SIZE);
   const filteredLoadMoreRef = useRef<HTMLDivElement | null>(null);
   const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
   const [launchShuffleSeed, setLaunchShuffleSeed] = useState<number>(() =>
@@ -422,6 +423,10 @@ export default function App() {
   const [libraryShuffleSeed, setLibraryShuffleSeed] = useState<number>(() =>
     createRandomShuffleSeed()
   );
+  const reseedShuffleSeeds = useCallback(() => {
+    setLaunchShuffleSeed(createRandomShuffleSeed());
+    setLibraryShuffleSeed(createRandomShuffleSeed());
+  }, []);
   const catalogRevisionRef = useRef<number>(0);
 
   const focusHomeSearch = () => {
@@ -722,7 +727,7 @@ export default function App() {
     const resolvedAccount = authState.user?.id;
     storeActiveProfileId(profile.id, resolvedAccount);
     setActiveProfileIdState(profile.id);
-    setLibraryShuffleSeed(createRandomShuffleSeed());
+    reseedShuffleSeeds();
     setPartyUserName(profile.name);
     await Promise.all([
       refreshProgress(profile.id, undefined, resolvedAccount),
@@ -1310,7 +1315,7 @@ export default function App() {
     let lastHiddenAt = 0;
     const onPageShow = (e: PageTransitionEvent) => {
       if (e.persisted) {
-        setLaunchShuffleSeed(createRandomShuffleSeed());
+        reseedShuffleSeeds();
       }
     };
     const onVisibility = () => {
@@ -1318,7 +1323,7 @@ export default function App() {
         lastHiddenAt = Date.now();
       } else if (document.visibilityState === 'visible' && lastHiddenAt > 0) {
         if (Date.now() - lastHiddenAt >= 15_000) {
-          setLaunchShuffleSeed(createRandomShuffleSeed());
+          reseedShuffleSeeds();
         }
         lastHiddenAt = 0;
       }
@@ -1329,7 +1334,7 @@ export default function App() {
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [reseedShuffleSeeds]);
 
   const isHostAdminOnly = appMode === 'host';
   const isRemoteClientOnly = appMode === 'client';
@@ -1542,7 +1547,7 @@ export default function App() {
 
   const handleAuthenticated = async (user: PublicUser, token: string) => {
     const wasBlocked = authState.requireAuthForMedia && !authState.user;
-    setLibraryShuffleSeed(createRandomShuffleSeed());
+    reseedShuffleSeeds();
     persistAuthToken(token);
     setActiveProgressAccountId(user.id);
     const nextProf = getActiveProfileId(user.id);
@@ -2063,7 +2068,10 @@ export default function App() {
           selectedShelf.filterKind === 'recent-series' ||
           selectedShelf.filterKind === 'recent-seasons' ||
           selectedShelf.filterKind === 'all-series' ||
-          selectedShelf.filterKind === 'holiday'
+          selectedShelf.filterKind === 'holiday' ||
+          selectedShelf.filterKind === 'remembrance' ||
+          selectedShelf.filterKind === 'valentine' ||
+          selectedShelf.filterKind === 'halloween'
         ) {
           if (!selectedShelfItemIdSet?.has(item.id)) return false;
         } else {
@@ -2209,7 +2217,14 @@ export default function App() {
           if (idxA !== idxB) return idxA - idxB;
           return Date.parse(b.item.createdAt || '') - Date.parse(a.item.createdAt || '');
         });
-      if (selectedShelf.filterKind === 'all-series' || selectedShelf.filterKind === 'holiday') {
+      if (
+        selectedShelf.filterKind === 'genre' ||
+        selectedShelf.filterKind === 'all-series' ||
+        selectedShelf.filterKind === 'holiday' ||
+        selectedShelf.filterKind === 'remembrance' ||
+        selectedShelf.filterKind === 'valentine' ||
+        selectedShelf.filterKind === 'halloween'
+      ) {
         return seededShuffleArray(
           ordered,
           getShelfShuffleSeed(libraryShuffleSeed, selectedShelf.id)
@@ -2217,17 +2232,13 @@ export default function App() {
       }
       return ordered;
     }
-    if (selectedCategory === 'Séries' && !deferredSearchQuery.trim()) {
-      const canonical = [...grouped].sort((a, b) =>
-        (a.item.seriesName || a.item.title).localeCompare(
-          b.item.seriesName || b.item.title,
-          'fr',
-          { sensitivity: 'base' }
-        )
-      );
+    if (!deferredSearchQuery.trim()) {
       return seededShuffleArray(
-        canonical,
-        getShelfShuffleSeed(libraryShuffleSeed, 'category::series')
+        grouped,
+        getShelfShuffleSeed(
+          libraryShuffleSeed,
+          `category::${selectedCategory}::${selectedYear}::${selectedActor}`
+        )
       );
     }
     return grouped;
@@ -2237,12 +2248,14 @@ export default function App() {
     isFilteredViewActive,
     libraryShuffleSeed,
     progressMap,
+    selectedActor,
     selectedCategory,
     selectedShelf,
+    selectedYear,
   ]);
 
   useEffect(() => {
-    setFilteredVisibleLimit(36);
+    setFilteredVisibleLimit(FILTERED_GRID_PAGE_SIZE);
   }, [
     deferredSearchQuery,
     selectedCategory,
@@ -2261,7 +2274,7 @@ export default function App() {
         if (entries.some((entry) => entry.isIntersecting)) {
           startTransition(() => {
             setFilteredVisibleLimit((prev) =>
-              Math.min(filteredDisplayGroups.length, prev + 36)
+              Math.min(filteredDisplayGroups.length, prev + FILTERED_GRID_PAGE_SIZE)
             );
           });
         }
@@ -2364,7 +2377,7 @@ export default function App() {
               isAdmin={isAdmin}
               disableHistory={Boolean(privacy?.disableHistory)}
               shuffleSeed={launchShuffleSeed}
-              onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
+              onReshuffleFeatured={reseedShuffleSeeds}
               onOpenUpdates={() => setUpdateModalOpen(true)}
               onSwitchProfile={() => setSplashOpen(true)}
               onProgressUpdated={handlePlayerProgressUpdated}
@@ -3325,7 +3338,7 @@ export default function App() {
                                   onClick={() =>
                                     startTransition(() => {
                                       setFilteredVisibleLimit((prev) =>
-                                        Math.min(filteredDisplayGroups.length, prev + 36)
+                                        Math.min(filteredDisplayGroups.length, prev + FILTERED_GRID_PAGE_SIZE)
                                       );
                                     })
                                   }
@@ -3400,7 +3413,10 @@ export default function App() {
                   onSendCommand={(action, payload) =>
                     sendCastCommandToCode(activeCastCode, action, payload)
                   }
-                  onOpenTvMode={() => setAppMode('tv')}
+                  onOpenTvMode={() => {
+                    reseedShuffleSeeds();
+                    setAppMode('tv');
+                  }}
                   onCreateWatchParty={createWatchParty}
                   onJoinWatchParty={joinWatchParty}
                   onLeaveWatchParty={leaveWatchParty}
@@ -4062,8 +4078,8 @@ export default function App() {
   }, [openMediaDetail]);
 
   const handleReshuffleFeatured = useCallback(() => {
-    setLaunchShuffleSeed(createRandomShuffleSeed());
-  }, []);
+    reseedShuffleSeeds();
+  }, [reseedShuffleSeeds]);
 
   const handlePlayFromShelf = useCallback((item: MediaItem, trailer?: boolean) => {
     void openMediaPlayer(item, Boolean(trailer));

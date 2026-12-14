@@ -5,8 +5,14 @@ import {
   buildLibraryShelves,
   extractDirectoryMediaContext,
   getPrimaryShelfGenre,
+  isHalloweenHorrorMovie,
+  isHalloweenSeasonActive,
   isHolidayChristmasMovie,
   isHolidaySeasonActive,
+  isRemembranceSeasonActive,
+  isRemembranceWarTrueStoryMovie,
+  isValentineLoveMovie,
+  isValentineSeasonActive,
   RECENT_SHELF_LIMIT,
 } from './mediaOrganization';
 
@@ -423,3 +429,263 @@ test('buildLibraryShelves displays Temps des Fêtes with only Christmas movies f
     false
   );
 });
+
+test('isRemembranceSeasonActive returns true strictly from November 1 to November 14 and hides on November 15', () => {
+  assert.equal(isRemembranceSeasonActive(new Date(2026, 9, 31, 23, 59, 59).getTime()), false);
+  assert.equal(isRemembranceSeasonActive(new Date(2026, 10, 1, 0, 0, 0).getTime()), true);
+  assert.equal(isRemembranceSeasonActive(new Date(2026, 10, 11, 11, 11, 0).getTime()), true);
+  assert.equal(isRemembranceSeasonActive(new Date(2026, 10, 14, 23, 59, 59).getTime()), true);
+  assert.equal(isRemembranceSeasonActive(new Date(2026, 10, 15, 0, 0, 0).getTime()), false);
+  assert.equal(isRemembranceSeasonActive(new Date(2026, 11, 14, 12, 0, 0).getTime()), false);
+});
+
+test('buildLibraryShelves displays Jour du Souvenir with only true-story war movies from Nov 1 to Nov 14 and hides on Nov 15', () => {
+  const trueStoryWarDescFilm = mediaItem('war-desc-film', 'Film', '2026-10-20T10:00:00.000Z', {
+    title: 'Mission Courage',
+    genre: 'Guerre, Drame',
+    description: "Inspiré d'une histoire vraie de soldats canadiens sur le front en 1944.",
+    year: 2021,
+  });
+  const knownTrueWarFilm = mediaItem('hacksaw-ridge', 'Film', '2026-10-19T10:00:00.000Z', {
+    title: 'Tu ne tueras point (Hacksaw Ridge)',
+    genre: 'Guerre, Histoire',
+    year: 2016,
+  });
+  const folderTrueWarFilm = mediaItem('war-folder-film', 'Film', '2026-10-18T10:00:00.000Z', {
+    title: 'Frères de Front',
+    genre: 'Guerre',
+    sourcePath: 'D:\\Films\\Jour du Souvenir\\Frères de Front (2020).mp4',
+    year: 2020,
+  });
+  const fictionalSciFiWar = mediaItem('star-wars', 'Film', '2026-10-21T10:00:00.000Z', {
+    title: 'Star Wars',
+    genre: 'Science-Fiction',
+    description: 'Une guerre galactique.',
+  });
+  const fictionalWarFilm = mediaItem('rambo-first-blood', 'Film', '2026-10-21T10:00:00.000Z', {
+    title: 'Rambo',
+    genre: 'Action, Guerre',
+    description: 'Un ancien soldat affronte un shérif.',
+  });
+  const warSeries = mediaItem('band-of-brothers', 'Séries', '2026-10-22T10:00:00.000Z', {
+    title: 'Currahee',
+    seriesName: 'Band of Brothers',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Guerre',
+    description: 'Based on a true story of Easy Company during World War II.',
+  });
+  const warSong = mediaItem('war-song', 'Musique', '2026-10-22T10:00:00.000Z', {
+    title: 'Hymne du Souvenir',
+    mediaKind: 'audio',
+    genre: 'Jour du Souvenir',
+  });
+
+  assert.equal(isRemembranceWarTrueStoryMovie(trueStoryWarDescFilm), true);
+  assert.equal(isRemembranceWarTrueStoryMovie(knownTrueWarFilm), true);
+  assert.equal(isRemembranceWarTrueStoryMovie(folderTrueWarFilm), true);
+  assert.equal(isRemembranceWarTrueStoryMovie(fictionalSciFiWar), false);
+  assert.equal(isRemembranceWarTrueStoryMovie(fictionalWarFilm), false);
+  assert.equal(isRemembranceWarTrueStoryMovie(warSeries), false);
+  assert.equal(isRemembranceWarTrueStoryMovie(warSong), false);
+
+  const catalog = [
+    trueStoryWarDescFilm,
+    knownTrueWarFilm,
+    folderTrueWarFilm,
+    fictionalSciFiWar,
+    fictionalWarFilm,
+    warSeries,
+    warSong,
+  ];
+
+  // Hidden on Oct 31
+  const oct31Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 9, 31, 23, 59, 0).getTime());
+  assert.equal(oct31Shelves.some((s) => s.filterKind === 'remembrance'), false);
+
+  // Active on Nov 1 and Nov 14
+  const nov1Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 10, 1, 9, 0, 0).getTime());
+  const nov1Shelf = nov1Shelves.find((s) => s.filterKind === 'remembrance');
+  assert.ok(nov1Shelf);
+  assert.equal(nov1Shelf?.title, 'Jour du Souvenir');
+  assert.equal(nov1Shelves[0]?.filterKind, 'remembrance');
+  assert.deepEqual(
+    nov1Shelf?.entries.map((e) => e.item.id).sort(),
+    ['hacksaw-ridge', 'war-desc-film', 'war-folder-film']
+  );
+
+  const nov14Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 10, 14, 23, 30, 0).getTime());
+  assert.ok(nov14Shelves.some((s) => s.filterKind === 'remembrance'));
+
+  // Hidden starting Nov 15
+  const nov15Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 10, 15, 0, 0, 0).getTime());
+  assert.equal(nov15Shelves.some((s) => s.filterKind === 'remembrance'), false);
+});
+
+test('isValentineSeasonActive returns true strictly from February 1 to February 20 and hides on February 21', () => {
+  assert.equal(isValentineSeasonActive(new Date(2027, 0, 31, 23, 59, 59).getTime()), false);
+  assert.equal(isValentineSeasonActive(new Date(2027, 1, 1, 0, 0, 0).getTime()), true);
+  assert.equal(isValentineSeasonActive(new Date(2027, 1, 14, 19, 0, 0).getTime()), true);
+  assert.equal(isValentineSeasonActive(new Date(2027, 1, 20, 23, 59, 59).getTime()), true);
+  assert.equal(isValentineSeasonActive(new Date(2027, 1, 21, 0, 0, 0).getTime()), false);
+  assert.equal(isValentineSeasonActive(new Date(2027, 11, 14, 12, 0, 0).getTime()), false);
+});
+
+test('buildLibraryShelves displays Saint-Valentin with only love movies from Feb 1 to Feb 20 and hides on Feb 21', () => {
+  const romanceGenreFilm = mediaItem('romance-genre', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Sous les étoiles',
+    genre: 'Romance, Drame',
+    year: 2024,
+  });
+  const knownLoveFilm = mediaItem('titanic', 'Film', '2026-12-09T10:00:00.000Z', {
+    title: 'Titanic',
+    genre: 'Drame',
+    year: 1997,
+  });
+  const descLoveFilm = mediaItem('love-desc', 'Film', '2026-12-08T10:00:00.000Z', {
+    title: 'Deux Coeurs',
+    genre: 'Comédie',
+    description: 'Une belle histoire d’amour et un coup de foudre à Paris.',
+    year: 2023,
+  });
+  const horrorSlasher = mediaItem('my-bloody-valentine', 'Film', '2026-12-11T10:00:00.000Z', {
+    title: 'My Bloody Valentine',
+    genre: 'Horreur',
+  });
+  const romanceSeries = mediaItem('bridgerton-ep1', 'Séries', '2026-12-12T10:00:00.000Z', {
+    title: 'Diamond of the First Water',
+    seriesName: 'Bridgerton',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Romance',
+  });
+  const loveSong = mediaItem('love-song', 'Musique', '2026-12-12T10:00:00.000Z', {
+    title: 'Chanson d’amour',
+    mediaKind: 'audio',
+    genre: 'Saint-Valentin',
+  });
+
+  assert.equal(isValentineLoveMovie(romanceGenreFilm), true);
+  assert.equal(isValentineLoveMovie(knownLoveFilm), true);
+  assert.equal(isValentineLoveMovie(descLoveFilm), true);
+  assert.equal(isValentineLoveMovie(horrorSlasher), false);
+  assert.equal(isValentineLoveMovie(romanceSeries), false);
+  assert.equal(isValentineLoveMovie(loveSong), false);
+
+  const catalog = [
+    romanceGenreFilm,
+    knownLoveFilm,
+    descLoveFilm,
+    horrorSlasher,
+    romanceSeries,
+    loveSong,
+  ];
+
+  // Hidden on Jan 31
+  const jan31Shelves = buildLibraryShelves(catalog, {}, new Date(2027, 0, 31, 23, 59, 0).getTime());
+  assert.equal(jan31Shelves.some((s) => s.filterKind === 'valentine'), false);
+
+  // Active on Feb 1 and Feb 20
+  const feb1Shelves = buildLibraryShelves(catalog, {}, new Date(2027, 1, 1, 9, 0, 0).getTime());
+  const feb1Shelf = feb1Shelves.find((s) => s.filterKind === 'valentine');
+  assert.ok(feb1Shelf);
+  assert.equal(feb1Shelf?.title, 'Saint-Valentin');
+  assert.equal(feb1Shelves[0]?.filterKind, 'valentine');
+  assert.deepEqual(
+    feb1Shelf?.entries.map((e) => e.item.id).sort(),
+    ['love-desc', 'romance-genre', 'titanic']
+  );
+
+  const feb20Shelves = buildLibraryShelves(catalog, {}, new Date(2027, 1, 20, 23, 30, 0).getTime());
+  assert.ok(feb20Shelves.some((s) => s.filterKind === 'valentine'));
+
+  // Hidden starting Feb 21
+  const feb21Shelves = buildLibraryShelves(catalog, {}, new Date(2027, 1, 21, 0, 0, 0).getTime());
+  assert.equal(feb21Shelves.some((s) => s.filterKind === 'valentine'), false);
+});
+
+test('isHalloweenSeasonActive returns true strictly from October 1 to November 1 and hides on November 2', () => {
+  assert.equal(isHalloweenSeasonActive(new Date(2026, 8, 30, 23, 59, 59).getTime()), false);
+  assert.equal(isHalloweenSeasonActive(new Date(2026, 9, 1, 0, 0, 0).getTime()), true);
+  assert.equal(isHalloweenSeasonActive(new Date(2026, 9, 31, 21, 0, 0).getTime()), true);
+  assert.equal(isHalloweenSeasonActive(new Date(2026, 10, 1, 23, 59, 59).getTime()), true);
+  assert.equal(isHalloweenSeasonActive(new Date(2026, 10, 2, 0, 0, 0).getTime()), false);
+  assert.equal(isHalloweenSeasonActive(new Date(2026, 11, 14, 12, 0, 0).getTime()), false);
+});
+
+test('buildLibraryShelves displays Halloween with only horror movies from Oct 1 to Nov 1 and hides on Nov 2', () => {
+  const horrorGenreFilm = mediaItem('conjuring', 'Film', '2026-09-20T10:00:00.000Z', {
+    title: 'Conjuring : Les Dossiers Warren',
+    genre: 'Horreur, Épouvante',
+    year: 2013,
+  });
+  const knownHorrorFilm = mediaItem('the-shining', 'Film', '2026-09-19T10:00:00.000Z', {
+    title: 'The Shining',
+    genre: 'Drame',
+    year: 1980,
+  });
+  const descHorrorFilm = mediaItem('haunted-desc', 'Film', '2026-09-18T10:00:00.000Z', {
+    title: 'Les Ombres du Manoir',
+    genre: 'Thriller',
+    description: 'Une famille emménage dans une maison hantée par un esprit maléfique.',
+    year: 2024,
+  });
+  const comedyFilm = mediaItem('superbad', 'Film', '2026-09-21T10:00:00.000Z', {
+    title: 'SuperGrave',
+    genre: 'Comédie',
+    description: 'Deux amis préparent une fête.',
+  });
+  const horrorSeries = mediaItem('walking-dead-ep1', 'Séries', '2026-09-22T10:00:00.000Z', {
+    title: 'Days Gone Bye',
+    seriesName: 'The Walking Dead',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Horreur',
+  });
+  const halloweenSong = mediaItem('thriller-song', 'Musique', '2026-09-22T10:00:00.000Z', {
+    title: 'Thriller',
+    mediaKind: 'audio',
+    genre: 'Halloween',
+  });
+
+  assert.equal(isHalloweenHorrorMovie(horrorGenreFilm), true);
+  assert.equal(isHalloweenHorrorMovie(knownHorrorFilm), true);
+  assert.equal(isHalloweenHorrorMovie(descHorrorFilm), true);
+  assert.equal(isHalloweenHorrorMovie(comedyFilm), false);
+  assert.equal(isHalloweenHorrorMovie(horrorSeries), false);
+  assert.equal(isHalloweenHorrorMovie(halloweenSong), false);
+
+  const catalog = [
+    horrorGenreFilm,
+    knownHorrorFilm,
+    descHorrorFilm,
+    comedyFilm,
+    horrorSeries,
+    halloweenSong,
+  ];
+
+  // Hidden on Sept 30
+  const sept30Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 8, 30, 23, 59, 0).getTime());
+  assert.equal(sept30Shelves.some((s) => s.filterKind === 'halloween'), false);
+
+  // Active on Oct 1 and Nov 1
+  const oct1Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 9, 1, 9, 0, 0).getTime());
+  const oct1Shelf = oct1Shelves.find((s) => s.filterKind === 'halloween');
+  assert.ok(oct1Shelf);
+  assert.equal(oct1Shelf?.title, 'Halloween');
+  assert.equal(oct1Shelves[0]?.filterKind, 'halloween');
+  assert.deepEqual(
+    oct1Shelf?.entries.map((e) => e.item.id).sort(),
+    ['conjuring', 'haunted-desc', 'the-shining']
+  );
+
+  const nov1Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 10, 1, 20, 0, 0).getTime());
+  assert.ok(nov1Shelves.some((s) => s.filterKind === 'halloween'));
+
+  // Hidden starting Nov 2
+  const nov2Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 10, 2, 0, 0, 0).getTime());
+  assert.equal(nov2Shelves.some((s) => s.filterKind === 'halloween'), false);
+});
+
+
+

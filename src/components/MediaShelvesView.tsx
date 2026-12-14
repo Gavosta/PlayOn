@@ -25,6 +25,7 @@ import type {
 } from '../types/media';
 import { FavoriteHeartIcon } from './FavoriteHeartIcon';
 import { NotificationCometBorder } from './NotificationCometBorder';
+import { SeasonalShelfBanner } from './SeasonalShelfBanner';
 import {
   isCoverDecoded,
   markCoverDecoded,
@@ -98,7 +99,8 @@ interface MediaShelvesViewProps {
   onDismissNotificationBanner?: () => void;
 }
 
-const MAX_SHELF_CARDS = 48;
+const MAX_SHELF_CARDS = 140;
+const MAX_SEASONAL_SHELF_CARDS = 160;
 
 function isFeaturedRecentShelf(filterKind?: LibraryShelf['filterKind']): boolean {
   return (
@@ -166,8 +168,8 @@ function observeCardNearViewport(node: Element, onEnter: () => void): () => void
   };
 }
 
-const INITIAL_SHELF_ROW_CARDS = 20;
-const SHELF_ROW_STEP = 16;
+const INITIAL_SHELF_ROW_CARDS = 28;
+const SHELF_ROW_STEP = 24;
 
 function ShelfRowScroller({
   children,
@@ -843,7 +845,10 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       libraryShelves.map((shelf) =>
         shelf.filterKind === 'genre' ||
         shelf.filterKind === 'all-series' ||
-        shelf.filterKind === 'holiday'
+        shelf.filterKind === 'holiday' ||
+        shelf.filterKind === 'remembrance' ||
+        shelf.filterKind === 'valentine' ||
+        shelf.filterKind === 'halloween'
           ? {
               ...shelf,
               entries: seededShuffleArray(
@@ -856,7 +861,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
     [libraryShelves, shuffleSeed]
   );
 
-  const INITIAL_VISIBLE_SHELVES = 3;
+  const INITIAL_VISIBLE_SHELVES = 5;
   const [visibleShelfCount, setVisibleShelfCount] = useState(INITIAL_VISIBLE_SHELVES);
   const shelfLoadSentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -882,7 +887,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
           startTransition(() => {
-            setVisibleShelfCount((prev) => Math.min(shuffledLibraryShelves.length, prev + 2));
+            setVisibleShelfCount((prev) => Math.min(shuffledLibraryShelves.length, prev + 4));
           });
         }
       },
@@ -1386,52 +1391,59 @@ export const MediaShelvesView = memo(function MediaShelvesView({
       {visibleLibraryShelves.map((shelf, shelfIdx) => {
         const isFeaturedShelf = isFeaturedRecentShelf(shelf.filterKind);
         const isHolidayShelf = shelf.filterKind === 'holiday';
+        const isRemembranceShelf = shelf.filterKind === 'remembrance';
+        const isValentineShelf = shelf.filterKind === 'valentine';
+        const isHalloweenShelf = shelf.filterKind === 'halloween';
 
-        if (isHolidayShelf) {
+        if (isHolidayShelf || isRemembranceShelf || isValentineShelf || isHalloweenShelf) {
           return (
             <section
               key={shelf.id}
               aria-label={shelf.title}
-              className="playon-shelf-section relative overflow-hidden rounded-3xl border border-[#C89643]/40 bg-gradient-to-b from-[#1B1007] via-[#120B06] to-[#0A0807] shadow-[0_14px_40px_rgba(0,0,0,0.55)]"
+              className={`playon-shelf-section relative overflow-hidden rounded-3xl shadow-[0_14px_40px_rgba(0,0,0,0.55)] border ${
+                isRemembranceShelf
+                  ? 'border-[#B94A38]/40 bg-gradient-to-b from-[#1B0D09] via-[#120907] to-[#0A0807]'
+                  : isValentineShelf
+                    ? 'border-[#E11D48]/40 bg-gradient-to-b from-[#1D0A10] via-[#13080C] to-[#0A0809]'
+                    : isHalloweenShelf
+                      ? 'border-[#9333EA]/40 bg-gradient-to-b from-[#170B1E] via-[#120912] to-[#0A0809]'
+                      : 'border-[#C89643]/40 bg-gradient-to-b from-[#1B1007] via-[#120B06] to-[#0A0807]'
+              }`}
             >
               <button
                 type="button"
                 onClick={() => (onOpenShelf ? onOpenShelf(shelf) : onOpenCategory(shelf.category))}
                 className="relative block w-full text-left group/header cursor-pointer focus-visible:outline-none"
               >
-                {/* Wide desktop/tablet header using the Temps des Fêtes template banner */}
-                <div className="hidden md:block relative w-full overflow-hidden border-b border-[#C89643]/25 bg-[#160D06]">
-                  <img
-                    src="/assets/aistudio/tEMPLATE_TEMPS_DES_FETES_568f05c9.jpg"
-                    alt="Temps des Fêtes"
-                    referrerPolicy="no-referrer"
-                    className="block w-full aspect-[2322/90] min-h-[48px] object-cover object-top select-none"
-                  />
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-b from-transparent to-[#140C06]" />
-                  <div className="absolute inset-y-0 right-3 sm:right-5 flex items-center">
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/45 bg-[#140B05]/85 backdrop-blur-sm px-2.5 py-1 text-xs font-semibold text-[#FDE68A] group-hover/header:border-[#FDE68A] group-hover/header:bg-[#231308] transition-colors">
-                      <span>Tout voir</span>
-                      <ChevronRight className="w-4 h-4" />
-                    </span>
-                  </div>
-                </div>
-
-                {/* Compact mobile header */}
-                <div className="md:hidden flex items-center justify-between gap-2 px-3.5 pt-3.5 pb-2 border-b border-[#C89643]/25 bg-gradient-to-r from-[#281509] via-[#1A0F07] to-[#120B06]">
-                  <span className="flex items-center gap-2 min-w-0">
-                    <Sparkles className="h-4 w-4 shrink-0 text-[#FDE68A]" />
-                    <span className="truncate text-[17px] font-bold tracking-tight text-[#FDE68A]">
-                      {shelf.title}
-                    </span>
-                  </span>
-                  <ChevronRight className="w-5 h-5 text-[#FDE68A] shrink-0" />
-                </div>
+                <SeasonalShelfBanner
+                  kind={
+                    isRemembranceShelf
+                      ? 'remembrance'
+                      : isValentineShelf
+                        ? 'valentine'
+                        : isHalloweenShelf
+                          ? 'halloween'
+                          : 'holiday'
+                  }
+                  title={shelf.title}
+                  variant="web"
+                />
               </button>
 
               <div className="relative px-3.5 pb-3.5 pt-3 sm:px-5 sm:pb-5 sm:pt-3.5">
-                <div className="pointer-events-none absolute -top-8 left-1/4 h-24 w-1/2 rounded-full bg-[#D97706]/10 blur-3xl" />
+                <div
+                  className={`pointer-events-none absolute -top-8 left-1/4 h-24 w-1/2 rounded-full blur-3xl ${
+                    isRemembranceShelf
+                      ? 'bg-[#DC2626]/10'
+                      : isValentineShelf
+                        ? 'bg-[#E11D48]/12'
+                        : isHalloweenShelf
+                          ? 'bg-[#9333EA]/14'
+                          : 'bg-[#D97706]/10'
+                  }`}
+                />
                 <ProgressiveShelfRow
-                  items={shelf.entries.slice(0, RECENT_SHELF_LIMIT)}
+                  items={shelf.entries.slice(0, MAX_SEASONAL_SHELF_CARDS)}
                   label={shelf.title}
                   getPreloadUrl={(entry) =>
                     getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
