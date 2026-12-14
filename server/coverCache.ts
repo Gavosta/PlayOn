@@ -453,17 +453,34 @@ function findExistingExtFile(coversDir: string, hash: string): string | null {
   return null;
 }
 
+export function normalizeExternalImageUrl(rawUrl: string): string {
+  let raw = (rawUrl || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('/https://') || raw.startsWith('/http://')) {
+    raw = raw.slice(1);
+  }
+  if (raw.startsWith('//')) {
+    raw = `https:${raw}`;
+  } else if (/^https:\/(?!\/)/i.test(raw)) {
+    raw = raw.replace(/^https:\//i, 'https://');
+  } else if (/^http:\/(?!\/)/i.test(raw)) {
+    raw = raw.replace(/^http:\//i, 'http://');
+  }
+  return raw;
+}
+
 async function ensureExternalCoverCached(coversDir: string, rawUrl: string): Promise<string | null> {
+  const normalizedUrl = normalizeExternalImageUrl(rawUrl);
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(normalizedUrl);
   } catch {
     return null;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   if (isBlockedExternalHost(parsed.hostname)) return null;
 
-  const hash = getExtCacheHash(rawUrl);
+  const hash = getExtCacheHash(normalizedUrl);
   const existing = findExistingExtFile(coversDir, hash);
   if (existing) return existing;
 
@@ -585,8 +602,9 @@ export async function resolveCoverFilePath(
   coversDir: string,
   rawUrl: string
 ): Promise<string | null> {
-  if (/^https?:\/\//i.test(rawUrl)) {
-    return ensureExternalCoverCached(coversDir, rawUrl);
+  const normalized = normalizeExternalImageUrl(rawUrl);
+  if (/^https?:\/\//i.test(normalized)) {
+    return ensureExternalCoverCached(coversDir, normalized);
   }
   if (!rawUrl.startsWith('/api/covers/')) return null;
 
@@ -653,7 +671,7 @@ export async function serveExternalCover(
   req: Request,
   res: Response
 ): Promise<void> {
-  const rawUrl = String(req.query.url || '').trim();
+  const rawUrl = normalizeExternalImageUrl(String(req.query.url || '').trim());
   if (!rawUrl) {
     res.status(400).end();
     return;
@@ -749,10 +767,11 @@ export async function warmSingleCoverThumb(coversDir: string, coverUrl?: string)
     return;
   }
 
-  if (/^https?:\/\//i.test(raw)) {
-    const origPath = await ensureExternalCoverCached(coversDir, raw);
+  const normalizedExt = normalizeExternalImageUrl(raw);
+  if (/^https?:\/\//i.test(normalizedExt)) {
+    const origPath = await ensureExternalCoverCached(coversDir, normalizedExt);
     if (!origPath) return;
-    const hash = getExtCacheHash(raw);
+    const hash = getExtCacheHash(normalizedExt);
     const thumbPath = await ensureResizedThumb(coversDir, `ext-${hash}`, origPath, 360);
     const target = thumbPath && fs.existsSync(thumbPath) ? thumbPath : origPath;
     try {

@@ -1101,17 +1101,13 @@ export default function App() {
 
   useEffect(() => {
     if (loadingCatalog || typeof window === 'undefined') return;
+    if (appMode === 'tv' || appMode === 'client') return;
     const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     if (conn?.saveData) return;
 
     const preloadChunks = () => {
-      void import('./components/MediaDetailView');
-      void import('./components/UpdateModal');
-      void import('./components/FamilySpaceModal');
-      if (appMode !== 'tv') {
-        void import('./components/NetworkPrivacyView');
-        void import('./components/CastView');
-        void import('./components/DownloadsView');
+      if (catalogRef.current.length > 0) {
+        void import('./components/MediaDetailView');
       }
     };
 
@@ -1185,6 +1181,47 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const applyNewCatalogVersion = async (nextVer: number) => {
+      if (nextVer <= catalogRevisionRef.current) return;
+      catalogRevisionRef.current = nextVer;
+      if (authToken) {
+        const meRes = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${authToken}` },
+          cache: 'no-store',
+        }).catch(() => null);
+        if (meRes && meRes.ok) {
+          const meJson = (await meRes.json()) as AuthState;
+          setAuthState(meJson);
+          if (meJson.user && meJson.refreshedToken) {
+            persistAuthToken(meJson.refreshedToken);
+          }
+          if (!meJson.user) {
+            persistAuthToken(null);
+            setPlayingMedia(null);
+            setPlayingTicket(null);
+            setPlayingTicketLoading(false);
+            if (meJson.requireAuthForMedia) {
+              setCatalog([]);
+              return;
+            }
+          }
+        }
+      }
+      await refreshCatalog();
+      if (!authState.requireAuthForMedia || authState.user) {
+        loadLibraryNotifications(authToken, activeProfileId)
+          .then((payload) => {
+            const nextNotifications = payload.notifications || [];
+            void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
+            startTransition(() => {
+              setLibraryNotifications(nextNotifications);
+              setFollowedContentKeys(new Set(payload.followedKeys || []));
+            });
+          })
+          .catch(() => {});
+      }
+    };
+
     const checkCatalogVersion = async (minAgeMs = 0) => {
       if (minAgeMs > 0 && Date.now() - lastCatalogVersionCheckRef.current < minAgeMs) {
         return;
@@ -1201,47 +1238,8 @@ export default function App() {
           if (!res.ok) return;
           const data = (await res.json()) as { version?: number; revision?: number };
           const nextVer = data.version ?? data.revision;
-          if (
-            typeof nextVer === 'number' &&
-            nextVer > catalogRevisionRef.current
-          ) {
-            catalogRevisionRef.current = nextVer;
-            if (authToken) {
-              const meRes = await fetch('/api/auth/me', {
-                headers: { Authorization: `Bearer ${authToken}` },
-                cache: 'no-store',
-              }).catch(() => null);
-              if (meRes && meRes.ok) {
-                const meJson = (await meRes.json()) as AuthState;
-                setAuthState(meJson);
-                if (meJson.user && meJson.refreshedToken) {
-                  persistAuthToken(meJson.refreshedToken);
-                }
-                if (!meJson.user) {
-                  persistAuthToken(null);
-                  setPlayingMedia(null);
-                  setPlayingTicket(null);
-                  setPlayingTicketLoading(false);
-                  if (meJson.requireAuthForMedia) {
-                    setCatalog([]);
-                    return;
-                  }
-                }
-              }
-            }
-            await refreshCatalog();
-            if (!authState.requireAuthForMedia || authState.user) {
-              loadLibraryNotifications(authToken, activeProfileId)
-                .then((payload) => {
-                  const nextNotifications = payload.notifications || [];
-                  void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
-                  startTransition(() => {
-                    setLibraryNotifications(nextNotifications);
-                    setFollowedContentKeys(new Set(payload.followedKeys || []));
-                  });
-                })
-                .catch(() => {});
-            }
+          if (typeof nextVer === 'number' && nextVer > catalogRevisionRef.current) {
+            await applyNewCatalogVersion(nextVer);
           }
         } catch {
           // Ignore offline polling error
@@ -1252,10 +1250,22 @@ export default function App() {
       inFlightVersionCheckRef.current = run;
       return run;
     };
+
+    const onSseCatalogVersion = (event: Event) => {
+      const nextVer = (event as CustomEvent<{ version?: number }>).detail?.version;
+      if (typeof nextVer === 'number' && nextVer > catalogRevisionRef.current) {
+        void applyNewCatalogVersion(nextVer);
+      }
+    };
+
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      void checkCatalogVersion(5000);
-    }, 30_000);
+      const sseConnected = Boolean(
+        (window as Window & { __playonSseConnected?: boolean }).__playonSseConnected
+      );
+      if (sseConnected) return;
+      void checkCatalogVersion(15_000);
+    }, 60_000);
     const syncProgressIfIdle = () => {
       if (playingMediaIdRef.current) return;
       if (authState.requireAuthForMedia && !authState.user) return;
@@ -1265,19 +1275,21 @@ export default function App() {
       refreshProgress().catch(() => {});
     };
     const onFocus = () => {
-      checkCatalogVersion(5000).catch(() => {});
+      checkCatalogVersion(15_000).catch(() => {});
       syncProgressIfIdle();
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        checkCatalogVersion(5000).catch(() => {});
+        checkCatalogVersion(15_000).catch(() => {});
         syncProgressIfIdle();
       }
     };
+    window.addEventListener('playon-catalog-version', onSseCatalogVersion);
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener('playon-catalog-version', onSseCatalogVersion);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };

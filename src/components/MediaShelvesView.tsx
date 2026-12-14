@@ -37,6 +37,7 @@ import {
   formatSeriesEpisodeLabel,
   getFastCoverUrl,
   isMediaInCollectionLookup,
+  isSafeLocalCoverFallback,
   isSeriesItemWatchedFromLookup,
   isSeriesSeasonWatchedFromLookup,
   isWatchEntryCompleted,
@@ -165,14 +166,19 @@ function observeCardNearViewport(node: Element, onEnter: () => void): () => void
   };
 }
 
+const INITIAL_SHELF_ROW_CARDS = 12;
+const SHELF_ROW_STEP = 12;
+
 function ShelfRowScroller({
   children,
   label,
   preloadUrls,
+  onNeedMore,
 }: {
   children: React.ReactNode;
   label: string;
   preloadUrls?: string[];
+  onNeedMore?: () => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const warmedRowRef = useRef(false);
@@ -184,15 +190,31 @@ function ShelfRowScroller({
     const urls = latestPreloadUrlsRef.current;
     if (warmedRowRef.current || !urls?.length) return;
     warmedRowRef.current = true;
-    warmImmediateCoverUrls(urls.slice(0, 6));
+    const upcoming = urls.slice(6, 12);
+    if (upcoming.length > 0) {
+      warmImmediateCoverUrls(upcoming);
+    }
   };
 
   useEffect(() => {
     warmedRowRef.current = false;
   }, [preloadSig]);
 
+  const handleHorizontalScroll = () => {
+    warmRow();
+    if (!onNeedMore) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 420) {
+      onNeedMore();
+    }
+  };
+
   const scrollShelf = (direction: -1 | 1) => {
     warmRow();
+    if (direction === 1) {
+      onNeedMore?.();
+    }
     const el = scrollerRef.current;
     if (!el) return;
     const step = Math.max(280, Math.round(el.clientWidth * 0.72));
@@ -212,7 +234,7 @@ function ShelfRowScroller({
 
       <div
         ref={scrollerRef}
-        onScroll={warmRow}
+        onScroll={handleHorizontalScroll}
         className="flex items-stretch gap-2.5 sm:gap-3.5 md:gap-4 overflow-x-auto pb-1 snap-x snap-mandatory playon-no-scrollbar"
       >
         {children}
@@ -227,6 +249,55 @@ function ShelfRowScroller({
         <ChevronRight className="w-4 h-4" />
       </button>
     </div>
+  );
+}
+
+function ProgressiveShelfRow<T>({
+  items,
+  label,
+  getPreloadUrl,
+  renderItem,
+}: {
+  items: T[];
+  label: string;
+  getPreloadUrl?: (item: T) => string;
+  renderItem: (item: T, index: number) => React.ReactNode;
+}) {
+  const [visibleLimit, setVisibleLimit] = useState(() =>
+    Math.min(items.length, INITIAL_SHELF_ROW_CARDS)
+  );
+
+  useEffect(() => {
+    setVisibleLimit((prev) => {
+      if (items.length === 0) return INITIAL_SHELF_ROW_CARDS;
+      return Math.min(items.length, Math.max(INITIAL_SHELF_ROW_CARDS, prev));
+    });
+  }, [items.length]);
+
+  const revealMore = useCallback(() => {
+    setVisibleLimit((prev) => {
+      if (prev >= items.length) return prev;
+      return Math.min(items.length, prev + SHELF_ROW_STEP);
+    });
+  }, [items.length]);
+
+  const visibleItems = useMemo(() => items.slice(0, visibleLimit), [items, visibleLimit]);
+  const preloadUrls = useMemo(() => {
+    if (!getPreloadUrl) return undefined;
+    return items
+      .slice(0, Math.min(items.length, visibleLimit + SHELF_ROW_STEP))
+      .map(getPreloadUrl)
+      .filter(Boolean);
+  }, [getPreloadUrl, items, visibleLimit]);
+
+  return (
+    <ShelfRowScroller
+      label={label}
+      preloadUrls={preloadUrls}
+      onNeedMore={visibleLimit < items.length ? revealMore : undefined}
+    >
+      {visibleItems.map((entry, idx) => renderItem(entry, idx))}
+    </ShelfRowScroller>
   );
 }
 
@@ -393,8 +464,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
                 }}
                 onError={(e) => {
                   if (
-                    rawCoverUrl &&
-                    !/^https?:\/\//i.test(rawCoverUrl) &&
+                    isSafeLocalCoverFallback(rawCoverUrl) &&
                     e.currentTarget.src.includes('/api/covers/ext?')
                   ) {
                     e.currentTarget.src = rawCoverUrl;
@@ -1010,14 +1080,13 @@ export const MediaShelvesView = memo(function MediaShelvesView({
             </div>
           </div>
 
-          <ShelfRowScroller
+          <ProgressiveShelfRow
+            items={continueWatchingItems.slice(0, MAX_SHELF_CARDS)}
             label="Continuer à écouter"
-            preloadUrls={continueWatchingItems
-              .slice(0, MAX_SHELF_CARDS)
-              .map(({ item }) => getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb'))
-              .filter(Boolean)}
-          >
-            {continueWatchingItems.slice(0, MAX_SHELF_CARDS).map(({ item, entry }, idx) => {
+            getPreloadUrl={({ item }) =>
+              getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
+            }
+            renderItem={({ item, entry }, idx) => {
               const dur = item.durationSec || entry.durationSec || 0;
               const pct =
                 dur > 0
@@ -1163,8 +1232,8 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   </button>
                 </div>
               );
-            })}
-          </ShelfRowScroller>
+            }}
+          />
         </section>
       )}
 
@@ -1212,13 +1281,13 @@ export const MediaShelvesView = memo(function MediaShelvesView({
           </div>
 
           {favoriteShelfItems.length > 0 ? (
-            <ShelfRowScroller
+            <ProgressiveShelfRow
+              items={favoriteShelfItems}
               label="Favoris"
-              preloadUrls={favoriteShelfItems
-                .map(({ item }) => getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb'))
-                .filter(Boolean)}
-            >
-              {favoriteShelfItems.map(({ key, item, seriesGroup, isWatched }, idx) => (
+              getPreloadUrl={({ item }) =>
+                getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
+              }
+              renderItem={({ key, item, seriesGroup, isWatched }, idx) => (
                 <MediaPosterCard
                   key={key}
                   item={item}
@@ -1238,8 +1307,8 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   onToggleWatchlistItem={onToggleWatchlist}
                   onToggleFavoriteItem={onToggleFavorite}
                 />
-              ))}
-            </ShelfRowScroller>
+              )}
+            />
           ) : (
             <p className="text-xs text-[#9AA3B2]">
               Glissez la souris sur une jaquette et cliquez sur l’icône cœur pour ajouter des films ou séries dans vos Favoris.
@@ -1259,13 +1328,13 @@ export const MediaShelvesView = memo(function MediaShelvesView({
             </div>
           </div>
 
-          <ShelfRowScroller
+          <ProgressiveShelfRow
+            items={watchlistShelfItems}
             label="À visionner prochainement"
-            preloadUrls={watchlistShelfItems
-              .map(({ item }) => getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb'))
-              .filter(Boolean)}
-          >
-            {watchlistShelfItems.map(({ key, item, seriesGroup, isWatched }, idx) => (
+            getPreloadUrl={({ item }) =>
+              getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
+            }
+            renderItem={({ key, item, seriesGroup, isWatched }, idx) => (
               <MediaPosterCard
                 key={key}
                 item={item}
@@ -1285,8 +1354,8 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                 onToggleWatchlistItem={onToggleWatchlist}
                 onToggleFavoriteItem={onToggleFavorite}
               />
-            ))}
-          </ShelfRowScroller>
+            )}
+          />
         </section>
       )}
 
@@ -1335,26 +1404,16 @@ export const MediaShelvesView = memo(function MediaShelvesView({
           </button>
 
           <div className="relative">
-          <ShelfRowScroller
+          <ProgressiveShelfRow
+            items={shelf.entries.slice(
+              0,
+              isFeaturedShelf ? RECENT_SHELF_LIMIT : MAX_SHELF_CARDS
+            )}
             label={shelf.title}
-            preloadUrls={shelf.entries
-              .slice(
-                0,
-                isFeaturedShelf
-                  ? RECENT_SHELF_LIMIT
-                  : MAX_SHELF_CARDS
-              )
-              .map((entry) => getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb'))
-              .filter(Boolean)}
-          >
-            {shelf.entries
-              .slice(
-                0,
-                isFeaturedShelf
-                  ? RECENT_SHELF_LIMIT
-                  : MAX_SHELF_CARDS
-              )
-              .map((entry, idx) => {
+            getPreloadUrl={(entry) =>
+              getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
+            }
+            renderItem={(entry, idx) => {
               const { item, seriesGroup, seasonNumber, seasonEpisodeCount } = entry;
               const isSeasonEntry = Boolean(seasonNumber && seasonNumber > 0);
               const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
@@ -1395,8 +1454,8 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   onToggleFavoriteItem={onToggleFavorite}
                 />
               );
-              })}
-          </ShelfRowScroller>
+            }}
+          />
           </div>
         </section>
         );

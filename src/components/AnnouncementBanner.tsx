@@ -14,6 +14,12 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
   useEffect(() => {
     let active = true;
     let sseConnected = false;
+    const setGlobalSseState = (connected: boolean) => {
+      sseConnected = connected;
+      if (typeof window !== 'undefined') {
+        (window as Window & { __playonSseConnected?: boolean }).__playonSseConnected = connected;
+      }
+    };
 
     const applyPayload = (data: { announcements?: AdminAnnouncement[] }) => {
       if (!active || !Array.isArray(data.announcements)) return;
@@ -36,7 +42,11 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
       }
     };
 
-    void load();
+    // Only issue an initial fetch if we have an explicit Bearer token (EventSource uses cookies);
+    // otherwise the SSE handshake immediately delivers the initial announcements payload.
+    if (authToken) {
+      void load();
+    }
 
     let eventSource: EventSource | null = null;
     if (typeof window !== 'undefined' && typeof window.EventSource !== 'undefined') {
@@ -45,9 +55,10 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
           withCredentials: true,
         });
         eventSource.onopen = () => {
-          sseConnected = true;
+          setGlobalSseState(true);
         };
         eventSource.addEventListener('announcements', (event) => {
+          setGlobalSseState(true);
           try {
             const parsed = JSON.parse((event as MessageEvent<string>).data) as {
               announcements?: AdminAnnouncement[];
@@ -57,12 +68,31 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
             // Ignore malformed SSE payload
           }
         });
+        eventSource.addEventListener('catalog-version', (event) => {
+          setGlobalSseState(true);
+          try {
+            const parsed = JSON.parse((event as MessageEvent<string>).data) as {
+              version?: number;
+            };
+            if (typeof parsed.version === 'number') {
+              window.dispatchEvent(
+                new CustomEvent('playon-catalog-version', {
+                  detail: { version: parsed.version },
+                })
+              );
+            }
+          } catch {
+            // Ignore malformed SSE payload
+          }
+        });
         eventSource.onerror = () => {
-          sseConnected = false;
+          setGlobalSseState(false);
         };
       } catch {
-        sseConnected = false;
+        setGlobalSseState(false);
       }
+    } else {
+      void load();
     }
 
     const intervalId = window.setInterval(() => {
@@ -70,17 +100,12 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
       if (!sseConnected) {
         void load();
       }
-    }, 8_000);
-
-    const backupPollId = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      void load();
-    }, 60_000);
+    }, 15_000);
 
     return () => {
       active = false;
+      setGlobalSseState(false);
       window.clearInterval(intervalId);
-      window.clearInterval(backupPollId);
       eventSource?.close();
     };
   }, [authToken]);

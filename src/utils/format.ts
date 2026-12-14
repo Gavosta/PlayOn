@@ -869,28 +869,83 @@ export function getClientDeviceMeta(): {
   return { deviceId, deviceName: 'Navigateur Web', deviceType: 'web' };
 }
 
+export function normalizeExternalImageUrl(url?: string | null): string {
+  let raw = (url || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('/https://') || raw.startsWith('/http://')) {
+    raw = raw.slice(1);
+  }
+  if (raw.startsWith('//')) {
+    raw = `https:${raw}`;
+  } else if (/^https:\/(?!\/)/i.test(raw)) {
+    raw = raw.replace(/^https:\//i, 'https://');
+  } else if (/^http:\/(?!\/)/i.test(raw)) {
+    raw = raw.replace(/^http:\//i, 'http://');
+  } else if (
+    !/^https?:\/\//i.test(raw) &&
+    !/^(data:|blob:|\/)/i.test(raw) &&
+    /^[a-z0-9.-]+\.[a-z]{2,}(?:\/|\?|#|$)/i.test(raw)
+  ) {
+    raw = `https://${raw}`;
+  }
+  return raw;
+}
+
+export function isSafeLocalCoverFallback(url?: string | null): boolean {
+  const raw = (url || '').trim();
+  if (!raw) return false;
+  if (raw.startsWith('data:image/') || raw.startsWith('blob:')) return true;
+  if (raw.startsWith('/api/covers/') && !raw.startsWith('/api/covers/ext')) return true;
+  if (raw.startsWith('/src/assets/') || raw.startsWith('/pwa-') || raw.startsWith('/playon-')) {
+    return true;
+  }
+  return false;
+}
+
+function optimizeExternalCoverVariant(externalUrl: string, variant: 'thumb' | 'hero'): string {
+  let optimized = externalUrl;
+  if (/^https?:\/\/image\.tmdb\.org\/t\/p\/original\//i.test(optimized)) {
+    optimized = optimized.replace(
+      '/t/p/original/',
+      variant === 'hero' ? '/t/p/w780/' : '/t/p/w342/'
+    );
+  } else if (/^https?:\/\/is\d+-ssl\.mzstatic\.com\/.+\/600x900bb\./i.test(optimized) && variant === 'thumb') {
+    optimized = optimized.replace('/600x900bb.', '/300x450bb.');
+  }
+  return optimized;
+}
+
 export function getFastCoverUrl(
   url?: string | null,
   variant: 'thumb' | 'hero' = 'thumb'
 ): string {
   const raw = (url || '').trim();
   if (!raw) return '';
+  if (raw.startsWith('data:') || raw.startsWith('blob:')) return raw;
   const targetWidth = variant === 'hero' ? 960 : 360;
   if (raw.startsWith('/api/covers/ext?')) {
-    const parsed = new URL(raw, 'http://localhost');
-    parsed.searchParams.set('w', String(targetWidth));
-    return `${parsed.pathname}${parsed.search}`;
+    try {
+      const parsed = new URL(raw, 'http://localhost');
+      const innerRaw = parsed.searchParams.get('url');
+      if (innerRaw) {
+        const normalizedInner = optimizeExternalCoverVariant(
+          normalizeExternalImageUrl(innerRaw),
+          variant
+        );
+        parsed.searchParams.set('url', normalizedInner);
+      }
+      parsed.searchParams.set('w', String(targetWidth));
+      return `${parsed.pathname}${parsed.search}`;
+    } catch {
+      return raw;
+    }
   }
   if (raw.startsWith('/api/covers/')) {
     const base = raw.split('?')[0];
     return `${base}?w=${targetWidth}`;
   }
-  let optimized = raw;
-  if (/^https?:\/\/image\.tmdb\.org\/t\/p\/original\//i.test(raw)) {
-    optimized = raw.replace('/t/p/original/', variant === 'hero' ? '/t/p/w780/' : '/t/p/w342/');
-  } else if (/^https?:\/\/is\d+-ssl\.mzstatic\.com\/.+\/600x900bb\./i.test(raw) && variant === 'thumb') {
-    optimized = raw.replace('/600x900bb.', '/300x450bb.');
-  }
+  const normalized = normalizeExternalImageUrl(raw);
+  const optimized = optimizeExternalCoverVariant(normalized, variant);
   if (/^https?:\/\//i.test(optimized)) {
     return `/api/covers/ext?url=${encodeURIComponent(optimized)}&w=${targetWidth}`;
   }

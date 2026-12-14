@@ -27,6 +27,7 @@ import {
 } from './server/catalogPruning.ts';
 import {
   invalidateLocalCoverCache,
+  normalizeExternalImageUrl,
   resolveCoverFilePath,
   scheduleCoverCacheWarmup,
   serveExternalCover,
@@ -484,6 +485,12 @@ fs.mkdirSync(COVERS_DIR, { recursive: true });
 fs.mkdirSync(TRAILERS_DIR, { recursive: true });
 
 let catalogRevision = Date.now();
+let onCatalogRevisionBump: ((version: number) => void) | null = null;
+function bumpCatalogRevision(): number {
+  catalogRevision = Math.max(Date.now(), catalogRevision + 1);
+  onCatalogRevisionBump?.(catalogRevision);
+  return catalogRevision;
+}
 let lastHostMediaPruneAt = 0;
 const HOST_MEDIA_PRUNE_INTERVAL_MS = 120_000;
 
@@ -660,8 +667,19 @@ function readCatalog(): MediaItem[] {
                 filename: item.filename,
               }).genre
             : item.genre;
+        const normalizedPoster = item.posterUrl
+          ? normalizeExternalImageUrl(item.posterUrl)
+          : item.posterUrl;
+        const normalizedBackdrop = item.backdropUrl
+          ? normalizeExternalImageUrl(item.backdropUrl)
+          : item.backdropUrl;
+        if (normalizedPoster !== item.posterUrl || normalizedBackdrop !== item.backdropUrl) {
+          modified = true;
+        }
         return {
           ...item,
+          posterUrl: normalizedPoster,
+          backdropUrl: normalizedBackdrop,
           genre: derivedGenre || undefined,
           mediaKind: item.mediaKind || 'video',
           originType,
@@ -908,7 +926,7 @@ function writeCatalog(items: MediaItem[]): void {
   const previousIds = fs.existsSync(CATALOG_PATH)
     ? new Set(readCatalog().map((item) => item.id))
     : new Set<string>();
-  catalogRevision = Math.max(Date.now(), catalogRevision + 1);
+  bumpCatalogRevision();
   fs.writeFileSync(CATALOG_PATH, JSON.stringify(items, null, 2), 'utf8');
   try {
     const stat = fs.statSync(CATALOG_PATH);
@@ -960,7 +978,7 @@ function readHostFolders(): HostFolderEntry[] {
 }
 
 function writeHostFolders(folders: HostFolderEntry[]): void {
-  catalogRevision = Math.max(Date.now(), catalogRevision + 1);
+  bumpCatalogRevision();
   fs.writeFileSync(FOLDERS_PATH, JSON.stringify(folders, null, 2), 'utf8');
 }
 
@@ -3509,6 +3527,18 @@ async function startServer() {
       }
     }
   }
+
+  onCatalogRevisionBump = (version: number) => {
+    if (announcementSseClients.size === 0) return;
+    const payload = JSON.stringify({ version });
+    for (const client of announcementSseClients) {
+      try {
+        client.res.write(`event: catalog-version\ndata: ${payload}\n\n`);
+      } catch {
+        announcementSseClients.delete(client);
+      }
+    }
+  };
 
   function clearSystemRestartAnnouncements(): void {
     const existing = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
@@ -6285,6 +6315,9 @@ async function startServer() {
         pendingRestart: getPublicPendingRestart(),
       });
       res.write(`event: announcements\ndata: ${initialPayload}\n\n`);
+      res.write(
+        `event: catalog-version\ndata: ${JSON.stringify({ version: catalogRevision })}\n\n`
+      );
     } catch {
       announcementSseClients.delete(clientEntry);
       return;

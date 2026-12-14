@@ -620,7 +620,7 @@ export function EditMediaModal({
                     <div className="w-11 h-16 rounded-md bg-[#171C28] overflow-hidden shrink-0 flex items-center justify-center">
                       {cand.posterUrl ? (
                         <img
-                          src={cand.posterUrl}
+                          src={getFastCoverUrl(cand.posterUrl, 'thumb')}
                           alt={cand.title}
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"

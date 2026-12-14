@@ -219,4 +219,68 @@ test('getFastCoverUrl proxies external Amazon and TMDB artwork through /api/cove
     alreadyProxied,
     '/api/covers/ext?url=https%3A%2F%2Fimg.example.com%2Fa.jpg&variant=thumb&w=960'
   );
+
+  const protocolRelative = getFastCoverUrl(
+    '//m.media-amazon.com/images/M/MV5BNzM0Y2QwOTUtMDg3NS00MDU4LTllNmItYzEwNmVmZGZkMTljXkEyXkFqcGc@._V1_.jpg',
+    'thumb'
+  );
+  assert.equal(
+    protocolRelative,
+    '/api/covers/ext?url=https%3A%2F%2Fm.media-amazon.com%2Fimages%2FM%2FMV5BNzM0Y2QwOTUtMDg3NS00MDU4LTllNmItYzEwNmVmZGZkMTljXkEyXkFqcGc%40._V1_.jpg&w=360'
+  );
+
+  const proxiedProtocolRelative = getFastCoverUrl(
+    '/api/covers/ext?url=%2F%2Fm.media-amazon.com%2Fimages%2FM%2Ftest._V1_.jpg',
+    'hero'
+  );
+  assert.equal(
+    proxiedProtocolRelative,
+    '/api/covers/ext?url=https%3A%2F%2Fm.media-amazon.com%2Fimages%2FM%2Ftest._V1_.jpg&w=960'
+  );
+
+  assert.equal(
+    getFastCoverUrl('/https://cdn.example.com/poster.jpg', 'thumb'),
+    '/api/covers/ext?url=https%3A%2F%2Fcdn.example.com%2Fposter.jpg&w=360'
+  );
+  assert.equal(
+    getFastCoverUrl('https:/cdn.example.com/poster.jpg', 'thumb'),
+    '/api/covers/ext?url=https%3A%2F%2Fcdn.example.com%2Fposter.jpg&w=360'
+  );
+  assert.equal(
+    getFastCoverUrl('m.media-amazon.com/images/poster.jpg', 'thumb'),
+    '/api/covers/ext?url=https%3A%2F%2Fm.media-amazon.com%2Fimages%2Fposter.jpg&w=360'
+  );
+  assert.equal(getFastCoverUrl('/api/covers/local-cover.jpg', 'thumb'), '/api/covers/local-cover.jpg?w=360');
+  assert.equal(getFastCoverUrl('data:image/png;base64,AAAA', 'thumb'), 'data:image/png;base64,AAAA');
 });
+
+test('normalizeExternalImageUrl and isSafeLocalCoverFallback guard against direct third-party cover loads', async () => {
+  const { isSafeLocalCoverFallback, normalizeExternalImageUrl } = await import('./format');
+
+  assert.equal(
+    normalizeExternalImageUrl('//m.media-amazon.com/images/a.jpg'),
+    'https://m.media-amazon.com/images/a.jpg'
+  );
+  assert.equal(
+    normalizeExternalImageUrl('/https://m.media-amazon.com/images/a.jpg'),
+    'https://m.media-amazon.com/images/a.jpg'
+  );
+  assert.equal(
+    normalizeExternalImageUrl('https:/m.media-amazon.com/images/a.jpg'),
+    'https://m.media-amazon.com/images/a.jpg'
+  );
+  assert.equal(
+    normalizeExternalImageUrl('m.media-amazon.com/images/a.jpg'),
+    'https://m.media-amazon.com/images/a.jpg'
+  );
+  assert.equal(normalizeExternalImageUrl('/api/covers/item.jpg'), '/api/covers/item.jpg');
+
+  assert.equal(isSafeLocalCoverFallback('/api/covers/item.jpg'), true);
+  assert.equal(isSafeLocalCoverFallback('data:image/png;base64,AAAA'), true);
+  assert.equal(isSafeLocalCoverFallback('blob:https://playon.local/123'), true);
+  assert.equal(isSafeLocalCoverFallback('/pwa-192.png'), true);
+  assert.equal(isSafeLocalCoverFallback('/api/covers/ext?url=https://example.com/a.jpg'), false);
+  assert.equal(isSafeLocalCoverFallback('//m.media-amazon.com/images/a.jpg'), false);
+  assert.equal(isSafeLocalCoverFallback('https://m.media-amazon.com/images/a.jpg'), false);
+});
+

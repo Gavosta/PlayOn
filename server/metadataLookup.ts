@@ -883,9 +883,17 @@ async function fetchImdbDetails(ttId: string): Promise<{
         actor?: Array<{ name?: string }> | { name?: string };
       };
       if (ld.description) description = stripHtml(ld.description).slice(0, 650);
-      if (typeof ld.image === 'string' && ld.image.startsWith('http')) posterUrl = ld.image;
-      if (ld.trailer?.thumbnailUrl && ld.trailer.thumbnailUrl.startsWith('http')) {
-        backdropUrl = ld.trailer.thumbnailUrl;
+      const normalizeImg = (val?: string) =>
+        typeof val === 'string'
+          ? val.trim().startsWith('//')
+            ? `https:${val.trim()}`
+            : val.trim()
+          : '';
+      const ldPoster = normalizeImg(ld.image);
+      if (/^https?:\/\//i.test(ldPoster)) posterUrl = ldPoster;
+      const ldThumb = normalizeImg(ld.trailer?.thumbnailUrl);
+      if (/^https?:\/\//i.test(ldThumb)) {
+        backdropUrl = ldThumb;
       }
       if (Array.isArray(ld.genre)) genres = ld.genre;
       else if (typeof ld.genre === 'string') genres = [ld.genre];
@@ -910,10 +918,11 @@ async function fetchImdbDetails(ttId: string): Promise<{
     }
 
     if (!backdropUrl) {
-      const ogImg =
+      const ogImgRaw =
         /<meta property="og:image" content="([^"]+)"/i.exec(html)?.[1] ||
         /<meta name="twitter:image" content="([^"]+)"/i.exec(html)?.[1];
-      if (ogImg && ogImg.startsWith('http')) {
+      const ogImg = ogImgRaw?.trim().startsWith('//') ? `https:${ogImgRaw.trim()}` : ogImgRaw?.trim();
+      if (ogImg && /^https?:\/\//i.test(ogImg)) {
         backdropUrl = ogImg;
       }
     }
@@ -1927,5 +1936,14 @@ export async function searchMetadataCandidates(opts: {
       };
       return scoreItem(b) - scoreItem(a);
     })
-    .slice(0, 10);
+    .slice(0, 10)
+    .map((cand) => ({
+      ...cand,
+      posterUrl: cand.posterUrl?.trim().startsWith('//')
+        ? `https:${cand.posterUrl.trim()}`
+        : cand.posterUrl,
+      backdropUrl: cand.backdropUrl?.trim().startsWith('//')
+        ? `https:${cand.backdropUrl.trim()}`
+        : cand.backdropUrl,
+    }));
 }

@@ -1500,7 +1500,11 @@ export function TvReceiverScreen({
             ref={videoRef}
             src={streamSrc || undefined}
             data-transcode-start={activeTvStreamStartSec}
-            poster={!isPlaying ? localMedia.backdropUrl || localMedia.posterUrl || undefined : undefined}
+            poster={
+              !isPlaying
+                ? getFastCoverUrl(localMedia.backdropUrl || localMedia.posterUrl, 'hero') || undefined
+                : undefined
+            }
             autoPlay
             playsInline
             preload="auto"

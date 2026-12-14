@@ -107,6 +107,21 @@ export default defineConfig(() => {
     build: {
       target: ['es2019', 'chrome79', 'safari13'],
       cssTarget: 'chrome80',
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+                return 'react-vendor';
+              }
+              if (id.includes('/lucide-react/')) {
+                return 'ui-icons';
+              }
+            }
+            return undefined;
+          },
+        },
+      },
     },
     resolve: {
       alias: {
