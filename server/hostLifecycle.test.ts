@@ -24,6 +24,8 @@ describe('server hostLifecycle scripts', () => {
     assert.ok(script.includes('-Verb RunAs'));
     assert.ok(script.includes('$NodeExec'));
     assert.ok(!script.includes('CloseMainWindow'));
+    assert.ok(!script.includes('PlayOnWinClose'));
+    assert.ok(!/\b(msedge|chrome|brave|firefox)\b/i.test(script));
     assert.ok(script.includes('PlayOn-Host-Remote-Update.request'));
     assert.ok(script.includes('PlayOn-Host-Remote-Restart.request'));
     assert.ok(script.indexOf('PlayOn-Host-Admin') < script.indexOf('$ServerPid -gt 0'));

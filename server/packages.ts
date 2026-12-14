@@ -2175,10 +2175,9 @@ namespace PlayOnHostAdmin
                             "$portPattern = 'PlayOnHostAdmin|server\\\\.(mjs|ts)|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000'\\r\\n" +
                             "$deadline = (Get-Date).AddSeconds(12)\\r\\n" +
                             "while ((Get-Date) -lt $deadline) {\\r\\n" +
-                            "  Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'PlayOn' -and $_.ProcessName -match '^(msedge|chrome|brave)$' } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }\\r\\n" +
                             "  Get-Process -Name 'PlayOn-Player','PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
                             "  try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($AppDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}\\r\\n" +
-                            "  try { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(node|tsx|cloudflared|ffmpeg|ffprobe|msedge|chrome|brave)\\\\.exe$' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match $portPattern) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}\\r\\n" +
+                            "  try { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(node|tsx|cloudflared|ffmpeg|ffprobe)\\\\.exe$' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match $portPattern) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}\\r\\n" +
                             "  $listeners = @()\\r\\n" +
                             "  try { $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) } catch { $listeners = @() }\\r\\n" +
                             "  foreach ($l in $listeners) { if ($l.OwningProcess -gt 0) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }\\r\\n" +
@@ -2670,10 +2669,9 @@ begin
     '$escapedDir = [regex]::Escape($appDir); ' +
     '$deadline = (Get-Date).AddSeconds(9); ' +
     'while ((Get-Date) -lt $deadline) { ' +
-      'Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match ''PlayOn'' -and $_.ProcessName -match ''^(msedge|chrome|brave)$'' } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }; ' +
       'Get-Process -Name ''PlayOn-Host-Admin'',''PlayOn-Player'' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
       'try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}; ' +
-      'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(msedge|chrome|brave|node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$'' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match ''PlayOn|mode=client|mode=host|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
+      'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$'' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match ''PlayOnHostAdmin|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
       '$listeners = @(); try { $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) } catch { $listeners = @() }; ' +
       'foreach ($l in $listeners) { if ($l.OwningProcess -gt 0) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }; ' +
       '$appAlive = $null -ne (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) }); ' +
@@ -2728,10 +2726,9 @@ $escapedDir = [regex]::Escape($AppDir)
 Write-Host "[1/4] Fermeture de toutes les fenetres et processus PlayOn..." -ForegroundColor Yellow
 $deadline = (Get-Date).AddSeconds(12)
 while ((Get-Date) -lt $deadline) {
-  Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match "PlayOn" -and $_.ProcessName -match "^(msedge|chrome|brave)$" } | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
   Get-Process -Name "PlayOn-Player","PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($AppDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
-  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(msedge|chrome|brave|node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match "PlayOn|mode=client|mode=host|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match "PlayOnHostAdmin|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   $listeners = @()
   try { $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) } catch { $listeners = @() }
   foreach ($l in $listeners) { if ($l.OwningProcess -gt 0) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }
@@ -2888,6 +2885,9 @@ namespace PlayOnPlayer
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
         [STAThread]
         static void Main(string[] args)
@@ -3509,6 +3509,19 @@ namespace PlayOnPlayer
             return found;
         }
 
+        static void CloseOwnedClientWindows()
+        {
+            try
+            {
+                EnumWindows((hWnd, lParam) => {
+                    if (GetProp(hWnd, ClientWindowProperty) == IntPtr.Zero) return true;
+                    PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+        }
+
         static bool IsAutoStartEnabled()
         {
             try
@@ -3844,8 +3857,6 @@ namespace PlayOnPlayer
                             "$PlayerExe = Join-Path $AppDir 'PlayOn-Player.exe'\\r\\n" +
                             "Start-Sleep -Milliseconds 600\\r\\n" +
                             "Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
-                            "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*--app=*' -and ($_.CommandLine -like '*mode=client*' -or $_.CommandLine -like '*PlayOn*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\r\\n" +
-                            "Get-Process -Name 'msedge','chrome','brave' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*PlayOn*' } | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
                             "Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
                             "Start-Sleep -Milliseconds 500\\r\\n" +
                             "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
@@ -3856,6 +3867,7 @@ namespace PlayOnPlayer
                             "}\\r\\n";
                         File.WriteAllText(helperPs1, psBody, System.Text.Encoding.UTF8);
 
+                        CloseOwnedClientWindows();
                         var psInfo = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
                         psInfo.UseShellExecute = false;
                         psInfo.CreateNoWindow = true;
@@ -4261,7 +4273,6 @@ procedure KillPlayOnPlayerProcesses();
 var
   ResultCode: Integer;
 begin
-  Exec('powershell.exe', '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like ''*--app=*'' -and ($_.CommandLine -like ''*mode=client*'' -or $_.CommandLine -like ''*PlayOn*'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Get-Process -Name ''msedge'',''chrome'',''brave'' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like ''*PlayOn*'' } | Stop-Process -Force -ErrorAction SilentlyContinue"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
 end;
