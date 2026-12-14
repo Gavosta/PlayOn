@@ -20,6 +20,8 @@ jobs:
   prepare-release-sources:
     if: ${{ !contains(github.event.head_commit.message, '[skip ci]') && !startsWith(github.event.head_commit.message, 'chore(release):') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.ver.outputs.version }}
       commit_sha: ${{ steps.commit.outputs.sha }}
@@ -28,7 +30,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GH_RELEASE_TOKEN || secrets.GH_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v6
@@ -41,7 +43,7 @@ jobs:
       - name: Bump version automatically & build web app
         id: ver
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN || secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           HEAD_COMMIT_MSG: ${{ github.event.head_commit.message }}
         shell: bash
         run: |
@@ -116,6 +118,8 @@ jobs:
   build-android-and-firetv-apks:
     needs: prepare-release-sources
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Download extracted Android & FireTV sources
         uses: actions/download-artifact@v8
@@ -193,6 +197,8 @@ jobs:
   build-windows-installers:
     needs: prepare-release-sources
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -333,6 +339,8 @@ jobs:
   build-macos-client:
     needs: prepare-release-sources
     runs-on: macos-15
+    permissions:
+      contents: read
     steps:
       - name: Ensure macOS runner DNS & hostname resolution
         shell: bash
@@ -391,13 +399,15 @@ jobs:
       - build-windows-installers
       - build-macos-client
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
           ref: ${{ needs.prepare-release-sources.outputs.commit_sha }}
           fetch-depth: 1
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GH_RELEASE_TOKEN || secrets.GH_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Download release notes
         uses: actions/download-artifact@v8
@@ -443,7 +453,7 @@ jobs:
 
       - name: Publish GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN || secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.meta.outputs.tag }}
           COMMIT_SHA: ${{ needs.prepare-release-sources.outputs.commit_sha }}
@@ -465,13 +475,24 @@ jobs:
             fi
 
             echo "Creating release $TAG in $GH_REPO for commit $COMMIT_SHA..."
-            if gh release create "$TAG" \
+            set +e
+            CREATE_OUT=$(gh release create "$TAG" \
               --repo "$GH_REPO" \
               --target "$COMMIT_SHA" \
               --title "$RELEASE_TITLE" \
               --notes-file release-assets/RELEASE-NOTES.md \
-              --latest; then
+              --latest 2>&1)
+            CREATE_RC=$?
+            set -e
+            if [ "$CREATE_RC" -eq 0 ]; then
+              echo "$CREATE_OUT"
               return 0
+            fi
+            echo "$CREATE_OUT" >&2
+
+            if echo "$CREATE_OUT" | grep -qiE 'HTTP 403|Resource not accessible by integration'; then
+              echo "::error::GitHub blocked release creation (HTTP 403). Check Settings -> Actions -> General -> Workflow permissions ('Read and write permissions'), check Settings -> Rules -> Rulesets / Tag protection for 'v*' tags, or add a repo secret named GH_RELEASE_TOKEN (PAT with Contents: Read and write)." >&2
+              return 2
             fi
 
             # GitHub API sometimes persists the release before returning HTTP 500
@@ -491,8 +512,15 @@ jobs:
           }
 
           attempt=1
-          until ensure_release; do
-            if [ "$attempt" -ge 5 ]; then
+          while true; do
+            set +e
+            ensure_release
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then
+              break
+            fi
+            if [ "$rc" -eq 2 ] || [ "$attempt" -ge 5 ]; then
               echo "Failed to create or update GitHub release $TAG after $attempt attempts" >&2
               exit 1
             fi
