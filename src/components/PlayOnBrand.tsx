@@ -158,7 +158,7 @@ export function PlayOnUpdateIcon({
       {highlighted && !isDarkTone && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute -inset-1 rounded-full bg-[radial-gradient(circle,rgba(253,186,116,0.48)_0%,rgba(251,146,60,0.2)_50%,transparent_75%)] animate-pulse"
+          className="pointer-events-none absolute -inset-1 rounded-full bg-[radial-gradient(circle,rgba(253,186,116,0.48)_0%,rgba(251,146,60,0.2)_50%,transparent_75%)]"
         />
       )}
       <svg

@@ -458,14 +458,30 @@ async function ensureExternalCoverCached(coversDir: string, rawUrl: string): Pro
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
     try {
-      const res = await fetch(parsed.toString(), {
-        signal: controller.signal,
-        redirect: 'follow',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 PlayOn/1.1',
-          Accept: 'image/*',
-        },
-      });
+      const fetchImage = async (targetUrl: string) =>
+        fetch(targetUrl, {
+          signal: controller.signal,
+          redirect: 'follow',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 PlayOn/1.1',
+            Accept: 'image/*',
+          },
+        });
+
+      let res = await fetchImage(parsed.toString());
+      if (
+        !res.ok &&
+        /^https?:\/\/m\.media-amazon\.com\/images\/M\/.+\._V1_[^/]*\.(jpg|jpeg|png)$/i.test(
+          parsed.toString()
+        )
+      ) {
+        const canonicalAmazonUrl = parsed
+          .toString()
+          .replace(/\._V1_[^/]*\.(jpg|jpeg|png)$/i, '._V1_.$1');
+        if (canonicalAmazonUrl !== parsed.toString()) {
+          res = await fetchImage(canonicalAmazonUrl);
+        }
+      }
       if (!res.ok) return null;
       if (res.url) {
         try {

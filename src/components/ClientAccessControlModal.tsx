@@ -752,6 +752,7 @@ export function ClientAccessControlModal({
                   <div className="relative flex-1">
                     <Search className="w-3.5 h-3.5 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
+                      name="client-access-media-search"
                       type="search"
                       value={mediaSearch}
                       onChange={(e) => setMediaSearch(e.target.value)}
@@ -760,6 +761,7 @@ export function ClientAccessControlModal({
                     />
                   </div>
                   <select
+                    name="client-access-media-category"
                     value={mediaCatFilter}
                     onChange={(e) =>
                       setMediaCatFilter(e.target.value as 'Toutes' | MediaCategory)
@@ -775,6 +777,7 @@ export function ClientAccessControlModal({
                   </select>
                   {sourceOptions.length > 1 && (
                     <select
+                      name="client-access-media-source"
                       value={mediaSourceFilter}
                       onChange={(e) => setMediaSourceFilter(e.target.value)}
                       className="px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
@@ -836,6 +839,7 @@ export function ClientAccessControlModal({
                           className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-white/[0.03]"
                         >
                           <input
+                            name={`client-access-media-${item.id}`}
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleMediaId(item.id)}
@@ -846,6 +850,8 @@ export function ClientAccessControlModal({
                               <img
                                 src={getFastCoverUrl(item.posterUrl, 'thumb')}
                                 alt={item.title}
+                                width={32}
+                                height={40}
                                 loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
@@ -904,6 +910,7 @@ export function ClientAccessControlModal({
                   </p>
                 </div>
                 <input
+                  name="client-access-can-see-discover"
                   type="checkbox"
                   checked={permissions.canSeeDiscover}
                   onChange={() => togglePermission('canSeeDiscover')}
@@ -922,6 +929,7 @@ export function ClientAccessControlModal({
                   </p>
                 </div>
                 <input
+                  name="client-access-can-view-history"
                   type="checkbox"
                   checked={permissions.canViewHistory}
                   onChange={() => togglePermission('canViewHistory')}
@@ -1048,6 +1056,7 @@ export function ClientAccessControlModal({
                     <p className="text-[11px] text-[#9AA3B2]">{desc}</p>
                   </div>
                   <input
+                    name={`client-access-perm-${key}`}
                     type="checkbox"
                     checked={permissions[key]}
                     onChange={() => togglePermission(key)}
@@ -1093,7 +1102,9 @@ export function ClientAccessControlModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="relative">
                 <input
+                  name="client-reset-new-password"
                   type={showPass ? 'text' : 'password'}
+                  autoComplete="new-password"
                   minLength={6}
                   maxLength={128}
                   value={newPassword}
@@ -1111,7 +1122,9 @@ export function ClientAccessControlModal({
                 </button>
               </div>
               <input
+                name="client-reset-confirm-password"
                 type={showPass ? 'text' : 'password'}
+                autoComplete="new-password"
                 minLength={6}
                 maxLength={128}
                 value={confirmPassword}

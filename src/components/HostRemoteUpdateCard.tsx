@@ -892,6 +892,7 @@ export function HostRemoteUpdateCard({
 
         <input
           ref={fileInputRef}
+          name="host-update-package"
           type="file"
           accept=".exe,.zip"
           onChange={(e) => {

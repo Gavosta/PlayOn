@@ -1538,6 +1538,8 @@ export function MediaEditPanel({
                           <img
                             src={getFastCoverUrl(coverSrc, 'thumb')}
                             alt={item.title}
+                            width={60}
+                            height={90}
                             referrerPolicy="no-referrer"
                             loading="lazy"
                             decoding="async"
@@ -1619,6 +1621,8 @@ export function MediaEditPanel({
                             <img
                               src={getFastCoverUrl(node.posterUrl, 'thumb')}
                               alt={node.seriesName}
+                              width={66}
+                              height={99}
                               referrerPolicy="no-referrer"
                               loading="lazy"
                               decoding="async"
@@ -1692,6 +1696,8 @@ export function MediaEditPanel({
                                     <img
                                       src={getFastCoverUrl(season.posterUrl, 'thumb')}
                                       alt={season.label}
+                                      width={36}
+                                      height={54}
                                       referrerPolicy="no-referrer"
                                       loading="lazy"
                                       decoding="async"
@@ -1735,6 +1741,8 @@ export function MediaEditPanel({
                                             <img
                                               src={getFastCoverUrl(epThumb, 'thumb')}
                                               alt={ep.title}
+                                              width={42}
+                                              height={63}
                                               referrerPolicy="no-referrer"
                                               loading="lazy"
                                               decoding="async"

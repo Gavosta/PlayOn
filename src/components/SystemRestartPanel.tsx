@@ -738,6 +738,7 @@ export function SystemRestartPanel({
               </div>
             </div>
             <input
+              name="restart-announce-before"
               type="checkbox"
               checked={announceBeforeRestart}
               disabled={savingAnnounceToggle || loading}
@@ -822,6 +823,7 @@ export function SystemRestartPanel({
                 </p>
               </div>
               <input
+                name="restart-schedule-enabled"
                 type="checkbox"
                 checked={restartDraft.enabled}
                 onChange={(e) =>
@@ -1099,6 +1101,7 @@ export function SystemRestartPanel({
                   </p>
                 </div>
                 <input
+                  name="catalog-sync-schedule-enabled"
                   type="checkbox"
                   checked={syncDraft.enabled}
                   onChange={(e) =>

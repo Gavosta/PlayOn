@@ -230,6 +230,7 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
                 <label className="relative block">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9AA3B2]" />
                   <input
+                    name="announcement-recipient-search"
                     type="search"
                     value={recipientSearch}
                     onChange={(event) => setRecipientSearch(event.target.value)}
@@ -245,6 +246,7 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
                       className="flex cursor-pointer items-center gap-2 text-sm text-[#D1D5DB]"
                     >
                       <input
+                        name={`announcement-recipient-${user.id}`}
                         type="checkbox"
                         checked={selectedUserIds.includes(user.id)}
                         onChange={(event) =>
@@ -276,6 +278,7 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
             <label className="flex min-w-40 flex-1 flex-col gap-1.5 text-xs text-[#D1D5DB]">
               Durée de l’annonce
               <input
+                name="announcement-duration"
                 type="number"
                 min="1"
                 max={
@@ -294,6 +297,7 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
             <label className="flex flex-col gap-1.5 text-xs text-[#D1D5DB]">
               Unité
               <select
+                name="announcement-duration-unit"
                 value={durationUnit}
                 disabled={neverExpires}
                 onChange={(event) =>
@@ -308,6 +312,7 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
             </label>
             <label className="flex cursor-pointer items-center gap-2 pb-2.5 text-sm text-[#D1D5DB]">
               <input
+                name="announcement-never-expires"
                 type="checkbox"
                 checked={neverExpires}
                 onChange={(event) => setNeverExpires(event.target.checked)}
@@ -338,6 +343,7 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
           <label className="relative mb-4 block">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9AA3B2]" />
             <input
+              name="announcement-search"
               type="search"
               value={announcementSearch}
               onChange={(event) => setAnnouncementSearch(event.target.value)}

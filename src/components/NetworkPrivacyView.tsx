@@ -815,6 +815,7 @@ export function NetworkPrivacyView({
                 <input
                   name="admin-unlock-pin"
                   type="password"
+                  autoComplete="current-password"
                   value={unlockPinInput}
                   onChange={(e) => setUnlockPinInput(e.target.value)}
                   placeholder="Ou code PIN"
@@ -1662,6 +1663,7 @@ export function NetworkPrivacyView({
                   <input
                     name="privacy-backup-pin"
                     type="password"
+                    autoComplete="new-password"
                     minLength={4}
                     value={newPinInput}
                     onChange={(e) => setNewPinInput(e.target.value)}

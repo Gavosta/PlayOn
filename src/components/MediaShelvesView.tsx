@@ -931,6 +931,8 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                           <img
                             src={getFastCoverUrl(coverUrl, 'thumb')}
                             alt={displayName}
+                            width={32}
+                            height={44}
                             referrerPolicy="no-referrer"
                             loading="eager"
                             decoding="async"
@@ -1014,6 +1016,8 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                         <img
                           src={getFastCoverUrl(coverSrc, 'thumb')}
                           alt={item.title}
+                          width={360}
+                          height={540}
                           referrerPolicy="no-referrer"
                           loading="eager"
                           decoding="async"
@@ -1271,7 +1275,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
           }
         >
           {isFeaturedShelf && (
-            <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/20 blur-3xl animate-pulse motion-reduce:animate-none" />
+            <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/20 blur-3xl" />
           )}
           <button
             type="button"

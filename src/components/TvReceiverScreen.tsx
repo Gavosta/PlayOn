@@ -1786,6 +1786,7 @@ export function TvReceiverScreen({
                 </div>
                 <input
                   ref={tvRangeInputRef}
+                  name="tv-seek-position"
                   type="range"
                   min={0}
                   max={sliderMax}
@@ -2066,6 +2067,8 @@ export function TvReceiverScreen({
                           <img
                             src={getFastCoverUrl(sagaMovie.posterUrl || sagaMovie.backdropUrl, 'thumb')}
                             alt={sagaMovie.title}
+                            width={64}
+                            height={96}
                             referrerPolicy="no-referrer"
                             loading="lazy"
                             decoding="async"
@@ -2462,6 +2465,8 @@ export function TvReceiverScreen({
                                           <img
                                             src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                             alt={cardTitle}
+                                            width={480}
+                                            height={270}
                                             loading="lazy"
                                             decoding="async"
                                             referrerPolicy="no-referrer"
@@ -2611,6 +2616,8 @@ export function TvReceiverScreen({
                                   <img
                                     src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                     alt={wlTitle}
+                                    width={480}
+                                    height={270}
                                     loading="lazy"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
@@ -2729,6 +2736,8 @@ export function TvReceiverScreen({
                                   <img
                                     src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                     alt={item.title}
+                                    width={480}
+                                    height={270}
                                     loading="lazy"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
@@ -2909,6 +2918,8 @@ export function TvReceiverScreen({
                                     <img
                                       src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                       alt={sTitle}
+                                      width={480}
+                                      height={270}
                                       loading="lazy"
                                       decoding="async"
                                       referrerPolicy="no-referrer"
@@ -3028,6 +3039,8 @@ export function TvReceiverScreen({
                                     <img
                                       src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                       alt={item.title}
+                                      width={480}
+                                      height={270}
                                       loading="lazy"
                                       decoding="async"
                                       referrerPolicy="no-referrer"
@@ -3176,6 +3189,8 @@ export function TvReceiverScreen({
                                     <img
                                       src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                       alt={sTitle}
+                                      width={480}
+                                      height={270}
                                       loading="lazy"
                                       decoding="async"
                                       referrerPolicy="no-referrer"

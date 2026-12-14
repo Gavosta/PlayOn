@@ -367,6 +367,7 @@ export function QrCameraScanner({
           </button>
           <input
             ref={fileInputRef}
+            name="qr-image-file"
             type="file"
             accept="image/*"
             onChange={handleImageFile}

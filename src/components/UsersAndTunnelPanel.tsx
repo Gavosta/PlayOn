@@ -610,6 +610,7 @@ export function UsersAndTunnelPanel({
                   </ol>
                   <div className="space-y-2 pt-1">
                     <input
+                      name="tailscale-wizard-url"
                       type="url"
                       value={wizardUrlInput}
                       onChange={(e) => setWizardUrlInput(e.target.value)}

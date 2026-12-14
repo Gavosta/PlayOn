@@ -634,7 +634,9 @@ export function FamilySpaceModal({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
+                    name="family-pin-check"
                     type="password"
+                    autoComplete="off"
                     inputMode="numeric"
                     autoFocus
                     required
@@ -816,6 +818,7 @@ export function FamilySpaceModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
                       <input
+                        name="family-edit-is-kids"
                         type="checkbox"
                         checked={editIsKids}
                         onChange={(e) => {
@@ -900,7 +903,9 @@ export function FamilySpaceModal({
                         </label>
                         <input
                           id="edit-cur-pin"
+                          name="family-current-pin"
                           type="password"
+                          autoComplete="current-password"
                           inputMode="numeric"
                           required
                           value={editCurrentPin}
@@ -918,7 +923,9 @@ export function FamilySpaceModal({
                     </label>
                     <input
                       id="edit-new-pin"
+                      name="family-new-pin"
                       type="password"
+                      autoComplete="new-password"
                       inputMode="numeric"
                       disabled={editRemovePin}
                       maxLength={12}
@@ -936,7 +943,9 @@ export function FamilySpaceModal({
                         </label>
                         <input
                           id="edit-sub-pass"
+                          name="family-new-password"
                           type="password"
+                          autoComplete="new-password"
                           minLength={6}
                           maxLength={128}
                           value={editNewPassword}
@@ -951,6 +960,7 @@ export function FamilySpaceModal({
                 {editingProfile.hasPin && (
                   <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
                     <input
+                      name="family-edit-remove-pin"
                       type="checkbox"
                       checked={editRemovePin}
                       onChange={(e) => setEditRemovePin(e.target.checked)}
@@ -1040,7 +1050,9 @@ export function FamilySpaceModal({
                     </label>
                     <input
                       id="fam-pin"
+                      name="family-create-pin"
                       type="password"
+                      autoComplete="new-password"
                       inputMode="numeric"
                       maxLength={12}
                       value={pinInput}
@@ -1073,6 +1085,7 @@ export function FamilySpaceModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
                       <input
+                        name="family-create-is-kids"
                         type="checkbox"
                         checked={isKids}
                         onChange={(e) => {
@@ -1151,6 +1164,7 @@ export function FamilySpaceModal({
 
                   <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
                     <input
+                      name="family-create-remote-login"
                       type="checkbox"
                       checked={createRemoteLogin}
                       onChange={(e) => setCreateRemoteLogin(e.target.checked)}
@@ -1165,7 +1179,9 @@ export function FamilySpaceModal({
                 {createRemoteLogin && (
                   <div className="pt-1 relative">
                     <input
+                      name="family-create-password"
                       type={showPasswordInput ? 'text' : 'password'}
+                      autoComplete="new-password"
                       required
                       minLength={6}
                       value={passwordInput}
@@ -1240,6 +1256,7 @@ export function FamilySpaceModal({
                 <label className="relative min-w-[220px] flex-1">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9AA3B2]" />
                   <input
+                    name="family-history-search"
                     type="search"
                     value={historySearch}
                     onChange={(event) => setHistorySearch(event.target.value)}
@@ -1311,6 +1328,8 @@ export function FamilySpaceModal({
                             <img
                               src={getFastCoverUrl(mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl, 'thumb')}
                               alt={title}
+                              width={56}
+                              height={84}
                               loading="lazy"
                               decoding="async"
                               referrerPolicy="no-referrer"

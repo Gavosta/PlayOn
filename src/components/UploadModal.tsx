@@ -231,6 +231,7 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
           <label className="block border border-dashed border-white/20 hover:border-[#FB923C]/70 rounded-xl p-5 text-center cursor-pointer transition-colors bg-[#090B10]/60">
             {mode === 'file' ? (
               <input
+                name="upload-single-file"
                 type="file"
                 accept=".mp4,.webm,.mov,.m4v,.mkv,.avi,.ts,.m2ts,.wmv,.flv,.ogv,.mp3,.m4a,.aac,.ac3,.eac3,.dts,.alac,.opus,.wma,.aiff,.wav,.ogg,.flac,video/*,audio/*"
                 className="sr-only"
@@ -238,6 +239,7 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
               />
             ) : (
               <input
+                name="upload-folder-files"
                 type="file"
                 multiple
                 {...folderInputProps}

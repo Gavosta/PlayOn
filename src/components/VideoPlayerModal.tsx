@@ -4696,6 +4696,7 @@ export function VideoPlayerModal({
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <input
+                          name="player-party-room-name"
                           type="text"
                           maxLength={48}
                           value={partyRoomNameInput}
@@ -4704,6 +4705,7 @@ export function VideoPlayerModal({
                           className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
                         />
                         <input
+                          name="player-party-user-name"
                           type="text"
                           maxLength={32}
                           value={partyNameInput}
@@ -4712,6 +4714,7 @@ export function VideoPlayerModal({
                           className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
                         />
                         <input
+                          name="player-party-pin"
                           type="text"
                           inputMode="numeric"
                           maxLength={4}
@@ -4765,6 +4768,7 @@ export function VideoPlayerModal({
                       </p>
                       <div className="flex items-center gap-2">
                         <input
+                          name="player-party-join-code"
                           type="text"
                           maxLength={7}
                           value={partyCodeInput}
@@ -4883,6 +4887,7 @@ export function VideoPlayerModal({
                       </div>
                       <form onSubmit={handleSendChat} className="flex items-center gap-2">
                         <input
+                          name="player-party-chat-message"
                           type="text"
                           value={chatText}
                           onChange={(e) => setChatText(e.target.value)}
@@ -5116,6 +5121,7 @@ export function VideoPlayerModal({
                     </button>
                   )}
                   <input
+                    name="player-tv-pair-code"
                     type="text"
                     inputMode="numeric"
                     maxLength={6}
@@ -5136,6 +5142,7 @@ export function VideoPlayerModal({
                 {isIOSClient && media.mediaKind !== 'audio' && dlnaDevices.length > 0 && (
                   <div className="w-full flex flex-wrap items-center gap-2">
                     <select
+                      name="player-dlna-device"
                       value={selectedDlnaId}
                       onChange={(event) => setSelectedDlnaId(event.target.value)}
                       aria-label="Téléviseur Samsung"
@@ -5149,6 +5156,7 @@ export function VideoPlayerModal({
                     </select>
                     {lanServerUrls.length > 1 && (
                       <select
+                        name="player-dlna-server-url"
                         value={selectedDlnaServerUrl}
                         onChange={(event) => setSelectedDlnaServerUrl(event.target.value)}
                         aria-label="Adresse LAN du serveur PlayOn"
@@ -5271,6 +5279,7 @@ export function VideoPlayerModal({
                   )}
                 </button>
                 <input
+                  name="player-volume"
                   type="range"
                   min={0}
                   max={1}

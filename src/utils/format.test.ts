@@ -202,7 +202,7 @@ test('getFastCoverUrl proxies external Amazon and TMDB artwork through /api/cove
   );
   assert.equal(
     amazonThumb,
-    '/api/covers/ext?url=https%3A%2F%2Fm.media-amazon.com%2Fimages%2FM%2FMV5BZDIyNjBlMzUt._V1_QL75_UX400_.jpg&w=360'
+    '/api/covers/ext?url=https%3A%2F%2Fm.media-amazon.com%2Fimages%2FM%2FMV5BZDIyNjBlMzUt._V1_.jpg&w=360'
   );
 
   const tmdbHero = getFastCoverUrl('https://image.tmdb.org/t/p/original/poster.jpg', 'hero');

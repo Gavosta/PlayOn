@@ -554,6 +554,7 @@ export function EditMediaModal({
               <div className="relative flex-1 min-w-[170px]">
                 <Search className="w-3.5 h-3.5 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
+                  name="edit-media-lookup-query"
                   type="text"
                   value={lookupQuery}
                   onChange={(e) => setLookupQuery(e.target.value)}
@@ -568,6 +569,7 @@ export function EditMediaModal({
                 />
               </div>
               <select
+                name="edit-media-lookup-source"
                 value={lookupSource}
                 onChange={(e) =>
                   setLookupSource(
@@ -910,6 +912,7 @@ export function EditMediaModal({
                   <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     <label className="px-2.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
                       <input
+                        name="edit-media-poster-file"
                         type="file"
                         accept="image/*"
                         className="sr-only"
@@ -947,6 +950,7 @@ export function EditMediaModal({
                   <div className="relative flex-1 min-w-0">
                     <Link2 className="w-3 h-3 text-[#6B7280] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
+                      name="edit-media-poster-url"
                       type="text"
                       value={posterUrl}
                       onChange={(e) => setPosterUrl(e.target.value)}
@@ -1010,6 +1014,7 @@ export function EditMediaModal({
                   <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     <label className="px-2.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
                       <input
+                        name="edit-media-backdrop-file"
                         type="file"
                         accept="image/*"
                         className="sr-only"
@@ -1047,6 +1052,7 @@ export function EditMediaModal({
                   <div className="relative flex-1 min-w-0">
                     <Link2 className="w-3 h-3 text-[#6B7280] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
+                      name="edit-media-backdrop-url"
                       type="text"
                       value={backdropUrl}
                       onChange={(e) => setBackdropUrl(e.target.value)}
@@ -1081,6 +1087,7 @@ export function EditMediaModal({
                 <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer w-fit">
                   <Film className="w-3.5 h-3.5 text-[#FB923C]" />
                   <input
+                    name="edit-media-trailer-file"
                     type="file"
                     accept=".mp4,.webm,.mov,.m4v,video/*"
                     className="sr-only"
@@ -1092,6 +1099,7 @@ export function EditMediaModal({
                 </label>
 
                 <select
+                  name="edit-media-trailer-id"
                   value={trailerMediaId}
                   onChange={(e) => setTrailerMediaId(e.target.value)}
                   aria-label="Ou lier un média existant comme bande-annonce"

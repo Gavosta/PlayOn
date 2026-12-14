@@ -664,6 +664,8 @@ export function MediaDetailView({
                         <img
                           src={getFastCoverUrl(cover, 'thumb')}
                           alt={sagaMovie.title}
+                          width={360}
+                          height={540}
                           loading="lazy"
                           decoding="async"
                           referrerPolicy="no-referrer"
@@ -869,6 +871,8 @@ export function MediaDetailView({
                         <img
                           src={getFastCoverUrl(thumb, 'thumb')}
                           alt={ep.title}
+                          width={320}
+                          height={180}
                           loading="lazy"
                           decoding="async"
                           referrerPolicy="no-referrer"
@@ -1054,6 +1058,8 @@ export function MediaDetailView({
                         <img
                           src={getFastCoverUrl(cover, 'thumb')}
                           alt={item.title}
+                          width={360}
+                          height={540}
                           loading="lazy"
                           decoding="async"
                           referrerPolicy="no-referrer"

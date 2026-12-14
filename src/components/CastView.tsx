@@ -574,6 +574,7 @@ export function CastView({
 
           <div className="flex flex-wrap items-center gap-2.5">
             <input
+              name="tv-pair-code"
               type="text"
               inputMode="numeric"
               maxLength={6}
@@ -1031,6 +1032,7 @@ export function CastView({
 
               <form onSubmit={handleJoinPartyForm} className="flex items-center gap-2">
                 <input
+                  name="watch-party-join-code"
                   type="text"
                   maxLength={7}
                   value={partyCodeInput}
@@ -1118,6 +1120,7 @@ export function CastView({
                 <label className="space-y-1 text-xs text-[#9AA3B2]">
                   AirPlay depuis l’iPhone
                   <select
+                    name="cast-airplay-media"
                     value={selectedMediaId}
                     onChange={(event) => setSelectedMediaId(event.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7]"
@@ -1159,6 +1162,7 @@ export function CastView({
                 <label className="space-y-1 text-xs text-[#9AA3B2]">
                   Téléviseur
                   <select
+                    name="cast-dlna-device"
                     value={selectedDlnaId}
                     onChange={(event) => setSelectedDlnaId(event.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7]"
@@ -1173,6 +1177,7 @@ export function CastView({
                 <label className="space-y-1 text-xs text-[#9AA3B2]">
                   Adresse locale du serveur
                   <select
+                    name="cast-dlna-server-url"
                     value={selectedServerUrl}
                     onChange={(event) => setSelectedServerUrl(event.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7]"
@@ -1188,6 +1193,7 @@ export function CastView({
                 <label className="space-y-1 text-xs text-[#9AA3B2] sm:col-span-2">
                   Film à projeter
                   <select
+                    name="cast-dlna-media"
                     value={selectedMediaId}
                     onChange={(event) => setSelectedMediaId(event.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7]"

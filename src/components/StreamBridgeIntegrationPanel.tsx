@@ -162,6 +162,7 @@ export function StreamBridgeIntegrationPanel({ authToken }: StreamBridgeIntegrat
               <input
                 id="streambridge-key"
                 type="password"
+                autoComplete="off"
                 readOnly
                 value={newToken}
                 className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 font-mono text-xs text-white"

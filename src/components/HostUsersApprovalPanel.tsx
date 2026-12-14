@@ -766,6 +766,7 @@ export function HostUsersApprovalPanel({
             <div className="relative flex-1 sm:w-64 sm:flex-none">
               <Search className="w-3.5 h-3.5 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                name="host-clients-search"
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -826,6 +827,7 @@ export function HostUsersApprovalPanel({
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-[#9AA3B2]">Trier par :</span>
             <select
+              name="host-clients-sort"
               value={sortBy}
               onChange={(e) =>
                 setSortBy(e.target.value as 'recent' | 'name' | 'created' | 'devices')
@@ -984,6 +986,7 @@ export function HostUsersApprovalPanel({
               <div className="inline-flex items-center gap-1 bg-[#090B10] border border-white/15 rounded-lg px-2 py-1">
                 <CalendarClock className="w-3.5 h-3.5 text-[#FB923C]" />
                 <input
+                  name="host-clients-bulk-days"
                   type="number"
                   min={1}
                   max={3650}
@@ -2164,6 +2167,7 @@ export function HostUsersApprovalPanel({
               <form onSubmit={handleCreateClientAccount} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <input
+                    name="new-client-display-name"
                     type="text"
                     required
                     value={newClientName}
@@ -2172,7 +2176,9 @@ export function HostUsersApprovalPanel({
                     className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
                   <input
+                    name="new-client-username"
                     type="text"
+                    autoComplete="username"
                     required
                     minLength={3}
                     maxLength={32}
@@ -2183,7 +2189,9 @@ export function HostUsersApprovalPanel({
                   />
                   <div className="relative">
                     <input
+                      name="new-client-password"
                       type={showNewClientPass ? 'text' : 'password'}
+                      autoComplete="new-password"
                       required
                       minLength={6}
                       value={newClientPass}
@@ -2292,6 +2300,7 @@ export function HostUsersApprovalPanel({
                       {newClientDurationMode === 'days' && (
                         <div className="inline-flex items-center gap-1.5">
                           <input
+                            name="new-client-days"
                             type="number"
                             min={1}
                             max={3650}
@@ -2372,6 +2381,7 @@ export function HostUsersApprovalPanel({
                 <form onSubmit={handleCreateCode} className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <input
+                      name="invite-label"
                       type="text"
                       maxLength={64}
                       value={labelInput}
@@ -2380,6 +2390,7 @@ export function HostUsersApprovalPanel({
                       className="sm:col-span-2 px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                     />
                     <select
+                      name="invite-expires-hours"
                       value={expiresHours}
                       onChange={(e) => setExpiresHours(e.target.value)}
                       className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
@@ -2474,6 +2485,7 @@ export function HostUsersApprovalPanel({
                       {inviteDurationMode === 'days' && (
                         <div className="inline-flex items-center gap-1.5">
                           <input
+                            name="invite-access-days"
                             type="number"
                             min={1}
                             max={3650}
@@ -2857,7 +2869,9 @@ export function HostUsersApprovalPanel({
             <div className="space-y-2">
               <div className="relative">
                 <input
+                  name="host-modal-new-password"
                   type={modalShowPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
                   required
                   minLength={6}
                   maxLength={128}
@@ -3019,6 +3033,8 @@ export function HostUsersApprovalPanel({
                               <img
                                 src={getFastCoverUrl(entry.posterUrl, 'thumb')}
                                 alt={entry.title || entry.mediaId}
+                                width={48}
+                                height={64}
                                 loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"

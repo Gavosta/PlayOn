@@ -886,11 +886,7 @@ export function getFastCoverUrl(
     return `${base}?w=${targetWidth}`;
   }
   let optimized = raw;
-  if (/^https?:\/\/m\.media-amazon\.com\/images\/M\/.+\._V1_\.(jpg|jpeg|png)$/i.test(raw)) {
-    const ux = variant === 'hero' ? 960 : 400;
-    const ql = variant === 'hero' ? 82 : 75;
-    optimized = raw.replace(/\._V1_\.(jpg|jpeg|png)$/i, `._V1_QL${ql}_UX${ux}_.jpg`);
-  } else if (/^https?:\/\/image\.tmdb\.org\/t\/p\/original\//i.test(raw)) {
+  if (/^https?:\/\/image\.tmdb\.org\/t\/p\/original\//i.test(raw)) {
     optimized = raw.replace('/t/p/original/', variant === 'hero' ? '/t/p/w780/' : '/t/p/w342/');
   } else if (/^https?:\/\/is\d+-ssl\.mzstatic\.com\/.+\/600x900bb\./i.test(raw) && variant === 'thumb') {
     optimized = raw.replace('/600x900bb.', '/300x450bb.');
