@@ -1639,11 +1639,14 @@ function normalizeHolidaySearchText(raw?: string | null): string {
     .trim();
 }
 
-const HOLIDAY_FOLDER_OR_GENRE_REGEX =
+const HOLIDAY_GENRE_REGEX =
   /\b(noel|temps des fetes|christmas|xmas|x mas|fetes de noel|films de noel|christmas movies|holiday|holidays)\b/;
 
+const HOLIDAY_FOLDER_REGEX =
+  /\b(noel|temps des fetes|christmas|xmas|x mas|fetes de noel|films de noel|christmas movies|films des fetes|holiday movies|holidays)\b/;
+
 const HOLIDAY_TITLE_REGEX =
-  /\b(noel|christmas|xmas|x mas|temps des fetes|pere noel|mere noel|papa noel|saint nicolas|santa claus|santa|grinch|scrooge|krampus|reveillon|jour de l an|joyeux noel|merry christmas|happy holidays|drole de noel|maman j ai rate l avion|home alone|polar express|pole express|etrange noel|nightmare before christmas|casse noisette|nutcracker|rudolph|frosty|jack frost|miracle sur la 34|miracle on 34th|love actually|the holiday|holiday inn|last holiday|holiday rush|holidate|red one|violent night|violente nuit|arthur christmas|mission noel|christmas chronicles|chroniques de noel|calendrier de l avent|advent calendar|spirited|lutin|lutins|nico le petit renne|petit renne|jingle all the way|la course au jouet|bad santa|elf|candy cane|sapin de noel|white christmas|christmas carol|cantique de noel|boule de neige|snow globe|feliz navidad|yuletide)\b/;
+  /\b(noel|christmas|xmas|x mas|temps des fetes|pere noel|mere noel|papa noel|saint nicolas|santa claus|the santa clause|santa clause|bad santa|secret santa|dear santa|santa baby|santa paws|santa buddies|mrs claus|mrs santa|fred claus|grinch|scrooge|krampus|reveillon|jour de l an|joyeux noel|merry christmas|happy holidays|drole de noel|maman j ai rate l avion|home alone|polar express|pole express|etrange noel|nightmare before christmas|casse noisette|nutcracker|rudolph the red nosed|rudolph le renne|frosty the snowman|frosty le bonhomme|jack frost|miracle sur la 34|miracle on 34th|love actually|the holiday|holiday inn|last holiday|holiday rush|holidate|red one|violent night|violente nuit|arthur christmas|mission noel|christmas chronicles|chroniques de noel|calendrier de l avent|advent calendar|lutin de noel|lutins de noel|buddy le lutin|nico le petit renne|petit renne|jingle all the way|la course au jouet|candy cane lane|sapin de noel|white christmas|christmas carol|cantique de noel|boule de neige|snow globe|feliz navidad|yuletide)\b/;
 
 const HOLIDAY_DESCRIPTION_REGEX =
   /\b(pere noel|mere noel|veille de noel|soir de noel|matin de noel|nuit de noel|magie de noel|esprit de noel|temps des fetes|joyeux noel|santa claus|christmas eve|christmas spirit|christmas morning|christmas magic|north pole|pole nord|fetes de fin d annee|reveillon de noel)\b/;
@@ -1689,11 +1692,16 @@ export function isHolidayChristmasMovie(
   const primaryGenre = getPrimaryShelfGenre(item);
   const mediaGenre = getMediaGenre(item);
   const genreHaystack = normalizeHolidaySearchText(
-    [primaryGenre, mediaGenre, item.genre, item.sourcePath, item.sourceLabel]
-      .filter(Boolean)
-      .join(' ')
+    [primaryGenre, mediaGenre, item.genre].filter(Boolean).join(' ')
   );
-  if (genreHaystack && HOLIDAY_FOLDER_OR_GENRE_REGEX.test(genreHaystack)) {
+  if (genreHaystack && HOLIDAY_GENRE_REGEX.test(genreHaystack)) {
+    return true;
+  }
+
+  const folderHaystack = normalizeHolidaySearchText(
+    [...splitPathDirectories(item.sourcePath || ''), item.sourceLabel].filter(Boolean).join(' ')
+  );
+  if (folderHaystack && HOLIDAY_FOLDER_REGEX.test(folderHaystack)) {
     return true;
   }
 
@@ -1705,7 +1713,15 @@ export function isHolidayChristmasMovie(
   }
 
   const cleanTitle = normalizeHolidaySearchText(item.title);
-  if (cleanTitle === 'klaus' || /^klaus\s+(?:19|20)\d{2}$/.test(cleanTitle)) {
+  if (
+    cleanTitle === 'klaus' ||
+    /^klaus\s+(?:19|20)\d{2}$/.test(cleanTitle) ||
+    cleanTitle === 'spirited' ||
+    /^spirited\s+202\d$/.test(cleanTitle) ||
+    cleanTitle === 'elf' ||
+    cleanTitle === 'elfe' ||
+    /^(?:elf|elfe)\s+(?:19|20)\d{2}$/.test(cleanTitle)
+  ) {
     return true;
   }
 
@@ -1733,7 +1749,7 @@ const REMEMBRANCE_TRUE_STORY_SIGNAL_REGEX =
   /\b(true story|based on a true story|based on true events|inspired by a true story|inspired by true events|real life|actual events|true account|historical account|biographical|biopic|histoire vraie|tire d une histoire vraie|inspire d une histoire vraie|inspire de faits reels|base sur une histoire vraie|base sur des faits reels|faits reels|fait reel|veritable histoire|d apres une histoire vraie|d apres des faits reels)\b/;
 
 const REMEMBRANCE_KNOWN_WAR_TRUE_STORY_TITLES_REGEX =
-  /\b(hacksaw ridge|tu ne tueras point|dunkirk|dunkerque|black hawk down|la chute du faucon noir|american sniper|lone survivor|du sang et des larmes|13 hours|thirteen hours|zero dark thirty|schindler s list|la liste de schindler|the pianist|le pianiste|darkest hour|les heures sombres|unbroken|invincible|we were soldiers|nous etions soldats|flags of our fathers|memoires de nos peres|letters from iwo jima|lettres d iwo jima|midway|tora tora tora|patton|valkyrie|walkyrie|operation mincemeat|la ruse|anthropoid|defiance|les insurges|hotel rwanda|the imitation game|imitation game|joyeux noel|indigenes|la rafle|downfall|la chute|der untergang|the longest day|le jour le plus long|a bridge too far|un pont trop loin|the great escape|la grande evasion|glory|gettysburg|passchendaele|hyena road|greyhound|uss greyhound|devotion|the outpost|assaut sur l avant poste|12 strong|horse soldiers|rescue dawn|born on the fourth of july|ne un 4 juillet|the zone of interest|la zone d interet|warfare|enemy at the gates|the covenant|platoon|empire of the sun|l empire du soleil|the killing fields|la dechirure|gallipoli|courage under fire|a l epreuve du feu|the thin red line|la ligne rouge|das boot|mosul|kilo two bravo|kajaki|the forgotten battle|la bataille oubliee|narvik|the 12th man|le 12e homme|max manus|flame & citron|flammen & citronen|son of saul|le fils de saul|the railway man|les voies du destin|unbroken path to redemption|megan leavey|thank you for your service|taking chance|the siege of jadotville|danger close|brest fortress|the eagle has landed|the battle of britain|bataille d angleterre|the dam busters|briseurs de barrages|sand castle|jarhead|all quiet on the western front|a l ouest rien de nouveau|1917)\b/;
+  /\b(hacksaw ridge|tu ne tueras point|dunkirk|dunkerque|black hawk down|la chute du faucon noir|american sniper|lone survivor|du sang et des larmes|13 hours|thirteen hours|zero dark thirty|schindler s list|la liste de schindler|the pianist|le pianiste|darkest hour|les heures sombres|unbroken|we were soldiers|nous etions soldats|flags of our fathers|memoires de nos peres|letters from iwo jima|lettres d iwo jima|midway|tora tora tora|patton|valkyrie|walkyrie|operation mincemeat|anthropoid|defiance|les insurges|hotel rwanda|the imitation game|imitation game|joyeux noel|indigenes|la rafle|downfall|der untergang|the longest day|le jour le plus long|a bridge too far|un pont trop loin|the great escape|la grande evasion|gettysburg|passchendaele|hyena road|greyhound|uss greyhound|devotion|the outpost|assaut sur l avant poste|12 strong|horse soldiers|rescue dawn|born on the fourth of july|ne un 4 juillet|the zone of interest|la zone d interet|warfare|enemy at the gates|the covenant|platoon|empire of the sun|l empire du soleil|the killing fields|la dechirure|gallipoli|courage under fire|a l epreuve du feu|the thin red line|la ligne rouge|das boot|mosul|kilo two bravo|kajaki|the forgotten battle|la bataille oubliee|narvik|the 12th man|le 12e homme|max manus|flame & citron|flammen & citronen|son of saul|le fils de saul|the railway man|les voies du destin|unbroken path to redemption|megan leavey|thank you for your service|taking chance|the siege of jadotville|danger close|brest fortress|the eagle has landed|the battle of britain|bataille d angleterre|the dam busters|briseurs de barrages|sand castle|jarhead|all quiet on the western front|a l ouest rien de nouveau|1917)\b/;
 
 /**
  * Visible strictly from November 1 through November 14 every year;
@@ -1803,6 +1819,18 @@ export function isRemembranceWarTrueStoryMovie(
     return true;
   }
 
+  const cleanTitle = normalizeHolidaySearchText(item.title);
+  if (
+    cleanTitle === 'la chute' ||
+    /^la chute\s+2004$/.test(cleanTitle) ||
+    cleanTitle === 'glory' ||
+    /^glory\s+1989$/.test(cleanTitle) ||
+    cleanTitle === 'la ruse' ||
+    /^invincible\s+2014$/.test(cleanTitle)
+  ) {
+    return true;
+  }
+
   const descHaystack = normalizeHolidaySearchText(item.description);
   const fullText = [genreHaystack, folderOrGenreHaystack, titleHaystack, descHaystack]
     .filter(Boolean)
@@ -1825,7 +1853,7 @@ const VALENTINE_EXCLUDED_TITLE_REGEX =
   /\b(saw|scream|terrifier|conjuring|annabelle|insidious|resident evil|final destination|destination finale|chucky|halloween|friday the 13th|vendredi 13|nightmare on elm street|my bloody valentine|meurtres a la saint valentin)\b/;
 
 const VALENTINE_KNOWN_LOVE_TITLES_REGEX =
-  /\b(titanic|the notebook|n oublie jamais|pretty woman|notting hill|coup de foudre a notting hill|dirty dancing|ghost|love actually|bridget jones|la la land|p s i love you|me before you|avant toi|a star is born|romeo juliet|romeo et juliette|pride and prejudice|orgueil et prejuges|moulin rouge|amelie|le fabuleux destin d amelie poulain|jeux d enfants|un jour|one day|nos etoiles contraires|the fault in our stars|500 days of summer|500 jours ensemble|eternal sunshine|when harry met sally|quand harry rencontre sally|sleepless in seattle|nuits blanches a seattle|you ve got mail|vous avez un message|crazy rich asians|the proposal|la proposition|how to lose a guy in 10 days|comment se faire larguer en 10 lecons|10 things i hate about you|10 bonnes raisons de te larguer|breakfast at tiffany s|casablanca|love story|before sunrise|before sunset|dear john|cher john|safe haven|un havre de paix|the vow|je te promets|about time|il etait temps|silver linings playbook|happiness therapy|palm springs|anyone but you|tout sauf toi|past lives|purple hearts|nos coeurs meurtris|a travers ma fenetre|a tous les garcons|to all the boys|marry me|ticket to paradise|portrait de la jeune fille en feu|out of africa|the english patient|le patient anglais|doctor zhivago|gone with the wind|autant en emporte le vent|the princess bride|princess bride|serendipity|un amour a new york|sweet home alabama|maid in manhattan|27 dresses|27 robes|the wedding planner|un mariage trop parfait|leap year|friends with benefits|sexe entre amis|no strings attached|sex friends|love rosie|a walk to remember|le temps d un automne|five feet apart|midnight sun|everything everything|the age of adaline|adaline|brooklyn|blue valentine|the shape of water|la forme de l eau|sense and sensibility|raison et sentiments|jane eyre|wuthering heights|les hauts de hurlevent|l arnacoeur|un bonheur n arrive jamais seul|prete moi ta main|hors de prix|l amour dure trois ans|un homme a la hauteur|love at first sight|coup de foudre|it ends with us|jamais plus|the idea of you|l idee d etre avec toi)\b/;
+  /\b(titanic|the notebook|n oublie jamais|pretty woman|notting hill|coup de foudre a notting hill|dirty dancing|mon fantome d amour|love actually|bridget jones|la la land|p s i love you|me before you|avant toi|a star is born|romeo juliet|romeo et juliette|pride and prejudice|orgueil et prejuges|moulin rouge|le fabuleux destin d amelie poulain|jeux d enfants|nos etoiles contraires|the fault in our stars|500 days of summer|500 jours ensemble|eternal sunshine|when harry met sally|quand harry rencontre sally|sleepless in seattle|nuits blanches a seattle|you ve got mail|vous avez un message|crazy rich asians|the proposal|la proposition|how to lose a guy in 10 days|comment se faire larguer en 10 lecons|10 things i hate about you|10 bonnes raisons de te larguer|breakfast at tiffany s|casablanca|love story|before sunrise|before sunset|dear john|cher john|safe haven|un havre de paix|the vow|je te promets|about time|il etait temps|silver linings playbook|happiness therapy|palm springs|anyone but you|tout sauf toi|past lives|purple hearts|nos coeurs meurtris|a travers ma fenetre|a tous les garcons|to all the boys|marry me|ticket to paradise|portrait de la jeune fille en feu|out of africa|the english patient|le patient anglais|doctor zhivago|gone with the wind|autant en emporte le vent|the princess bride|princess bride|serendipity|un amour a new york|sweet home alabama|maid in manhattan|27 dresses|27 robes|the wedding planner|un mariage trop parfait|leap year|friends with benefits|sexe entre amis|no strings attached|sex friends|love rosie|a walk to remember|le temps d un automne|five feet apart|midnight sun|everything everything|the age of adaline|l age d adaline|blue valentine|the shape of water|la forme de l eau|sense and sensibility|raison et sentiments|jane eyre|wuthering heights|les hauts de hurlevent|l arnacoeur|un bonheur n arrive jamais seul|prete moi ta main|hors de prix|l amour dure trois ans|un homme a la hauteur|love at first sight|coup de foudre|it ends with us|jamais plus|the idea of you|l idee d etre avec toi)\b/;
 
 const VALENTINE_DESCRIPTION_LOVE_REGEX =
   /\b(histoire d amour|grand amour|coup de foudre|tombe amoureux|tombe amoureuse|tombent amoureux|passion amoureuse|saint valentin|valentine s day|romance|love story|fall in love|falls in love|falling in love|true love|soulmate|soulmates|ame soeur|ames soeurs|triangle amoureux|love triangle|comedie romantique|romantic comedy|romantic drama)\b/;
@@ -1908,6 +1936,18 @@ export function isValentineLoveMovie(
     return true;
   }
 
+  const cleanTitle = normalizeHolidaySearchText(item.title);
+  if (
+    cleanTitle === 'ghost' ||
+    /^ghost\s+1990$/.test(cleanTitle) ||
+    cleanTitle === 'amelie' ||
+    cleanTitle === 'un jour' ||
+    cleanTitle === 'one day' ||
+    cleanTitle === 'brooklyn'
+  ) {
+    return true;
+  }
+
   const descHaystack = normalizeHolidaySearchText(item.description);
   if (descHaystack && VALENTINE_DESCRIPTION_LOVE_REGEX.test(descHaystack)) {
     return true;
@@ -1923,7 +1963,7 @@ const HALLOWEEN_EXCLUDED_GENRE_REGEX =
   /\b(pour enfants|jeunesse|enfants|kids|animation|documentaire|documentary|romance|comedie romantique|musique|music|concert|podcast)\b/;
 
 const HALLOWEEN_KNOWN_HORROR_TITLES_REGEX =
-  /\b(halloween|the shining|shining|the exorcist|l exorciste|scream|a nightmare on elm street|les griffes de la nuit|friday the 13th|vendredi 13|saw|conjuring|the conjuring|annabelle|insidious|sinister|the ring|le cercle|the grudge|ca|pennywise|get out|hereditary|heredite|midsommar|the witch|babadook|the babadook|paranormal activity|poltergeist|carrie|psycho|psychose|alien|the thing|evil dead|chucky|child s play|jeu d enfant|hellraiser|candyman|texas chainsaw massacre|massacre a la tronconneuse|final destination|destination finale|the nun|la nonne|smile|m3gan|talk to me|la main|terrifier|nope|pearl|maxxxine|nosferatu|dracula|frankenstein|the omen|la malediction|rosemary s baby|blair witch|the blair witch project|28 days later|28 jours plus tard|train to busan|dernier train pour busan|a quiet place|sans un bruit|the descent|martyrs|haute tension|lights out|dans le noir|happy death day|ready or not|wedding nightmare|trick r treat|the mist|pet sematary|simetierre|doctor sleep|longlegs|the substance|alien romulus|late night with the devil|sinners|my bloody valentine|meurtres a la saint valentin|jeepers creepers|the strangers|les intrus|hostel|the cabin in the woods|la cabane dans les bois|it follows|the autopsy of jane doe|the others|les autres|sixth sense|sixieme sens|sleepy hollow|the crow|suspiria|nosferatu)\b/;
+  /\b(halloween|the shining|shining|the exorcist|l exorciste|scream|a nightmare on elm street|les griffes de la nuit|friday the 13th|vendredi 13|conjuring|the conjuring|annabelle|insidious|sinister|the ring|le cercle|the grudge|pennywise|get out|hereditary|heredite|midsommar|the witch|babadook|the babadook|paranormal activity|poltergeist|carrie|psycho|psychose|the thing|evil dead|chucky|child s play|jeu d enfant|hellraiser|candyman|texas chainsaw massacre|massacre a la tronconneuse|final destination|destination finale|the nun|la nonne|m3gan|talk to me|la main|terrifier|maxxxine|nosferatu|dracula|frankenstein|the omen|la malediction|rosemary s baby|blair witch|the blair witch project|28 days later|28 jours plus tard|train to busan|dernier train pour busan|a quiet place|sans un bruit|the descent|martyrs|haute tension|lights out|dans le noir|happy death day|ready or not|wedding nightmare|trick r treat|the mist|pet sematary|simetierre|doctor sleep|longlegs|the substance|alien romulus|alien covenant|late night with the devil|sinners|my bloody valentine|meurtres a la saint valentin|jeepers creepers|the strangers|les intrus|hostel|the cabin in the woods|la cabane dans les bois|it follows|the autopsy of jane doe|the others|les autres|sixth sense|sixieme sens|sleepy hollow|the crow|suspiria)\b/;
 
 const HALLOWEEN_DESCRIPTION_HORROR_REGEX =
   /\b(film d horreur|horror film|horror movie|epouvante|maison hantee|haunted house|esprit malefique|evil spirit|entite malefique|possession demoniaque|exorcisme|exorcism|tueur masque|masked killer|slasher|morts vivants|zombie|zombies|loup garou|werewolf|sorciere|sorcieres|malediction|nuit d halloween|halloween night|phenomenes paranormaux|paranormal|demoniaque|demonic)\b/;
@@ -1993,6 +2033,26 @@ export function isHalloweenHorrorMovie(
     [item.title, item.subtitle, item.collectionName, item.filename].filter(Boolean).join(' ')
   );
   if (titleHaystack && HALLOWEEN_KNOWN_HORROR_TITLES_REGEX.test(titleHaystack)) {
+    return true;
+  }
+
+  const cleanTitle = normalizeHolidaySearchText(item.title);
+  if (
+    cleanTitle === 'ca' ||
+    cleanTitle === 'ca chapitre 1' ||
+    cleanTitle === 'ca chapitre 2' ||
+    /^ca\s+(?:1990|2017|2019)$/.test(cleanTitle) ||
+    cleanTitle === 'smile' ||
+    /^smile\s+(?:2|202\d)$/.test(cleanTitle) ||
+    cleanTitle === 'pearl' ||
+    /^pearl\s+202\d$/.test(cleanTitle) ||
+    cleanTitle === 'nope' ||
+    /^nope\s+202\d$/.test(cleanTitle) ||
+    cleanTitle === 'alien' ||
+    /^alien\s+(?:1979|le huitieme passager)$/.test(cleanTitle) ||
+    cleanTitle === 'saw' ||
+    /^saw\s+(?:[2-9]|10|x|i+|legacy|the final chapter|200\d|201\d|202\d)\b/.test(cleanTitle)
+  ) {
     return true;
   }
 
@@ -2744,7 +2804,7 @@ export function buildLibraryShelves(
     if (
       hasSeasonalHolidayShelf &&
       genre &&
-      HOLIDAY_FOLDER_OR_GENRE_REGEX.test(normalizeHolidaySearchText(genre)) &&
+      HOLIDAY_GENRE_REGEX.test(normalizeHolidaySearchText(genre)) &&
       isHolidayChristmasMovie(item)
     ) {
       continue;

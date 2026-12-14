@@ -687,5 +687,60 @@ test('buildLibraryShelves displays Halloween with only horror movies from Oct 1 
   assert.equal(nov2Shelves.some((s) => s.filterKind === 'halloween'), false);
 });
 
+test('seasonal classifiers reject ambiguous substring false positives like Casper - A Spirited Beginning', () => {
+  const casper = mediaItem('casper-spirited', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Casper - A Spirited Beginning',
+    genre: 'Famille, Fantastique',
+    filename: 'Casper - A Spirited Beginning (1997).mp4',
+    year: 1997,
+  });
+  const spiritedAway = mediaItem('spirited-away', 'Animation', '2026-12-10T10:00:00.000Z', {
+    title: 'Spirited Away',
+    genre: 'Animation',
+    year: 2001,
+  });
+  const santaSangre = mediaItem('santa-sangre', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Santa Sangre',
+    genre: 'Drame',
+    year: 1989,
+  });
+  const trueSpirited = mediaItem('spirited-2022', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Spirited',
+    genre: 'Comédie',
+    year: 2022,
+  });
+  const trueElf = mediaItem('elf-2003', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Elf',
+    genre: 'Comédie',
+    year: 2003,
+  });
+  const ghostProtocol = mediaItem('mi-ghost-protocol', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Mission: Impossible - Ghost Protocol',
+    genre: 'Action',
+    year: 2011,
+  });
+  const monaLisaSmile = mediaItem('mona-lisa-smile', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Mona Lisa Smile',
+    genre: 'Drame',
+    year: 2003,
+  });
+  const pearlHarbor = mediaItem('pearl-harbor', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Pearl Harbor',
+    genre: 'Guerre, Drame',
+    year: 2001,
+  });
+
+  assert.equal(isHolidayChristmasMovie(casper), false);
+  assert.equal(isHolidayChristmasMovie(spiritedAway), false);
+  assert.equal(isHolidayChristmasMovie(santaSangre), false);
+  assert.equal(isHolidayChristmasMovie(trueSpirited), true);
+  assert.equal(isHolidayChristmasMovie(trueElf), true);
+
+  assert.equal(isValentineLoveMovie(ghostProtocol), false);
+  assert.equal(isHalloweenHorrorMovie(monaLisaSmile), false);
+  assert.equal(isHalloweenHorrorMovie(pearlHarbor), false);
+});
+
+
 
 
