@@ -341,10 +341,15 @@ async function writeOneUpdate(
   update: SourceMetadataUpdate,
   options: SourceMetadataOptions
 ): Promise<{ sourcePath: string; stagedPath: string; backupPath: string; original: fs.Stats }> {
-  if (!fs.existsSync(update.filePath) || !fs.statSync(update.filePath).isFile()) {
+  let original: fs.Stats;
+  try {
+    original = fs.statSync(update.filePath);
+  } catch {
     throw new Error(`Le fichier source est introuvable : ${update.filePath}`);
   }
-  const original = fs.statSync(update.filePath);
+  if (!original.isFile()) {
+    throw new Error(`Le fichier source est introuvable : ${update.filePath}`);
+  }
   if (!options.ffprobePath && !options.verifyOutput) {
     throw new Error('FFprobe est requis pour valider les métadonnées du fichier source.');
   }
@@ -383,7 +388,13 @@ async function writeOneUpdate(
 
     const args = await buildFfmpegArgs(effectiveUpdate, stagedPath, options);
     await (options.runFfmpeg || ((ffmpegArgs) => runFfmpeg(options.ffmpegPath, ffmpegArgs)))(args);
-    if (!fs.existsSync(stagedPath) || fs.statSync(stagedPath).size === 0) {
+    let stagedSize = 0;
+    try {
+      stagedSize = fs.statSync(stagedPath).size;
+    } catch {
+      stagedSize = 0;
+    }
+    if (stagedSize === 0) {
       throw new Error('FFmpeg n’a pas créé de fichier source modifié valide.');
     }
     if (options.verifyOutput) {
@@ -429,14 +440,33 @@ async function applyBatch(
     uniquePaths.add(key);
   }
 
-  const staged: Array<Awaited<ReturnType<typeof writeOneUpdate>>> = [];
-  const movedToBackup: typeof staged = [];
-  const installed: typeof staged = [];
+  const staged: Array<Awaited<ReturnType<typeof writeOneUpdate>> | undefined> = new Array(
+    updates.length
+  );
+  const movedToBackup: Array<Awaited<ReturnType<typeof writeOneUpdate>>> = [];
+  const installed: Array<Awaited<ReturnType<typeof writeOneUpdate>>> = [];
   let preserveBackups = false;
   try {
-    for (const update of updates) staged.push(await writeOneUpdate(update, options));
+    const workerCount = Math.min(2, updates.length);
+    let cursor = 0;
+    let firstError: unknown = null;
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < updates.length && !firstError) {
+          const idx = cursor++;
+          try {
+            staged[idx] = await writeOneUpdate(updates[idx], options);
+          } catch (err) {
+            firstError = err;
+            return;
+          }
+        }
+      })
+    );
+    if (firstError) throw firstError;
 
     for (const entry of staged) {
+      if (!entry) continue;
       const current = fs.statSync(entry.sourcePath);
       if (current.size !== entry.original.size || current.mtimeMs !== entry.original.mtimeMs) {
         throw new Error(`Le fichier source a changé pendant sa sauvegarde : ${entry.sourcePath}`);
@@ -469,6 +499,7 @@ async function applyBatch(
     );
   } finally {
     for (const entry of staged) {
+      if (!entry) continue;
       const cleanupPaths = preserveBackups
         ? [entry.stagedPath]
         : [entry.stagedPath, entry.backupPath];

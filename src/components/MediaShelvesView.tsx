@@ -98,7 +98,7 @@ interface MediaShelvesViewProps {
   onDismissNotificationBanner?: () => void;
 }
 
-const MAX_SHELF_CARDS = 30;
+const MAX_SHELF_CARDS = 48;
 
 function isFeaturedRecentShelf(filterKind?: LibraryShelf['filterKind']): boolean {
   return (
@@ -166,17 +166,19 @@ function observeCardNearViewport(node: Element, onEnter: () => void): () => void
   };
 }
 
-const INITIAL_SHELF_ROW_CARDS = 12;
-const SHELF_ROW_STEP = 12;
+const INITIAL_SHELF_ROW_CARDS = 20;
+const SHELF_ROW_STEP = 16;
 
 function ShelfRowScroller({
   children,
   label,
+  itemCount,
   preloadUrls,
   onNeedMore,
 }: {
   children: React.ReactNode;
   label: string;
+  itemCount: number;
   preloadUrls?: string[];
   onNeedMore?: () => void;
 }) {
@@ -190,7 +192,7 @@ function ShelfRowScroller({
     const urls = latestPreloadUrlsRef.current;
     if (warmedRowRef.current || !urls?.length) return;
     warmedRowRef.current = true;
-    const upcoming = urls.slice(6, 12);
+    const upcoming = urls.slice(6, 18);
     if (upcoming.length > 0) {
       warmImmediateCoverUrls(upcoming);
     }
@@ -199,6 +201,24 @@ function ShelfRowScroller({
   useEffect(() => {
     warmedRowRef.current = false;
   }, [preloadSig]);
+
+  useEffect(() => {
+    if (!onNeedMore) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+
+    const fillAvailableWidth = () => {
+      if (el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 240) {
+        onNeedMore();
+      }
+    };
+
+    fillAvailableWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(fillAvailableWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [onNeedMore, itemCount]);
 
   const handleHorizontalScroll = () => {
     warmRow();
@@ -293,6 +313,7 @@ function ProgressiveShelfRow<T>({
   return (
     <ShelfRowScroller
       label={label}
+      itemCount={visibleItems.length}
       preloadUrls={preloadUrls}
       onNeedMore={visibleLimit < items.length ? revealMore : undefined}
     >

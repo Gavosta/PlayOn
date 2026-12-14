@@ -789,15 +789,19 @@ async function fetchWikipediaSummaryByTitle(
 ): Promise<{ description?: string; imageUrl?: string; title?: string }> {
   const cleaned = query.trim();
   if (!cleaned) return {};
-  for (const lang of langOrder) {
-    const slug = encodeURIComponent(cleaned.replace(/\s+/g, '_'));
-    const data = await fetchJsonWithTimeout<{
-      title?: string;
-      type?: string;
-      extract?: string;
-      thumbnail?: { source?: string };
-      originalimage?: { source?: string };
-    }>(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${slug}`, 2600);
+  const slug = encodeURIComponent(cleaned.replace(/\s+/g, '_'));
+  const responses = await Promise.all(
+    langOrder.map((lang) =>
+      fetchJsonWithTimeout<{
+        title?: string;
+        type?: string;
+        extract?: string;
+        thumbnail?: { source?: string };
+        originalimage?: { source?: string };
+      }>(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${slug}`, 2200)
+    )
+  );
+  for (const data of responses) {
     if (data?.extract && data.type !== 'disambiguation') {
       return {
         title: data.title,
@@ -860,7 +864,7 @@ async function fetchImdbDetails(ttId: string): Promise<{
   actors?: string[];
 }> {
   if (!/^tt\d+$/.test(ttId)) return {};
-  const html = await fetchTextWithTimeout(`https://www.imdb.com/title/${ttId}/`, 3200);
+  const html = await fetchTextWithTimeout(`https://www.imdb.com/title/${ttId}/`, 2400);
   if (!html) return {};
 
   try {
@@ -988,12 +992,13 @@ async function searchImdb(
     0
   );
   if (variants.length > 1 && (primaryList.length === 0 || bestPrimaryScore < 55)) {
-    for (const v of variants.slice(1)) {
-      const altList = await fetchImdbSuggestionList(v);
+    const altLists = await Promise.all(
+      variants.slice(1, 3).map((v) => fetchImdbSuggestionList(v))
+    );
+    for (const altList of altLists) {
       for (const e of altList) {
         if (e.id && !mergedById.has(e.id)) mergedById.set(e.id, e);
       }
-      if (mergedById.size >= 8) break;
     }
   }
 
@@ -1025,69 +1030,71 @@ async function searchImdb(
   });
 
   const top = sorted.slice(0, 3);
-  const results: MetadataCandidate[] = [];
+  const results = await Promise.all(
+    top.map(async (item, idx): Promise<MetadataCandidate> => {
+      const qid = (item.qid || item.q || '').toLowerCase();
+      let cat: MediaCategory = fallbackCategory;
+      if (qid.includes('tv')) cat = 'Séries';
+      else if (fallbackCategory === 'Séries' && !qid.includes('movie')) cat = 'Séries';
+      else if (qid.includes('movie') || qid.includes('feature')) {
+        cat =
+          fallbackCategory === 'Documentaire' || fallbackCategory === 'Animation'
+            ? fallbackCategory
+            : 'Film';
+      }
 
-  for (let idx = 0; idx < top.length; idx++) {
-    const item = top[idx];
-    const qid = (item.qid || item.q || '').toLowerCase();
-    let cat: MediaCategory = fallbackCategory;
-    if (qid.includes('tv')) cat = 'Séries';
-    else if (fallbackCategory === 'Séries' && !qid.includes('movie')) cat = 'Séries';
-    else if (qid.includes('movie') || qid.includes('feature')) {
-      cat = fallbackCategory === 'Documentaire' || fallbackCategory === 'Animation' ? fallbackCategory : 'Film';
-    }
+      let details = idx < 2 && item.id ? await fetchImdbDetails(item.id) : {};
+      if (idx < 2 && (!details.description || details.description.length < 20)) {
+        const fallbackDetails = await fetchImdbFallbackSummary(
+          item.id || '',
+          item.l || query,
+          cat === 'Séries'
+        );
+        details = {
+          ...details,
+          description: details.description || fallbackDetails.description,
+          backdropUrl: details.backdropUrl || fallbackDetails.backdropUrl,
+          genres: details.genres?.length ? details.genres : fallbackDetails.genres,
+          releaseDate: details.releaseDate || fallbackDetails.releaseDate,
+        };
+      }
 
-    let details = idx < 2 && item.id ? await fetchImdbDetails(item.id) : {};
-    if (idx < 2 && (!details.description || details.description.length < 20)) {
-      const fallbackDetails = await fetchImdbFallbackSummary(
-        item.id || '',
-        item.l || query,
-        cat === 'Séries'
-      );
-      details = {
-        ...details,
-        description: details.description || fallbackDetails.description,
-        backdropUrl: details.backdropUrl || fallbackDetails.backdropUrl,
-        genres: details.genres?.length ? details.genres : fallbackDetails.genres,
-        releaseDate: details.releaseDate || fallbackDetails.releaseDate,
+      if (details.genres?.length) {
+        cat = mapGenresToCategory(details.genres, cat);
+      }
+
+      const poster = details.posterUrl || item.i?.imageUrl || '';
+      const backdrop = details.backdropUrl || poster || undefined;
+      const desc =
+        details.description ||
+        (item.s ? `${item.q || cat} · Avec ${item.s}` : '');
+      const suggestionActors = item.s
+        ? item.s
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 8)
+        : undefined;
+      const actors = details.actors?.length ? details.actors : suggestionActors;
+      const genre = details.genres?.length ? details.genres.slice(0, 3).join(', ') : undefined;
+
+      return {
+        id: `imdb-${item.id}`,
+        title: item.l || query,
+        year: details.year || item.y || preferredYear,
+        releaseDate: details.releaseDate,
+        category: cat,
+        genre,
+        description: desc,
+        posterUrl: poster,
+        backdropUrl: backdrop,
+        seriesName: cat === 'Séries' ? item.l : undefined,
+        actors,
+        source: 'IMDb',
+        externalId: item.id,
       };
-    }
-
-    if (details.genres?.length) {
-      cat = mapGenresToCategory(details.genres, cat);
-    }
-
-    const poster = details.posterUrl || item.i?.imageUrl || '';
-    const backdrop = details.backdropUrl || poster || undefined;
-    const desc =
-      details.description ||
-      (item.s ? `${item.q || cat} · Avec ${item.s}` : '');
-    const suggestionActors = item.s
-      ? item.s
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 8)
-      : undefined;
-    const actors = details.actors?.length ? details.actors : suggestionActors;
-    const genre = details.genres?.length ? details.genres.slice(0, 3).join(', ') : undefined;
-
-    results.push({
-      id: `imdb-${item.id}`,
-      title: item.l || query,
-      year: details.year || item.y || preferredYear,
-      releaseDate: details.releaseDate,
-      category: cat,
-      genre,
-      description: desc,
-      posterUrl: poster,
-      backdropUrl: backdrop,
-      seriesName: cat === 'Séries' ? item.l : undefined,
-      actors,
-      source: 'IMDb',
-      externalId: item.id,
-    });
-  }
+    })
+  );
 
   return results;
 }
@@ -1111,70 +1118,70 @@ async function searchTvMaze(
   >(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`, 3500);
 
   if (!Array.isArray(data) || data.length === 0) return [];
-  const results: MetadataCandidate[] = [];
-
-  for (const row of data.slice(0, 2)) {
-    const show = row.show;
-    if (!show?.id || !show.name) continue;
-    let backdropUrl = show.image?.original || show.image?.medium || undefined;
-    const [images, castList] = await Promise.all([
-      fetchJsonWithTimeout<
-        Array<{
-          type?: string;
-          resolutions?: { original?: { url?: string }; medium?: { url?: string } };
-        }>
-      >(`https://api.tvmaze.com/shows/${show.id}/images`, 3000),
-      fetchJsonWithTimeout<
-        Array<{ person?: { name?: string } }>
-      >(`https://api.tvmaze.com/shows/${show.id}/cast`, 2500),
-    ]);
-    if (Array.isArray(images)) {
-      const bg =
-        images.find((im) => im.type === 'background') ||
-        images.find((im) => im.type === 'banner');
-      const bgUrl = bg?.resolutions?.original?.url || bg?.resolutions?.medium?.url;
-      if (bgUrl) backdropUrl = bgUrl;
-    }
-    const actors = Array.isArray(castList)
-      ? Array.from(
-          new Set(
-            castList
-              .map((c) => (typeof c.person?.name === 'string' ? c.person.name.trim() : ''))
-              .filter(Boolean)
-          )
-        ).slice(0, 12)
-      : undefined;
-
-    const year = show.premiered ? parseInt(show.premiered.slice(0, 4), 10) : undefined;
-    const releaseDate =
-      show.premiered && /^\d{4}-\d{2}-\d{2}/.test(show.premiered)
-        ? show.premiered.slice(0, 10)
+  const candidates = await Promise.all(
+    data.slice(0, 2).map(async (row): Promise<MetadataCandidate | null> => {
+      const show = row.show;
+      if (!show?.id || !show.name) return null;
+      let backdropUrl = show.image?.original || show.image?.medium || undefined;
+      const [images, castList] = await Promise.all([
+        fetchJsonWithTimeout<
+          Array<{
+            type?: string;
+            resolutions?: { original?: { url?: string }; medium?: { url?: string } };
+          }>
+        >(`https://api.tvmaze.com/shows/${show.id}/images`, 2400),
+        fetchJsonWithTimeout<
+          Array<{ person?: { name?: string } }>
+        >(`https://api.tvmaze.com/shows/${show.id}/cast`, 2200),
+      ]);
+      if (Array.isArray(images)) {
+        const bg =
+          images.find((im) => im.type === 'background') ||
+          images.find((im) => im.type === 'banner');
+        const bgUrl = bg?.resolutions?.original?.url || bg?.resolutions?.medium?.url;
+        if (bgUrl) backdropUrl = bgUrl;
+      }
+      const actors = Array.isArray(castList)
+        ? Array.from(
+            new Set(
+              castList
+                .map((c) => (typeof c.person?.name === 'string' ? c.person.name.trim() : ''))
+                .filter(Boolean)
+            )
+          ).slice(0, 12)
         : undefined;
-    const genres = [...(show.genres || []), show.type || ''];
-    const category = mapGenresToCategory(
-      genres,
-      fallbackCategory === 'Film' ? 'Séries' : fallbackCategory
-    );
-    const genreText = show.genres?.length ? show.genres.slice(0, 3).join(', ') : undefined;
 
-    results.push({
-      id: `tvmaze-${show.id}`,
-      title: show.name,
-      year: Number.isFinite(year) ? year : undefined,
-      releaseDate,
-      category,
-      genre: genreText,
-      description: show.summary ? stripHtml(show.summary).slice(0, 650) : '',
-      posterUrl: show.image?.original || show.image?.medium || '',
-      backdropUrl,
-      seriesName: category === 'Séries' ? show.name : undefined,
-      actors: actors && actors.length > 0 ? actors : undefined,
-      source: 'TVMaze',
-      externalId: String(show.id),
-    });
-  }
+      const year = show.premiered ? parseInt(show.premiered.slice(0, 4), 10) : undefined;
+      const releaseDate =
+        show.premiered && /^\d{4}-\d{2}-\d{2}/.test(show.premiered)
+          ? show.premiered.slice(0, 10)
+          : undefined;
+      const genres = [...(show.genres || []), show.type || ''];
+      const category = mapGenresToCategory(
+        genres,
+        fallbackCategory === 'Film' ? 'Séries' : fallbackCategory
+      );
+      const genreText = show.genres?.length ? show.genres.slice(0, 3).join(', ') : undefined;
 
-  return results;
+      return {
+        id: `tvmaze-${show.id}`,
+        title: show.name,
+        year: Number.isFinite(year) ? year : undefined,
+        releaseDate,
+        category,
+        genre: genreText,
+        description: show.summary ? stripHtml(show.summary).slice(0, 650) : '',
+        posterUrl: show.image?.original || show.image?.medium || '',
+        backdropUrl,
+        seriesName: category === 'Séries' ? show.name : undefined,
+        actors: actors && actors.length > 0 ? actors : undefined,
+        source: 'TVMaze',
+        externalId: String(show.id),
+      };
+    })
+  );
+
+  return candidates.filter((c): c is MetadataCandidate => Boolean(c));
 }
 
 interface ItunesSearchEntry {
@@ -1206,20 +1213,17 @@ async function searchItunes(
   fallbackCategory: MediaCategory,
   mediaKind: MediaKind = 'video'
 ): Promise<MetadataCandidate[]> {
-  const countries = ['ca', 'fr', 'us'];
-  let bestMatched: Array<{ item: ItunesSearchEntry; title: string; score: number }> = [];
-
-  for (const country of countries) {
+  const fetchCountryMatches = async (country: string) => {
     const url =
       mediaKind === 'audio'
         ? `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&country=${country}&media=${fallbackCategory === 'Podcast' ? 'podcast' : 'music'}&limit=6`
         : `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&country=${country}&limit=14`;
 
-    const data = await fetchJsonWithTimeout<{ results?: ItunesSearchEntry[] }>(url, 3200);
+    const data = await fetchJsonWithTimeout<{ results?: ItunesSearchEntry[] }>(url, 2500);
     const list = data?.results || [];
-    if (list.length === 0) continue;
+    if (list.length === 0) return [];
 
-    const filtered = list
+    return list
       .filter((r) => {
         if (mediaKind === 'audio') {
           return (
@@ -1253,11 +1257,15 @@ async function searchItunes(
       })
       .filter((x) => x.title && x.score >= 45)
       .sort((a, b) => b.score - a.score);
+  };
 
-    if (filtered.length > 0) {
-      bestMatched = filtered;
-      break;
-    }
+  let bestMatched = await fetchCountryMatches('ca');
+  if (bestMatched.length === 0) {
+    const [frMatched, usMatched] = await Promise.all([
+      fetchCountryMatches('fr'),
+      fetchCountryMatches('us'),
+    ]);
+    bestMatched = frMatched.length > 0 ? frMatched : usMatched;
   }
 
   if (bestMatched.length === 0) return [];
@@ -1668,23 +1676,27 @@ async function searchWikipediaAndWikidata(
   fallbackCategory: MediaCategory,
   preferredYear?: number
 ): Promise<MetadataCandidate[]> {
-  const searchTerms = buildWikipediaMediaSearchTerms(query, fallbackCategory, preferredYear);
+  const searchTerms = buildWikipediaMediaSearchTerms(query, fallbackCategory, preferredYear).slice(
+    0,
+    2
+  );
   if (searchTerms.length === 0) return [];
 
-  for (const lang of ['fr', 'en'] as const) {
-    for (const term of searchTerms) {
+  const searchPairs = (['fr', 'en'] as const).flatMap((lang) =>
+    searchTerms.map((term, termIdx) => ({ lang, term, termIdx }))
+  );
+
+  const searchResults = await Promise.all(
+    searchPairs.map(async ({ lang, term, termIdx }) => {
       const searchRes = await fetchJsonWithTimeout<{
         query?: {
           search?: Array<{ pageid?: number; title?: string; snippet?: string }>;
         };
       }>(
         `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(term)}&format=json&srlimit=3`,
-        2600
+        2100
       );
-
       const hits = searchRes?.query?.search || [];
-      if (hits.length === 0) continue;
-
       const scoredHits = hits
         .map((h) => {
           const titleClean = (h.title || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
@@ -1706,40 +1718,51 @@ async function searchWikipediaAndWikidata(
           if (preferredYear && snippet.includes(String(preferredYear))) {
             score += 20;
           }
-          return { hit: h, score };
+          if (lang === 'fr') score += 4;
+          if (termIdx === 0) score += 2;
+          return { lang, hit: h, score };
         })
         .filter((x) => x.score >= 45 && x.hit.title)
         .sort((a, b) => b.score - a.score);
 
-      const best = scoredHits[0]?.hit;
-      if (!best?.title) continue;
+      return scoredHits[0] || null;
+    })
+  );
 
-      const pageData = await fetchJsonWithTimeout<{
-        query?: {
-          pages?: Record<
-            string,
-            {
-              pageid?: number;
-              title?: string;
-              extract?: string;
-              thumbnail?: { source?: string };
-              original?: { source?: string };
-              pageprops?: { wikibase_item?: string };
-            }
-          >;
-        };
-      }>(
-        `https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|pageprops&exintro=1&explaintext=1&piprop=thumbnail|original&pithumbsize=900&titles=${encodeURIComponent(best.title)}&format=json`,
-        2800
-      );
+  const bestCandidate = searchResults
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+    .sort((a, b) => b.score - a.score)[0];
 
-      const page = Object.values(pageData?.query?.pages || {})[0];
-      if (!page?.title || !page.extract) continue;
+  const bestTitle = bestCandidate?.hit.title;
+  if (bestTitle) {
+    const { lang, hit: best } = bestCandidate;
+    const pageData = await fetchJsonWithTimeout<{
+      query?: {
+        pages?: Record<
+          string,
+          {
+            pageid?: number;
+            title?: string;
+            extract?: string;
+            thumbnail?: { source?: string };
+            original?: { source?: string };
+            pageprops?: { wikibase_item?: string };
+          }
+        >;
+      };
+    }>(
+      `https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|pageprops&exintro=1&explaintext=1&piprop=thumbnail|original&pithumbsize=900&titles=${encodeURIComponent(bestTitle)}&format=json`,
+      2200
+    );
 
+    const page = Object.values(pageData?.query?.pages || {})[0];
+    if (page?.title && page.extract) {
       const wikibaseId = page.pageprops?.wikibase_item;
       const wdMeta = wikibaseId ? await fetchWikidataReleaseMeta(wikibaseId) : {};
       const img = page.original?.source || page.thumbnail?.source || wdMeta.imageUrl || '';
-      const cleanTitle = page.title.replace(/\s*\((?:film|série|serie|téléfilm|documentaire|album)[^)]*\)\s*$/i, '').trim();
+      const cleanTitle = page.title
+        .replace(/\s*\((?:film|série|serie|téléfilm|documentaire|album)[^)]*\)\s*$/i, '')
+        .trim();
       const year = wdMeta.year || extractExplicitYearFromText(page.extract) || preferredYear;
 
       return [
@@ -1765,7 +1788,7 @@ async function searchWikipediaAndWikidata(
     search?: Array<{ id?: string; label?: string; description?: string }>;
   }>(
     `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(query)}&language=fr&format=json&limit=4`,
-    2600
+    2200
   );
   const wdHit = (wdSearch?.search || []).find((entry) => {
     const desc = (entry.description || '').toLowerCase();
@@ -1799,6 +1822,15 @@ async function searchWikipediaAndWikidata(
   return [];
 }
 
+const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+const EMPTY_SEARCH_CACHE_TTL_MS = 60 * 1000;
+const MAX_SEARCH_CACHE_ENTRIES = 200;
+const metadataSearchCache = new Map<
+  string,
+  { expiresAt: number; results: MetadataCandidate[] }
+>();
+const inFlightMetadataSearches = new Map<string, Promise<MetadataCandidate[]>>();
+
 export async function searchMetadataCandidates(opts: {
   query: string;
   category?: MediaCategory;
@@ -1811,139 +1843,182 @@ export async function searchMetadataCandidates(opts: {
   const fallbackCategory = opts.category || (opts.mediaKind === 'audio' ? 'Musique' : 'Film');
   const sourcePref: MetadataSourcePreference = opts.source || 'auto';
 
-  const tasks: Promise<MetadataCandidate[]>[] = [];
-  if (opts.mediaKind !== 'audio') {
-    if ((sourcePref === 'auto' || sourcePref === 'tmdb') && isTmdbConfigured()) {
-      tasks.push(searchTmdb(query, fallbackCategory, opts.year));
-    }
-    if (sourcePref === 'auto' || sourcePref === 'imdb') {
-      tasks.push(searchImdb(query, fallbackCategory, opts.year));
-    }
-    if (
-      sourcePref === 'tvmaze' ||
-      (sourcePref === 'auto' &&
-        (fallbackCategory === 'Séries' ||
-          fallbackCategory === 'Animation' ||
-          fallbackCategory === 'Documentaire'))
-    ) {
-      tasks.push(searchTvMaze(query, fallbackCategory));
-    }
-    if (
-      sourcePref === 'anilist' ||
-      (sourcePref === 'auto' && fallbackCategory === 'Animation')
-    ) {
-      tasks.push(searchAniList(query, fallbackCategory, opts.year));
-    }
-    if (sourcePref === 'auto' || sourcePref === 'wikipedia') {
-      tasks.push(searchWikipediaAndWikidata(query, fallbackCategory, opts.year));
-    }
-  } else if (sourcePref === 'auto' || sourcePref === 'deezer') {
-    tasks.push(searchDeezer(query, fallbackCategory));
+  const cacheKey = `${opts.mediaKind || 'video'}|${sourcePref}|${fallbackCategory}|${opts.year || ''}|${query.toLowerCase()}`;
+  const now = Date.now();
+  const cached = metadataSearchCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    metadataSearchCache.delete(cacheKey);
+    metadataSearchCache.set(cacheKey, cached);
+    return cached.results.map((entry) => ({
+      ...entry,
+      actors: entry.actors ? [...entry.actors] : undefined,
+    }));
   }
 
-  if (sourcePref === 'auto' || sourcePref === 'itunes') {
-    tasks.push(searchItunes(query, fallbackCategory, opts.mediaKind || 'video'));
+  const inflight = inFlightMetadataSearches.get(cacheKey);
+  if (inflight) {
+    const shared = await inflight;
+    return shared.map((entry) => ({
+      ...entry,
+      actors: entry.actors ? [...entry.actors] : undefined,
+    }));
   }
 
-  const settled = await Promise.allSettled(tasks);
-  const merged: MetadataCandidate[] = [];
-  for (const res of settled) {
-    if (res.status === 'fulfilled' && res.value.length > 0) {
-      merged.push(...res.value);
+  const runSearch = async (): Promise<MetadataCandidate[]> => {
+    const tasks: Promise<MetadataCandidate[]>[] = [];
+    if (opts.mediaKind !== 'audio') {
+      if ((sourcePref === 'auto' || sourcePref === 'tmdb') && isTmdbConfigured()) {
+        tasks.push(searchTmdb(query, fallbackCategory, opts.year));
+      }
+      if (sourcePref === 'auto' || sourcePref === 'imdb') {
+        tasks.push(searchImdb(query, fallbackCategory, opts.year));
+      }
+      if (
+        sourcePref === 'tvmaze' ||
+        (sourcePref === 'auto' &&
+          (fallbackCategory === 'Séries' ||
+            fallbackCategory === 'Animation' ||
+            fallbackCategory === 'Documentaire'))
+      ) {
+        tasks.push(searchTvMaze(query, fallbackCategory));
+      }
+      if (
+        sourcePref === 'anilist' ||
+        (sourcePref === 'auto' && fallbackCategory === 'Animation')
+      ) {
+        tasks.push(searchAniList(query, fallbackCategory, opts.year));
+      }
+      if (sourcePref === 'auto' || sourcePref === 'wikipedia') {
+        tasks.push(searchWikipediaAndWikidata(query, fallbackCategory, opts.year));
+      }
+    } else if (sourcePref === 'auto' || sourcePref === 'deezer') {
+      tasks.push(searchDeezer(query, fallbackCategory));
     }
-  }
 
-  if (merged.length === 0 && sourcePref === 'auto') {
-    const wiki = await searchWikipedia(query, fallbackCategory);
-    merged.push(...wiki);
-  }
+    if (sourcePref === 'auto' || sourcePref === 'itunes') {
+      tasks.push(searchItunes(query, fallbackCategory, opts.mediaKind || 'video'));
+    }
 
-  // Cross-fill missing descriptions, wide backdrops, genres or actors from closely matching siblings
-  for (const c of merged) {
-    const richFallback =
-      merged.find(
-        (m) =>
-          m !== c &&
-          computeTitleSimilarityScore(c.title, m.title) >= 75 &&
-          (m.source === 'TMDB' ||
-            m.source === 'TVMaze' ||
-            m.source === 'AniList' ||
-            m.source === 'Wikipedia' ||
-            m.source === 'Deezer' ||
-            m.source === 'iTunes' ||
-            Boolean(m.description))
-      ) || null;
-    if (richFallback) {
-      if ((!c.backdropUrl || c.backdropUrl === c.posterUrl) && richFallback.backdropUrl) {
-        c.backdropUrl = richFallback.backdropUrl;
-      }
-      if ((!c.description || c.description.length < 35) && richFallback.description) {
-        c.description = richFallback.description;
-      }
-      if (!c.genre && richFallback.genre) {
-        c.genre = richFallback.genre;
-      }
-      if (!c.releaseDate && richFallback.releaseDate) {
-        c.releaseDate = richFallback.releaseDate;
-      }
-      if (!c.collectionName && richFallback.collectionName) {
-        c.collectionName = richFallback.collectionName;
-      }
-      if ((!c.actors || c.actors.length === 0) && richFallback.actors?.length) {
-        c.actors = richFallback.actors;
+    const settled = await Promise.allSettled(tasks);
+    const merged: MetadataCandidate[] = [];
+    for (const res of settled) {
+      if (res.status === 'fulfilled' && res.value.length > 0) {
+        merged.push(...res.value);
       }
     }
-  }
 
-  const sourcePriorityWeight = (src: MetadataSourceName): number => {
-    if (sourcePref !== 'auto') {
-      if (src.toLowerCase() === sourcePref) return 45;
+    if (merged.length === 0 && sourcePref === 'auto') {
+      const wiki = await searchWikipedia(query, fallbackCategory);
+      merged.push(...wiki);
     }
-    if (src === 'TMDB') return 38;
-    if (src === 'IMDb') return 24;
-    if (src === 'AniList') return fallbackCategory === 'Animation' ? 28 : 16;
-    if (src === 'TVMaze') return 18;
-    if (src === 'Deezer') return opts.mediaKind === 'audio' ? 26 : 12;
-    if (src === 'iTunes') return 14;
-    if (src === 'Wikipedia') return 10;
-    if (src === 'Wikidata') return 8;
-    return 0;
+
+    // Cross-fill missing descriptions, wide backdrops, genres or actors from closely matching siblings
+    for (const c of merged) {
+      const richFallback =
+        merged.find(
+          (m) =>
+            m !== c &&
+            computeTitleSimilarityScore(c.title, m.title) >= 75 &&
+            (m.source === 'TMDB' ||
+              m.source === 'TVMaze' ||
+              m.source === 'AniList' ||
+              m.source === 'Wikipedia' ||
+              m.source === 'Deezer' ||
+              m.source === 'iTunes' ||
+              Boolean(m.description))
+        ) || null;
+      if (richFallback) {
+        if ((!c.backdropUrl || c.backdropUrl === c.posterUrl) && richFallback.backdropUrl) {
+          c.backdropUrl = richFallback.backdropUrl;
+        }
+        if ((!c.description || c.description.length < 35) && richFallback.description) {
+          c.description = richFallback.description;
+        }
+        if (!c.genre && richFallback.genre) {
+          c.genre = richFallback.genre;
+        }
+        if (!c.releaseDate && richFallback.releaseDate) {
+          c.releaseDate = richFallback.releaseDate;
+        }
+        if (!c.collectionName && richFallback.collectionName) {
+          c.collectionName = richFallback.collectionName;
+        }
+        if ((!c.actors || c.actors.length === 0) && richFallback.actors?.length) {
+          c.actors = richFallback.actors;
+        }
+      }
+    }
+
+    const sourcePriorityWeight = (src: MetadataSourceName): number => {
+      if (sourcePref !== 'auto') {
+        if (src.toLowerCase() === sourcePref) return 45;
+      }
+      if (src === 'TMDB') return 38;
+      if (src === 'IMDb') return 24;
+      if (src === 'AniList') return fallbackCategory === 'Animation' ? 28 : 16;
+      if (src === 'TVMaze') return 18;
+      if (src === 'Deezer') return opts.mediaKind === 'audio' ? 26 : 12;
+      if (src === 'iTunes') return 14;
+      if (src === 'Wikipedia') return 10;
+      if (src === 'Wikidata') return 8;
+      return 0;
+    };
+
+    const seen = new Set<string>();
+    const finalResults = merged
+      .filter((item) => {
+        const key = `${item.source}:${item.title.toLowerCase()}:${item.year || ''}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .sort((a, b) => {
+        const scoreItem = (cand: MetadataCandidate) => {
+          let s = computeTitleSimilarityScore(query, cand.title) + sourcePriorityWeight(cand.source);
+          if (opts.year && cand.year) {
+            const diff = Math.abs(opts.year - cand.year);
+            if (diff === 0) s += 16;
+            else if (diff === 1) s += 6;
+            else if (diff > 4) s -= 15;
+          } else if (cand.year) {
+            s += 6;
+          }
+          if (cand.posterUrl) s += 10;
+          if (cand.backdropUrl && cand.backdropUrl !== cand.posterUrl) s += 6;
+          if (cand.description && cand.description.length > 35) s += 12;
+          return s;
+        };
+        return scoreItem(b) - scoreItem(a);
+      })
+      .slice(0, 10)
+      .map((cand) => ({
+        ...cand,
+        posterUrl: cand.posterUrl?.trim().startsWith('//')
+          ? `https:${cand.posterUrl.trim()}`
+          : cand.posterUrl,
+        backdropUrl: cand.backdropUrl?.trim().startsWith('//')
+          ? `https:${cand.backdropUrl.trim()}`
+          : cand.backdropUrl,
+      }));
+
+    if (metadataSearchCache.size >= MAX_SEARCH_CACHE_ENTRIES) {
+      const oldestKey = metadataSearchCache.keys().next().value;
+      if (oldestKey) metadataSearchCache.delete(oldestKey);
+    }
+    metadataSearchCache.set(cacheKey, {
+      expiresAt: Date.now() + (finalResults.length > 0 ? SEARCH_CACHE_TTL_MS : EMPTY_SEARCH_CACHE_TTL_MS),
+      results: finalResults,
+    });
+    return finalResults;
   };
 
-  const seen = new Set<string>();
-  return merged
-    .filter((item) => {
-      const key = `${item.source}:${item.title.toLowerCase()}:${item.year || ''}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .sort((a, b) => {
-      const scoreItem = (cand: MetadataCandidate) => {
-        let s = computeTitleSimilarityScore(query, cand.title) + sourcePriorityWeight(cand.source);
-        if (opts.year && cand.year) {
-          const diff = Math.abs(opts.year - cand.year);
-          if (diff === 0) s += 16;
-          else if (diff === 1) s += 6;
-          else if (diff > 4) s -= 15;
-        } else if (cand.year) {
-          s += 6;
-        }
-        if (cand.posterUrl) s += 10;
-        if (cand.backdropUrl && cand.backdropUrl !== cand.posterUrl) s += 6;
-        if (cand.description && cand.description.length > 35) s += 12;
-        return s;
-      };
-      return scoreItem(b) - scoreItem(a);
-    })
-    .slice(0, 10)
-    .map((cand) => ({
-      ...cand,
-      posterUrl: cand.posterUrl?.trim().startsWith('//')
-        ? `https:${cand.posterUrl.trim()}`
-        : cand.posterUrl,
-      backdropUrl: cand.backdropUrl?.trim().startsWith('//')
-        ? `https:${cand.backdropUrl.trim()}`
-        : cand.backdropUrl,
-    }));
+  const promise = runSearch().finally(() => {
+    inFlightMetadataSearches.delete(cacheKey);
+  });
+  inFlightMetadataSearches.set(cacheKey, promise);
+  const results = await promise;
+  return results.map((entry) => ({
+    ...entry,
+    actors: entry.actors ? [...entry.actors] : undefined,
+  }));
 }

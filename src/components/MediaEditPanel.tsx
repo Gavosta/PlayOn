@@ -44,6 +44,7 @@ import {
 import {
   buildMediaEditTree,
   getMediaGenre,
+  isHostFolderItem,
   isSeriesForMediaEdit,
   type MediaEditSeriesNode,
 } from '../utils/mediaOrganization';
@@ -52,7 +53,7 @@ interface MediaEditPanelProps {
   catalog: MediaItem[];
   authToken: string | null;
   onMediaIndexed: () => Promise<void>;
-  onMediaUpdated: (updated: MediaItem) => void;
+  onMediaUpdated: (updated: MediaItem | MediaItem[]) => void;
   onMediaDeleted?: (deletedId: string) => void;
 }
 
@@ -121,6 +122,7 @@ function draftsEqual(a: DraftFields, b: DraftFields): boolean {
   return (
     a.title.trim() === b.title.trim() &&
     a.year.trim() === b.year.trim() &&
+    a.genre.trim() === b.genre.trim() &&
     a.category === b.category &&
     a.seriesName.trim() === b.seriesName.trim() &&
     a.seasonNumber.trim() === b.seasonNumber.trim() &&
@@ -623,9 +625,7 @@ export function MediaEditPanel({
   const applyServerUpdatedItems = useCallback(
     (primary: MediaItem, updatedItems?: MediaItem[]) => {
       const list = updatedItems && updatedItems.length > 0 ? updatedItems : [primary];
-      for (const entry of list) {
-        onMediaUpdated(entry);
-      }
+      onMediaUpdated(list.length === 1 ? list[0] : list);
     },
     [onMediaUpdated]
   );
@@ -651,8 +651,6 @@ export function MediaEditPanel({
       const payload: Record<string, unknown> = {
         title: applySeries ? targetItem.title : trimmedTitle,
         description: fields.description.trim(),
-        category: fields.category,
-        genre: fields.genre.trim(),
         year: validYear,
         posterUrl: fields.posterUrl.trim(),
         backdropUrl: fields.backdropUrl.trim(),
@@ -663,6 +661,10 @@ export function MediaEditPanel({
         collectionName: fields.collectionName.trim(),
         applyToSeries: applySeries,
       };
+      if (!isHostFolderItem(targetItem)) {
+        payload.category = fields.category;
+        payload.genre = fields.genre.trim();
+      }
 
       if (!applySeries) {
         if (fields.seasonNumber.trim() === '') {
@@ -703,6 +705,7 @@ export function MediaEditPanel({
           item?: MediaItem;
           updatedItems?: MediaItem[];
           sourceUpdated?: boolean;
+          sourceQueued?: boolean;
           moved?: boolean;
           error?: string;
         };
@@ -732,11 +735,17 @@ export function MediaEditPanel({
           setSaveMessage(
             data.sourceUpdated
               ? 'Métadonnées enregistrées dans le fichier média original.'
-              : applySeries
-                ? `Dossier série mis à jour (${data.updatedItems?.length || 1} épisode(s) synchronisé(s)).`
-                : data.moved
-                  ? 'Fichier original renommé et fiche enregistrée sur la source Windows (aucun doublon).'
-                  : 'Enregistré automatiquement sur la source Windows (aucun doublon).'
+              : data.sourceQueued
+                ? applySeries
+                  ? `Dossier série enregistré (${data.updatedItems?.length || 1} épisode(s)) — écriture des fichiers en arrière-plan.`
+                  : data.moved
+                    ? 'Fichier renommé et enregistré — mise à jour des métadonnées en arrière-plan.'
+                    : 'Enregistré — mise à jour du fichier source en arrière-plan.'
+                : applySeries
+                  ? `Dossier série mis à jour (${data.updatedItems?.length || 1} épisode(s) synchronisé(s)).`
+                  : data.moved
+                    ? 'Fichier original renommé et fiche enregistrée sur la source Windows (aucun doublon).'
+                    : 'Enregistré automatiquement sur la source Windows (aucun doublon).'
           );
         }
       } catch {
@@ -886,6 +895,7 @@ export function MediaEditPanel({
         item?: MediaItem;
         updatedItems?: MediaItem[];
         sourceUpdated?: boolean;
+        sourceQueued?: boolean;
         error?: string;
       };
       if (!res.ok || !data.item) {
@@ -907,7 +917,11 @@ export function MediaEditPanel({
           ? applySeries
             ? `Pochette intégrée aux fichiers sources de la série (${data.updatedItems?.length || 1} épisode(s)).`
             : 'Pochette intégrée au fichier média original.'
-          : 'Cover art enregistré dans le catalogue.'
+          : data.sourceQueued
+            ? applySeries
+              ? `Cover art enregistré — intégration aux ${data.updatedItems?.length || 1} épisode(s) en arrière-plan.`
+              : 'Cover art enregistré — intégration au fichier source en arrière-plan.'
+            : 'Cover art enregistré dans le catalogue.'
       );
     } catch {
       setSaveStatus('error');
@@ -1123,6 +1137,7 @@ export function MediaEditPanel({
         item?: MediaItem;
         updatedItems?: MediaItem[];
         sourceUpdated?: boolean;
+        sourceQueued?: boolean;
         error?: string;
       };
       if (!res.ok || !data.item) {
@@ -1142,7 +1157,11 @@ export function MediaEditPanel({
           ? applySeries
             ? `Fiche et pochette intégrées aux fichiers sources de la série (${data.updatedItems?.length || 1} épisode(s)).`
             : `Fiche et pochette intégrées au fichier média original depuis ${candidate.source}.`
-          : `Fiche appliquée depuis ${candidate.source} sur la source Windows.`
+          : data.sourceQueued
+            ? applySeries
+              ? `Fiche appliquée (${data.updatedItems?.length || 1} épisode(s)) — écriture des fichiers en arrière-plan.`
+              : `Fiche appliquée depuis ${candidate.source} — écriture du fichier source en arrière-plan.`
+            : `Fiche appliquée depuis ${candidate.source} sur la source Windows.`
       );
     } catch {
       setSaveStatus('error');
@@ -2315,16 +2334,17 @@ export function MediaEditPanel({
 
                   <div className="md:col-span-3 space-y-1.5">
                     <label htmlFor="me-category" className="block text-xs font-medium text-[#9AA3B2]">
-                      Catégorie
+                      Catégorie {isHostFolderItem(selectedMedia) ? '(Host)' : ''}
                     </label>
                     <select
                       id="me-category"
                       value={draft.category}
+                      disabled={isHostFolderItem(selectedMedia)}
                       onChange={(e) => {
                         updateDraftField('category', e.target.value as MediaCategory);
                         void flushAutoSave();
                       }}
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C] disabled:opacity-65 disabled:cursor-not-allowed"
                     >
                       {CATEGORIES.map((cat) => (
                         <option key={cat} value={cat}>

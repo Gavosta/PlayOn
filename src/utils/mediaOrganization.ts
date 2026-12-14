@@ -289,9 +289,18 @@ function setBoundedMemo<V>(map: Map<string, V>, key: string, value: V): void {
   map.set(key, value);
 }
 
+export function isHostFolderItem(
+  item: Pick<MediaItem, 'originType' | 'sourcePath' | 'sourceFolderId' | 'isSample'>
+): boolean {
+  if (item.isSample || item.originType === 'url') return false;
+  if (item.originType === 'host-folder' || Boolean(item.sourceFolderId)) return true;
+  return Boolean(item.sourcePath && item.originType !== 'upload');
+}
+
 export function extractDirectoryMediaContext(opts: {
   sourcePath?: string;
   rootFolderPath?: string;
+  sourceLabel?: string;
   title?: string;
   seriesName?: string;
   filename?: string;
@@ -301,7 +310,7 @@ export function extractDirectoryMediaContext(opts: {
     return { folderTrail: [] };
   }
 
-  const cacheKey = `${rawPath}|${opts.rootFolderPath || ''}|${opts.title || ''}|${opts.seriesName || ''}|${opts.filename || ''}`;
+  const cacheKey = `${rawPath}|${opts.rootFolderPath || ''}|${opts.sourceLabel || ''}|${opts.title || ''}|${opts.seriesName || ''}|${opts.filename || ''}`;
   const cached = dirContextMemo.get(cacheKey);
   if (cached) return cached;
 
@@ -313,6 +322,7 @@ export function extractDirectoryMediaContext(opts: {
   }
 
   let workingDirs = allDirs;
+  let usedRootScope = false;
   if (opts.rootFolderPath) {
     const rootNorm = opts.rootFolderPath.replace(/\\/g, '/').replace(/\/+$/, '').trim();
     const fullNorm = rawPath.replace(/\\/g, '/').trim();
@@ -328,6 +338,7 @@ export function extractDirectoryMediaContext(opts: {
       // If root itself is a category or genre folder (e.g. C:\playon\film or C:\playon\film\action), preserve it for context
       if (rootBase && isGenreOrCategoryDirectory(rootBase)) {
         workingDirs = [rootBase, ...relDirs];
+        usedRootScope = true;
       } else if (rootBase) {
         const rootContext = detectCategoryPrefixFromDirSegment(rootBase);
         if (rootContext) {
@@ -336,22 +347,20 @@ export function extractDirectoryMediaContext(opts: {
             ...(rootContext.genre ? [rootContext.genre] : []),
             ...relDirs,
           ];
+          usedRootScope = true;
         } else if (relDirs.length > 0) {
           workingDirs = relDirs;
+          usedRootScope = true;
         }
       } else if (relDirs.length > 0) {
         workingDirs = relDirs;
+        usedRootScope = true;
       }
     }
   }
 
   // Filter out technical / season wrapper dirs
   const cleanDirs = workingDirs.filter((seg) => !WRAPPER_DIR_REGEX.test(seg));
-  if (cleanDirs.length === 0) {
-    const empty = { folderTrail: [] };
-    setBoundedMemo(dirContextMemo, cacheKey, empty);
-    return empty;
-  }
 
   const normTitle = opts.title ? normalizeTitleForComparison(opts.title) : '';
   const normSeries = opts.seriesName ? normalizeTitleForComparison(opts.seriesName) : '';
@@ -399,66 +408,103 @@ export function extractDirectoryMediaContext(opts: {
     return false;
   };
 
-  // Find the deepest category marker (e.g., "film", "series", "documentaire", "musique")
-  let categoryIdx = -1;
-  let categoryFromPath: MediaCategory | undefined;
-  for (let i = 0; i < cleanDirs.length; i++) {
-    const detected = detectCategoryFromDirSegment(cleanDirs[i]);
-    if (detected) {
-      categoryIdx = i;
-      categoryFromPath = detected;
-    }
-  }
+  const resolveFromDirs = (dirs: string[]): DirectoryMediaContext => {
+    if (dirs.length === 0) return { folderTrail: [] };
 
-  // Case 1: Category marker found (e.g. /c:/playon/film/action/titre du film/video.mp4)
-  if (categoryIdx >= 0) {
-    const afterCategory = cleanDirs.slice(categoryIdx + 1);
-    const meaningfulAfter = afterCategory.filter((seg, idx) => {
-      if (idx === afterCategory.length - 1 && isOwnTitleFolder(seg)) return false;
+    // Find the deepest category marker (e.g., "film", "series", "documentaire", "musique")
+    let categoryIdx = -1;
+    let categoryFromPath: MediaCategory | undefined;
+    for (let i = 0; i < dirs.length; i++) {
+      const detected = detectCategoryFromDirSegment(dirs[i]);
+      if (detected) {
+        categoryIdx = i;
+        categoryFromPath = detected;
+      }
+    }
+
+    // Case 1: Category marker found (e.g. /c:/playon/film/action/titre du film/video.mp4)
+    if (categoryIdx >= 0) {
+      const afterCategory = dirs.slice(categoryIdx + 1);
+      const meaningfulAfter = afterCategory.filter((seg, idx) => {
+        if (idx === afterCategory.length - 1 && isOwnTitleFolder(seg)) return false;
+        return true;
+      });
+
+      const genreSegment = meaningfulAfter[0];
+      const genre = genreSegment ? formatGenreLabel(genreSegment) : undefined;
+      const trail = [dirs[categoryIdx], ...meaningfulAfter].filter(Boolean);
+      return { categoryFromPath, genre: genre || undefined, folderTrail: trail };
+    }
+
+    // Case 2: No explicit category folder in path — strip generic roots (playon, users, media, ...)
+    const nonGenericDirs = dirs.filter(
+      (seg) => !GENERIC_ROOT_CONTAINERS.has(normalizeDirectoryToken(seg))
+    );
+    const candidates = nonGenericDirs.filter((seg, idx) => {
+      if (idx === nonGenericDirs.length - 1 && isOwnTitleFolder(seg)) return false;
       return true;
     });
 
-    const genreSegment = meaningfulAfter[0];
-    const genre = genreSegment ? formatGenreLabel(genreSegment) : undefined;
-    const trail = [cleanDirs[categoryIdx], ...meaningfulAfter].filter(Boolean);
-    const res = { categoryFromPath, genre: genre || undefined, folderTrail: trail };
-    setBoundedMemo(dirContextMemo, cacheKey, res);
-    return res;
+    if (candidates.length > 0) {
+      const normSourceLabel = opts.sourceLabel ? normalizeDirectoryToken(opts.sourceLabel) : '';
+      const scopedCandidates =
+        candidates.length > 1 &&
+        normSourceLabel &&
+        normalizeDirectoryToken(candidates[0]) === normSourceLabel &&
+        !isKnownGenreSegment(candidates[0])
+          ? candidates.slice(1)
+          : candidates;
+
+      // Prefer an explicitly recognized genre folder if present, otherwise take the primary subfolder
+      const knownGenre = scopedCandidates.find((seg) => isKnownGenreSegment(seg));
+      const chosen = knownGenre || scopedCandidates[0];
+      const genre = chosen ? formatGenreLabel(chosen) : undefined;
+      return { genre: genre || undefined, folderTrail: scopedCandidates };
+    }
+
+    return { folderTrail: [] };
+  };
+
+  let res = resolveFromDirs(cleanDirs);
+  if (usedRootScope && !res.categoryFromPath && !res.genre) {
+    const cleanAllDirs = allDirs.filter((seg) => !WRAPPER_DIR_REGEX.test(seg));
+    const hasCategoryInFullPath = cleanAllDirs.some((seg) => Boolean(detectCategoryFromDirSegment(seg)));
+    if (hasCategoryInFullPath) {
+      res = resolveFromDirs(cleanAllDirs);
+    }
   }
 
-  // Case 2: No explicit category folder in path — strip generic roots (playon, users, media, ...)
-  const nonGenericDirs = cleanDirs.filter((seg) => !GENERIC_ROOT_CONTAINERS.has(normalizeDirectoryToken(seg)));
-  const candidates = nonGenericDirs.filter((seg, idx) => {
-    if (idx === nonGenericDirs.length - 1 && isOwnTitleFolder(seg)) return false;
-    return true;
-  });
-
-  if (candidates.length > 0) {
-    // Prefer an explicitly recognized genre folder if present, otherwise take the primary subfolder
-    const knownGenre = candidates.find((seg) => isKnownGenreSegment(seg));
-    const chosen = knownGenre || candidates[0];
-    const genre = chosen ? formatGenreLabel(chosen) : undefined;
-    const res = { genre: genre || undefined, folderTrail: candidates };
-    setBoundedMemo(dirContextMemo, cacheKey, res);
-    return res;
-  }
-
-  const empty = { folderTrail: [] };
-  setBoundedMemo(dirContextMemo, cacheKey, empty);
-  return empty;
+  setBoundedMemo(dirContextMemo, cacheKey, res);
+  return res;
 }
 
-export function getMediaGenre(item: Pick<MediaItem, 'genre' | 'sourcePath' | 'title' | 'seriesName' | 'filename'>): string {
-  const cacheKey = `${item.genre || ''}|${item.sourcePath || ''}|${item.title || ''}|${item.seriesName || ''}|${item.filename || ''}`;
+export function getMediaGenre(
+  item: Pick<
+    MediaItem,
+    'genre' | 'sourcePath' | 'sourceFolderId' | 'sourceLabel' | 'originType' | 'isSample' | 'title' | 'seriesName' | 'filename'
+  >
+): string {
+  const hostItem = isHostFolderItem(item);
+  const cacheKey = `${hostItem ? '1' : '0'}|${item.genre || ''}|${item.sourcePath || ''}|${item.sourceLabel || ''}|${item.title || ''}|${item.seriesName || ''}|${item.filename || ''}`;
   const cached = mediaGenreMemo.get(cacheKey);
   if (cached !== undefined) return cached;
 
   let result = '';
-  if (item.genre && item.genre.trim()) {
+  if (hostItem && item.sourcePath) {
+    const ctx = extractDirectoryMediaContext({
+      sourcePath: item.sourcePath,
+      sourceLabel: item.sourceLabel,
+      title: item.title,
+      seriesName: item.seriesName,
+      filename: item.filename,
+    });
+    result = ctx.genre || '';
+  } else if (item.genre && item.genre.trim()) {
     result = formatGenreLabel(item.genre);
   } else {
     const ctx = extractDirectoryMediaContext({
       sourcePath: item.sourcePath,
+      sourceLabel: item.sourceLabel,
       title: item.title,
       seriesName: item.seriesName,
       filename: item.filename,
@@ -1574,7 +1620,10 @@ export interface LibraryShelf {
 }
 
 export function getPrimaryShelfGenre(
-  item: Pick<MediaItem, 'genre' | 'sourcePath' | 'title' | 'seriesName' | 'filename' | 'category'>
+  item: Pick<
+    MediaItem,
+    'genre' | 'sourcePath' | 'sourceFolderId' | 'sourceLabel' | 'originType' | 'isSample' | 'title' | 'seriesName' | 'filename' | 'category'
+  >
 ): string {
   let raw = getMediaGenre(item);
   if (!raw) return '';

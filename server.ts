@@ -159,6 +159,7 @@ import {
   extractDirectoryMediaContext,
   extractSeriesBaseName,
   formatGenreLabel,
+  isHostFolderItem,
   isSeriesForMediaEdit,
   normalizeSeriesKey,
 } from './src/utils/mediaOrganization.ts';
@@ -620,6 +621,85 @@ function buildInitialCatalog(): MediaItem[] {
   return [];
 }
 
+function findMatchingHostFolder(
+  sourcePath: string | undefined,
+  sourceFolderId: string | undefined,
+  folders: HostFolderEntry[]
+): HostFolderEntry | undefined {
+  if (sourcePath) {
+    const resolved = path.resolve(sourcePath);
+    const byPath = folders
+      .filter((f) => isPathInsideDir(resolved, f.path))
+      .sort((a, b) => path.resolve(b.path).length - path.resolve(a.path).length)[0];
+    if (byPath) return byPath;
+  }
+  if (sourceFolderId) {
+    return folders.find((f) => f.id === sourceFolderId);
+  }
+  return undefined;
+}
+
+function resolveHostFolderClassification(
+  item: Pick<
+    MediaItem,
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'category'
+    | 'genre'
+    | 'mediaKind'
+    | 'title'
+    | 'seriesName'
+    | 'filename'
+    | 'seasonNumber'
+    | 'episodeNumber'
+  >,
+  folders: HostFolderEntry[]
+): { category: MediaCategory; genre: string | undefined } {
+  if (!item.sourcePath) {
+    const fallbackFolder = findMatchingHostFolder(undefined, item.sourceFolderId, folders);
+    return {
+      category: fallbackFolder?.defaultCategory || item.category,
+      genre: undefined,
+    };
+  }
+  const resolvedFile = path.resolve(item.sourcePath);
+  const matchedFolder = findMatchingHostFolder(resolvedFile, item.sourceFolderId, folders);
+  if (matchedFolder) {
+    const resolvedRoot = path.resolve(matchedFolder.path);
+    const parsed = parseMediaFromPath(
+      resolvedFile,
+      resolvedRoot,
+      matchedFolder.defaultCategory,
+      item.mediaKind || 'video',
+      item.seasonNumber || item.episodeNumber ? 2 : 1
+    );
+    const dirCtx = extractDirectoryMediaContext({
+      sourcePath: resolvedFile,
+      rootFolderPath: resolvedRoot,
+      sourceLabel: matchedFolder.label || item.sourceLabel,
+      title: item.title,
+      seriesName: item.seriesName,
+      filename: item.filename,
+    });
+    return {
+      category: parsed.detectedCategory || matchedFolder.defaultCategory,
+      genre: dirCtx.genre || parsed.detectedGenre || undefined,
+    };
+  }
+  const dirCtx = extractDirectoryMediaContext({
+    sourcePath: resolvedFile,
+    sourceLabel: item.sourceLabel,
+    title: item.title,
+    seriesName: item.seriesName,
+    filename: item.filename,
+  });
+  return {
+    category: dirCtx.categoryFromPath || item.category,
+    genre: dirCtx.genre || undefined,
+  };
+}
+
 let catalogCache: { mtimeMs: number; size: number; items: MediaItem[] } | null = null;
 
 function readCatalog(): MediaItem[] {
@@ -637,6 +717,7 @@ function readCatalog(): MediaItem[] {
     const raw = fs.readFileSync(CATALOG_PATH, 'utf8');
     const parsed = JSON.parse(raw) as MediaItem[];
     if (!Array.isArray(parsed)) return [];
+    const hostFolders = readHostFolders();
     let modified = false;
     const cleaned = parsed
       .filter((item) => {
@@ -658,15 +739,30 @@ function readCatalog(): MediaItem[] {
           (item.sourcePath
             ? path.basename(path.dirname(item.sourcePath)) || 'Dossier hôte'
             : 'Import manuel');
-        const derivedGenre =
-          !item.genre && item.sourcePath
-            ? extractDirectoryMediaContext({
-                sourcePath: item.sourcePath,
-                title: item.title,
-                seriesName: item.seriesName,
-                filename: item.filename,
-              }).genre
-            : item.genre;
+        let nextCategory = item.category;
+        let nextGenre: string | undefined = item.genre;
+        if (isHostFolderItem({ ...item, originType })) {
+          const hostClass = resolveHostFolderClassification(
+            { ...item, sourceLabel },
+            hostFolders
+          );
+          if (hostClass.category !== item.category || (hostClass.genre || undefined) !== (item.genre || undefined)) {
+            modified = true;
+          }
+          nextCategory = hostClass.category;
+          nextGenre = hostClass.genre;
+        } else {
+          nextGenre =
+            !item.genre && item.sourcePath
+              ? extractDirectoryMediaContext({
+                  sourcePath: item.sourcePath,
+                  sourceLabel,
+                  title: item.title,
+                  seriesName: item.seriesName,
+                  filename: item.filename,
+                }).genre
+              : item.genre;
+        }
         const normalizedPoster = item.posterUrl
           ? normalizeExternalImageUrl(item.posterUrl)
           : item.posterUrl;
@@ -680,7 +776,8 @@ function readCatalog(): MediaItem[] {
           ...item,
           posterUrl: normalizedPoster,
           backdropUrl: normalizedBackdrop,
-          genre: derivedGenre || undefined,
+          category: nextCategory,
+          genre: nextGenre || undefined,
           mediaKind: item.mediaKind || 'video',
           originType,
           sourceLabel,
@@ -922,12 +1019,17 @@ async function dispatchCatalogNotifications(newItems: MediaItem[]): Promise<void
   await Promise.all(deliveryJobs);
 }
 
-function writeCatalog(items: MediaItem[]): void {
-  const previousIds = fs.existsSync(CATALOG_PATH)
-    ? new Set(readCatalog().map((item) => item.id))
-    : new Set<string>();
-  bumpCatalogRevision();
-  fs.writeFileSync(CATALOG_PATH, JSON.stringify(items, null, 2), 'utf8');
+function writeCatalog(
+  items: MediaItem[],
+  opts?: { skipWarmup?: boolean; warmCoverUrls?: string[]; silentRevision?: boolean }
+): void {
+  const previousIds = catalogCache
+    ? new Set(catalogCache.items.map((item) => item.id))
+    : fs.existsSync(CATALOG_PATH)
+      ? new Set(readCatalog().map((item) => item.id))
+      : new Set<string>();
+  if (!opts?.silentRevision) bumpCatalogRevision();
+  fs.writeFileSync(CATALOG_PATH, JSON.stringify(items), 'utf8');
   try {
     const stat = fs.statSync(CATALOG_PATH);
     catalogCache = {
@@ -944,7 +1046,17 @@ function writeCatalog(items: MediaItem[]): void {
       console.error('[Notifications] Unable to create library notifications:', error);
     });
   }
-  scheduleCoverCacheWarmup(COVERS_DIR, items);
+  if (opts?.warmCoverUrls && opts.warmCoverUrls.length > 0) {
+    const seen = new Set<string>();
+    for (const rawUrl of opts.warmCoverUrls) {
+      const clean = rawUrl.trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      void warmSingleCoverThumb(COVERS_DIR, clean).catch(() => {});
+    }
+  } else if (!opts?.skipWarmup) {
+    scheduleCoverCacheWarmup(COVERS_DIR, items);
+  }
 }
 
 function readHostFolders(): HostFolderEntry[] {
@@ -2093,9 +2205,152 @@ async function applySourceMediaEdits(
   });
   for (const update of updates) {
     const item = updatedItemsByPath.get(update.filePath);
-    if (item) item.sizeBytes = fs.statSync(update.filePath).size;
+    if (item) {
+      try {
+        item.sizeBytes = fs.statSync(update.filePath).size;
+      } catch {
+        // Keep previous size
+      }
+    }
   }
   return true;
+}
+
+interface QueuedSourceMediaEdit {
+  before: MediaItem;
+  after: MediaItem;
+  folders: HostFolderEntry[];
+}
+
+const pendingSourceMediaEdits = new Map<string, QueuedSourceMediaEdit>();
+let sourceMediaEditTimer: ReturnType<typeof setTimeout> | null = null;
+let sourceMediaEditRunning = false;
+const SOURCE_EDIT_COALESCE_MS = 750;
+
+function armSourceMediaEditTimer(delayMs = SOURCE_EDIT_COALESCE_MS): void {
+  if (sourceMediaEditTimer) clearTimeout(sourceMediaEditTimer);
+  sourceMediaEditTimer = setTimeout(() => {
+    sourceMediaEditTimer = null;
+    void flushPendingSourceMediaEdits();
+  }, delayMs);
+  sourceMediaEditTimer.unref?.();
+}
+
+async function applyQueuedSourceBatchWithFallback(
+  batch: QueuedSourceMediaEdit[],
+  folders: HostFolderEntry[]
+): Promise<boolean> {
+  const pairs = batch.map(({ before, after }) => ({ before, after }));
+  try {
+    return await applySourceMediaEdits(pairs, folders);
+  } catch (error) {
+    if (isCoverEmbeddingRecoverableError(error)) {
+      try {
+        return await applySourceMediaEdits(
+          pairs.map(({ before, after }) => ({
+            before: { ...before, posterUrl: after.posterUrl },
+            after,
+          })),
+          folders
+        );
+      } catch {
+        // Fall through to per-item fallback if multiple items were batched
+      }
+    }
+    if (batch.length <= 1) {
+      console.warn('[PlayOn] Background source metadata update skipped:', error);
+      return false;
+    }
+    let anyUpdated = false;
+    for (const single of batch) {
+      const ok = await applyQueuedSourceBatchWithFallback([single], single.folders || folders);
+      if (ok) anyUpdated = true;
+    }
+    return anyUpdated;
+  }
+}
+
+async function flushPendingSourceMediaEdits(): Promise<void> {
+  if (sourceMediaEditRunning) {
+    if (pendingSourceMediaEdits.size > 0) armSourceMediaEditTimer(500);
+    return;
+  }
+  if (pendingSourceMediaEdits.size === 0) return;
+
+  const batch = Array.from(pendingSourceMediaEdits.values());
+  pendingSourceMediaEdits.clear();
+  sourceMediaEditRunning = true;
+
+  try {
+    const folders = readHostFolders();
+    const updated = await applyQueuedSourceBatchWithFallback(batch, folders);
+    if (updated) {
+      const sizeById = new Map<string, number>();
+      for (const entry of batch) {
+        if (typeof entry.after.sizeBytes === 'number' && entry.after.sizeBytes > 0) {
+          sizeById.set(entry.after.id, entry.after.sizeBytes);
+        }
+      }
+      if (sizeById.size > 0) {
+        const latestCatalog = readCatalog();
+        let catalogChanged = false;
+        const nextCatalog = latestCatalog.map((item) => {
+          const nextSize = sizeById.get(item.id);
+          if (nextSize && item.sizeBytes !== nextSize) {
+            catalogChanged = true;
+            return { ...item, sizeBytes: nextSize };
+          }
+          return item;
+        });
+        if (catalogChanged) {
+          writeCatalog(nextCatalog, { skipWarmup: true, silentRevision: true });
+        }
+      }
+    }
+  } catch (error) {
+    console.warn('[PlayOn] Background source metadata flush failed:', error);
+  } finally {
+    sourceMediaEditRunning = false;
+    if (pendingSourceMediaEdits.size > 0) {
+      armSourceMediaEditTimer(300);
+    }
+  }
+}
+
+function scheduleSourceMediaEdits(
+  changes: Array<{ before: MediaItem; after: MediaItem }>,
+  folders: HostFolderEntry[]
+): boolean {
+  if (!getFfmpegBinaryPath()) return false;
+  let queuedForCall = false;
+
+  for (const { before, after } of changes) {
+    if (after.isSample || after.originType === 'url') continue;
+    const existing = pendingSourceMediaEdits.get(after.id);
+    const baseline = existing ? existing.before : before;
+    const tags = buildSourceMediaTags(baseline, after);
+    const coverChanged = baseline.posterUrl !== after.posterUrl;
+
+    if (Object.keys(tags).length === 0 && !coverChanged) {
+      pendingSourceMediaEdits.delete(after.id);
+      continue;
+    }
+
+    const filePath = resolveMediaFilePath(after, folders);
+    if (!filePath) continue;
+
+    pendingSourceMediaEdits.set(after.id, {
+      before: { ...baseline },
+      after: { ...after },
+      folders,
+    });
+    queuedForCall = true;
+  }
+
+  if (pendingSourceMediaEdits.size > 0) {
+    armSourceMediaEditTimer();
+  }
+  return queuedForCall;
 }
 
 function sanitizeEditableFilename(
@@ -2329,9 +2584,22 @@ async function applyMetadataCandidateToItem(
       ? chosen.description
       : item.description;
 
-  const nextGenre = opts?.forceReplaceMetadata
-    ? chosen.genre || item.genre
-    : item.genre || chosen.genre;
+  const isHostSource = isHostFolderItem(item);
+  const hostClass = isHostSource
+    ? resolveHostFolderClassification(item, readHostFolders())
+    : null;
+
+  const nextGenre = hostClass
+    ? hostClass.genre
+    : opts?.forceReplaceMetadata
+      ? chosen.genre || item.genre
+      : item.genre || chosen.genre;
+
+  const nextCategory = hostClass
+    ? hostClass.category
+    : keepTitle
+      ? item.category
+      : chosen.category || item.category;
 
   const nextCollectionName = opts?.forceReplaceMetadata
     ? chosen.collectionName || item.collectionName
@@ -2350,7 +2618,7 @@ async function applyMetadataCandidateToItem(
     title: keepTitle ? item.title : chosen.title || item.title,
     year: nextYear,
     releaseDate: nextReleaseDate,
-    category: keepTitle ? item.category : chosen.category || item.category,
+    category: nextCategory,
     genre: nextGenre,
     collectionName: nextCollectionName,
     description: nextDescription,
@@ -2445,46 +2713,49 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
           existingMatch.originType = 'host-folder';
           itemUpdated = true;
         }
-        if (
-          existingMatch.mediaKind === 'video' &&
-          existingMatch.metadataSource !== 'Manuel' &&
-          existingMatch.metadataSource !== 'Upload local'
-        ) {
+        if (existingMatch.mediaKind === 'video') {
           const nextCategory = parsed.detectedCategory || existingMatch.category;
-          const nextSeriesName =
-            parsed.seriesName || (nextCategory === 'Film' ? undefined : existingMatch.seriesName);
-          const nextSeasonNumber =
-            parsed.seasonNumber ??
-            (nextCategory === 'Film' ? undefined : existingMatch.seasonNumber);
-          const nextEpisodeNumber =
-            parsed.episodeNumber ??
-            (nextCategory === 'Film' ? undefined : existingMatch.episodeNumber);
           if (existingMatch.category !== nextCategory) {
             existingMatch.category = nextCategory;
             itemUpdated = true;
           }
-          if (existingMatch.seriesName !== nextSeriesName) {
-            existingMatch.seriesName = nextSeriesName;
-            itemUpdated = true;
-          }
-          if (existingMatch.seasonNumber !== nextSeasonNumber) {
-            existingMatch.seasonNumber = nextSeasonNumber;
-            itemUpdated = true;
-          }
-          if (existingMatch.episodeNumber !== nextEpisodeNumber) {
-            existingMatch.episodeNumber = nextEpisodeNumber;
-            itemUpdated = true;
+          if (
+            existingMatch.metadataSource !== 'Manuel' &&
+            existingMatch.metadataSource !== 'Upload local'
+          ) {
+            const nextSeriesName =
+              parsed.seriesName || (nextCategory === 'Film' ? undefined : existingMatch.seriesName);
+            const nextSeasonNumber =
+              parsed.seasonNumber ??
+              (nextCategory === 'Film' ? undefined : existingMatch.seasonNumber);
+            const nextEpisodeNumber =
+              parsed.episodeNumber ??
+              (nextCategory === 'Film' ? undefined : existingMatch.episodeNumber);
+            if (existingMatch.seriesName !== nextSeriesName) {
+              existingMatch.seriesName = nextSeriesName;
+              itemUpdated = true;
+            }
+            if (existingMatch.seasonNumber !== nextSeasonNumber) {
+              existingMatch.seasonNumber = nextSeasonNumber;
+              itemUpdated = true;
+            }
+            if (existingMatch.episodeNumber !== nextEpisodeNumber) {
+              existingMatch.episodeNumber = nextEpisodeNumber;
+              itemUpdated = true;
+            }
           }
         }
         const dirCtx = extractDirectoryMediaContext({
           sourcePath: fullFilePath,
           rootFolderPath: resolvedDir,
+          sourceLabel: folder.label,
           title: existingMatch.title,
           seriesName: existingMatch.seriesName,
           filename: existingMatch.filename,
         });
-        if (dirCtx.genre && existingMatch.genre !== dirCtx.genre) {
-          existingMatch.genre = dirCtx.genre;
+        const expectedHostGenre = dirCtx.genre || parsed.detectedGenre || undefined;
+        if ((existingMatch.genre || undefined) !== expectedHostGenre) {
+          existingMatch.genre = expectedHostGenre;
           itemUpdated = true;
         }
         if (itemUpdated) updatedCount += 1;
@@ -2570,8 +2841,9 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
       if (c.originType === 'url' || c.isSample) return false;
       if (isManualMetadataLocked(c)) return false;
       const needsArtwork = !c.posterUrl || !c.backdropUrl;
+      const needsGenreMetadata = !isHostFolderItem(c) && !c.genre;
       const needsMetadata =
-        isPlaceholderDescription(c.description) || !c.genre || !c.actors?.length;
+        isPlaceholderDescription(c.description) || needsGenreMetadata || !c.actors?.length;
       const needsCurrentYearReleaseDate =
         c.category === 'Film' && c.year === currentYear && !c.releaseDate;
       if (!needsArtwork && !needsMetadata && !needsCurrentYearReleaseDate) return false;
@@ -6903,7 +7175,7 @@ async function startServer() {
         !c.posterUrl ||
         !c.backdropUrl ||
         isPlaceholderDescription(c.description) ||
-        !c.genre ||
+        (!isHostFolderItem(c) && !c.genre) ||
         !c.actors?.length ||
         (c.category === 'Film' && c.year === currentYear && !c.releaseDate)
       );
@@ -7041,17 +7313,23 @@ async function startServer() {
     catalog[index] = updated;
     const updatedItems: MediaItem[] = [updated];
 
+    const hostFoldersForEnrich = readHostFolders();
     for (const idx of siblingIndices) {
       if (idx === index) continue;
       const sibling = catalog[idx];
       if (sibling.posterUrl) oldUrls.add(sibling.posterUrl);
       if (sibling.backdropUrl) oldUrls.add(sibling.backdropUrl);
+      const siblingIsHost = isHostFolderItem(sibling);
+      const siblingHostClass = siblingIsHost
+        ? resolveHostFolderClassification(sibling, hostFoldersForEnrich)
+        : null;
       const nextSibling: MediaItem = {
         ...sibling,
         posterUrl: updated.posterUrl || sibling.posterUrl,
         backdropUrl: updated.backdropUrl || sibling.backdropUrl,
         seriesName: resolvedSeriesName || sibling.seriesName,
-        genre: updated.genre || sibling.genre,
+        category: siblingHostClass ? siblingHostClass.category : sibling.category,
+        genre: siblingHostClass ? siblingHostClass.genre : updated.genre || sibling.genre,
         collectionName: updated.collectionName || sibling.collectionName,
         description: updated.description || sibling.description,
         year: sibling.year || updated.year,
@@ -7063,47 +7341,26 @@ async function startServer() {
       updatedItems.push(nextSibling);
     }
 
-    let sourceUpdated = false;
-    let sourceWarning: string | undefined;
-    try {
-      sourceUpdated = await applySourceMediaEdits(
-        updatedItems.map((item) => ({
-          before: sourceBeforeById.get(item.id) || item,
-          after: item,
-        })),
-        readHostFolders()
-      );
-    } catch (error) {
-      if (!isCoverEmbeddingRecoverableError(error)) {
-        res.status(500).json({
-          error: error instanceof Error ? error.message : 'Impossible de modifier le fichier source.',
-        });
-        return;
-      }
-      sourceWarning = error instanceof Error ? error.message : undefined;
-      // Retry text metadata tags without forcing embedded cover artwork if container rejected artwork
-      try {
-        sourceUpdated = await applySourceMediaEdits(
-          updatedItems.map((item) => {
-            const before = sourceBeforeById.get(item.id) || item;
-            return {
-              before: { ...before, posterUrl: item.posterUrl },
-              after: item,
-            };
-          }),
-          readHostFolders()
-        );
-      } catch {
-        sourceUpdated = false;
-      }
-    }
+    const sourceChanges = updatedItems.map((item) => ({
+      before: sourceBeforeById.get(item.id) || item,
+      after: item,
+    }));
+    const sourceQueued = scheduleSourceMediaEdits(sourceChanges, hostFoldersForEnrich);
 
     for (const oldUrl of oldUrls) {
       cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
     }
 
-    writeCatalog(catalog);
-    res.json({ item: updated, updatedItems, sourceUpdated, sourceWarning });
+    const warmCoverUrls = [updated.posterUrl, updated.backdropUrl].filter(
+      (u): u is string => typeof u === 'string' && u.trim().length > 0
+    );
+    writeCatalog(catalog, { skipWarmup: true, warmCoverUrls });
+    res.json({
+      item: updated,
+      updatedItems,
+      sourceUpdated: false,
+      sourceQueued,
+    });
   });
 
   // List allowed target directories for in-place original file editing (Admin only)
@@ -7478,13 +7735,24 @@ async function startServer() {
         filename: path.basename(newAbs),
       });
       if (matchedFolder) {
+        const movedHostClass = resolveHostFolderClassification(
+          {
+            ...item,
+            sourcePath: newAbs,
+            sourceFolderId: matchedFolder.id,
+            sourceLabel: matchedFolder.label,
+            filename: path.basename(newAbs),
+          },
+          folders
+        );
         return {
           ...item,
           filename: path.basename(newAbs),
           sourcePath: newAbs,
           sourceFolderId: matchedFolder.id,
           sourceLabel: matchedFolder.label,
-          genre: movedContext.genre || item.genre,
+          category: movedHostClass.category,
+          genre: movedHostClass.genre,
           originType: 'host-folder' as const,
         };
       }
@@ -7781,9 +8049,31 @@ async function startServer() {
         ? body.description.trim().slice(0, 800)
         : current.description;
 
-    const nextCategory = ALLOWED_CATEGORIES.includes(body.category)
-      ? (body.category as MediaCategory)
-      : current.category;
+    const isHostSourceAfterEdit = isHostFolderItem({
+      ...current,
+      originType: nextOriginType,
+      sourcePath: nextSourcePath,
+      sourceFolderId: nextSourceFolderId,
+    });
+    const hostEditClass = isHostSourceAfterEdit
+      ? resolveHostFolderClassification(
+          {
+            ...current,
+            title: nextTitle,
+            filename: nextFilename,
+            sourcePath: nextSourcePath,
+            sourceFolderId: nextSourceFolderId,
+            sourceLabel: nextSourceLabel,
+          },
+          folders
+        )
+      : null;
+
+    const nextCategory = hostEditClass
+      ? hostEditClass.category
+      : ALLOWED_CATEGORIES.includes(body.category)
+        ? (body.category as MediaCategory)
+        : current.category;
 
     const parsedYear = Number(body.year);
     const nextYear =
@@ -7828,8 +8118,9 @@ async function startServer() {
         ? body.backdropUrl.trim().slice(0, 2048) || undefined
         : current.backdropUrl;
 
-    const requestedGenre =
-      typeof body.genre === 'string'
+    const requestedGenre = hostEditClass
+      ? hostEditClass.genre
+      : typeof body.genre === 'string'
         ? formatGenreLabel(body.genre.trim().slice(0, 60)) || undefined
         : fileMoved && nextSourcePath
           ? extractDirectoryMediaContext({
@@ -7933,14 +8224,22 @@ async function startServer() {
         if (nextBackdropUrl !== sibling.backdropUrl && sibling.backdropUrl) {
           oldCoverUrls.add(sibling.backdropUrl);
         }
+        const siblingIsHost = isHostFolderItem(sibling);
+        const siblingHostClass = siblingIsHost
+          ? resolveHostFolderClassification(sibling, folders)
+          : null;
         const updatedSibling: MediaItem = {
           ...sibling,
           posterUrl: nextPosterUrl,
           backdropUrl: nextBackdropUrl,
           seriesName: nextSeriesName,
           collectionName: nextCollectionName,
-          category: nextCategory,
-          genre: typeof body.genre === 'string' ? requestedGenre : sibling.genre,
+          category: siblingHostClass ? siblingHostClass.category : nextCategory,
+          genre: siblingHostClass
+            ? siblingHostClass.genre
+            : typeof body.genre === 'string'
+              ? requestedGenre
+              : sibling.genre,
           year: propagateYear ? nextYear : sibling.year,
           description:
             typeof body.description === 'string' ? nextDescription : sibling.description,
@@ -7952,66 +8251,31 @@ async function startServer() {
       }
     }
 
-    let sourceUpdated = false;
-    let sourceWarning: string | undefined;
-    try {
-      sourceUpdated = await applySourceMediaEdits(
-        updatedItems.map((item) => ({
-          before: sourceBeforeById.get(item.id) || item,
-          after: item,
-        })),
-        folders
-      );
-    } catch (error) {
-      if (isCoverEmbeddingRecoverableError(error) && !fileMoved) {
-        sourceWarning = error instanceof Error ? error.message : undefined;
-        try {
-          sourceUpdated = await applySourceMediaEdits(
-            updatedItems.map((item) => {
-              const before = sourceBeforeById.get(item.id) || item;
-              return {
-                before: { ...before, posterUrl: item.posterUrl },
-                after: item,
-              };
-            }),
-            folders
-          );
-        } catch {
-          sourceUpdated = false;
-        }
-      } else {
-        let sourceError =
-          error instanceof Error ? error.message : 'Impossible de modifier le fichier source.';
-        if (fileMoved && existingFilePath) {
-          const movedPath = resolveMediaFilePath(updated, folders);
-          if (movedPath && movedPath !== existingFilePath) {
-            try {
-              moveFileInPlace(movedPath, existingFilePath);
-            } catch (rollbackError) {
-              sourceError += ` Le renommage du fichier n’a pas pu être annulé : ${
-                rollbackError instanceof Error ? rollbackError.message : 'erreur système'
-              }`;
-            }
-          }
-        }
-        res.status(500).json({
-          error: sourceError,
-        });
-        return;
-      }
-    }
+    const sourceChanges = updatedItems.map((item) => ({
+      before: sourceBeforeById.get(item.id) || item,
+      after: item,
+    }));
+    const sourceQueued = scheduleSourceMediaEdits(sourceChanges, folders);
 
     for (const oldUrl of oldCoverUrls) {
       cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
     }
 
-    writeCatalog(catalog);
+    const changedArtworkUrls: string[] = [];
+    if (nextPosterUrl && nextPosterUrl !== current.posterUrl) changedArtworkUrls.push(nextPosterUrl);
+    if (nextBackdropUrl && nextBackdropUrl !== current.backdropUrl) {
+      changedArtworkUrls.push(nextBackdropUrl);
+    }
+    writeCatalog(catalog, {
+      skipWarmup: true,
+      warmCoverUrls: changedArtworkUrls.length > 0 ? changedArtworkUrls : undefined,
+    });
     const resolvedAfter = resolveMediaFilePath(updated, folders);
     res.json({
       item: updated,
       updatedItems,
-      sourceUpdated,
-      sourceWarning,
+      sourceUpdated: false,
+      sourceQueued,
       moved: fileMoved,
       currentDirectory: resolvedAfter ? path.dirname(resolvedAfter) : UPLOADS_DIR,
     });
@@ -8081,30 +8345,25 @@ async function startServer() {
           after: { ...before, posterUrl: nextUrl, metadataSource: 'Upload local' },
         };
       });
-      let sourceUpdated = false;
-      let sourceWarning: string | undefined;
-      try {
-        sourceUpdated = await applySourceMediaEdits(sourceChanges, readHostFolders());
-      } catch (error) {
-        sourceUpdated = false;
-        sourceWarning =
-          error instanceof Error
-            ? error.message
-            : 'Pochette enregistrée dans le catalogue sans modification du fichier source.';
-      }
       const updatedItems = sourceChanges.map(({ after }) => after);
       for (const { after } of sourceChanges) {
         const idx = catalog.findIndex((entry) => entry.id === after.id);
         if (idx >= 0) catalog[idx] = after;
       }
 
+      const sourceQueued = scheduleSourceMediaEdits(sourceChanges, readHostFolders());
+
       for (const oldUrl of oldUrls) {
         cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
       }
 
-      writeCatalog(catalog);
-      void warmSingleCoverThumb(COVERS_DIR, nextUrl).catch(() => {});
-      res.json({ item: catalog[index], updatedItems, sourceUpdated, sourceWarning });
+      writeCatalog(catalog, { skipWarmup: true, warmCoverUrls: [nextUrl] });
+      res.json({
+        item: catalog[index],
+        updatedItems,
+        sourceUpdated: false,
+        sourceQueued,
+      });
     }
   );
 
@@ -8186,8 +8445,7 @@ async function startServer() {
         cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
       }
 
-      writeCatalog(catalog);
-      void warmSingleCoverThumb(COVERS_DIR, nextUrl).catch(() => {});
+      writeCatalog(catalog, { skipWarmup: true, warmCoverUrls: [nextUrl] });
       res.json({ item: catalog[index], updatedItems });
     }
   );

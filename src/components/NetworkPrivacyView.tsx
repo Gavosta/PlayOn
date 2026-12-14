@@ -129,7 +129,7 @@ interface NetworkPrivacyViewProps {
   onSaveNetwork: (patch: Partial<NetworkStatus>) => Promise<void>;
   onSavePrivacy: (patch: Partial<PrivacyConfig> & { newPin?: string }) => Promise<void>;
   onMediaIndexed: () => Promise<void>;
-  onMediaUpdated?: (updated: MediaItem) => void;
+  onMediaUpdated?: (updated: MediaItem | MediaItem[]) => void;
   onMediaDeleted?: (deletedId: string) => void;
   onTunnelUpdated: () => Promise<void>;
   onOpenAuthModal: () => void;

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { MediaCategory, MediaItem, PrivacyVisibility } from '../types/media';
 import { getFastCoverUrl } from '../utils/format';
+import { isHostFolderItem } from '../utils/mediaOrganization';
 import {
   dataUrlToImageFile,
   extractImageFromDataTransfer,
@@ -142,6 +143,7 @@ export function EditMediaModal({
   }, [media]);
 
   if (!media) return null;
+  const isHostSourceMedia = isHostFolderItem(media);
 
   const handleLookupMetadata = async () => {
     const q = lookupQuery.trim() || title.trim();
@@ -224,32 +226,36 @@ export function EditMediaModal({
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
+      const payload: Record<string, unknown> = {
+        title,
+        subtitle,
+        description,
+        year: Number(year),
+        durationSec: durationMinutes.trim() ? Number(durationMinutes) * 60 : 0,
+        releaseDate: releaseDate.trim(),
+        visibility,
+        seriesName,
+        collectionName: collectionName.trim(),
+        seasonNumber: seasonNumber ? Number(seasonNumber) : null,
+        episodeNumber: episodeNumber ? Number(episodeNumber) : null,
+        artistName,
+        actors: actorsText
+          .split(',')
+          .map((a) => a.trim())
+          .filter(Boolean),
+        trailerMediaId,
+        posterUrl: posterUrl.trim(),
+        backdropUrl: backdropUrl.trim(),
+      };
+      if (!isHostSourceMedia) {
+        payload.category = category;
+        payload.genre = genre.trim();
+      }
+
       const res = await fetch(`/api/media/${encodeURIComponent(media.id)}`, {
         method: 'PATCH',
         headers,
-        body: JSON.stringify({
-          title,
-          subtitle,
-          description,
-          category,
-          genre: genre.trim(),
-          year: Number(year),
-          durationSec: durationMinutes.trim() ? Number(durationMinutes) * 60 : 0,
-          releaseDate: releaseDate.trim(),
-          visibility,
-          seriesName,
-          collectionName: collectionName.trim(),
-          seasonNumber: seasonNumber ? Number(seasonNumber) : null,
-          episodeNumber: episodeNumber ? Number(episodeNumber) : null,
-          artistName,
-          actors: actorsText
-            .split(',')
-            .map((a) => a.trim())
-            .filter(Boolean),
-          trailerMediaId,
-          posterUrl: posterUrl.trim(),
-          backdropUrl: backdropUrl.trim(),
-        }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json()) as { item?: MediaItem; error?: string };
       if (!res.ok || !data.item) {
@@ -348,6 +354,7 @@ export function EditMediaModal({
       const data = (await res.json()) as {
         item?: MediaItem;
         sourceUpdated?: boolean;
+        sourceQueued?: boolean;
         error?: string;
       };
       if (!res.ok || !data.item) {
@@ -359,7 +366,9 @@ export function EditMediaModal({
       setFeedback(
         data.sourceUpdated
           ? 'Cover art mis à jour (catalogue et fichier source).'
-          : 'Cover art mis à jour dans le catalogue (fichier média d’origine intact).'
+          : data.sourceQueued
+            ? 'Cover art mis à jour (intégration au fichier source en arrière-plan).'
+            : 'Cover art mis à jour dans le catalogue (fichier média d’origine intact).'
       );
     } catch {
       setError('Erreur lors de l’envoi de l’image.');
@@ -708,13 +717,14 @@ export function EditMediaModal({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="edit-category" className="block text-xs font-medium text-[#9AA3B2]">
-                Catégorie
+                Catégorie {isHostSourceMedia ? '(source du Host)' : ''}
               </label>
               <select
                 id="edit-category"
                 value={category}
+                disabled={isHostSourceMedia}
                 onChange={(e) => setCategory(e.target.value as MediaCategory)}
-                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C] disabled:opacity-65 disabled:cursor-not-allowed"
               >
                 {CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
@@ -722,6 +732,11 @@ export function EditMediaModal({
                   </option>
                 ))}
               </select>
+              {isHostSourceMedia && (
+                <p className="text-[10px] text-[#7C8798]">
+                  Classement verrouillé sur le dossier source du Host.
+                </p>
+              )}
             </div>
 
             <div className="space-y-1.5">

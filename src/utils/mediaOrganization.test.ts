@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MediaItem } from '../types/media';
-import { buildLibraryShelves, RECENT_SHELF_LIMIT } from './mediaOrganization';
+import {
+  buildLibraryShelves,
+  extractDirectoryMediaContext,
+  getPrimaryShelfGenre,
+  RECENT_SHELF_LIMIT,
+} from './mediaOrganization';
 
 function mediaItem(
   id: string,
@@ -280,4 +285,46 @@ test('buildLibraryShelves Nouveautés Séries keeps 2024 series sorted strictly 
   );
 });
 
+test('Host-sourced films strictly follow their Host source directory and never spawn external genre shelves', () => {
+  const terminator = mediaItem('host-terminator', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Terminator',
+    year: 1984,
+    originType: 'host-folder',
+    sourceFolderId: 'folder-films',
+    sourceLabel: 'Films',
+    sourcePath: 'D:\\Films\\Science-Fiction\\Terminator (1984)\\Terminator.mp4',
+    filename: 'Terminator.mp4',
+    // Polluted genre from an external metadata lookup
+    genre: 'Sci-Fi & Fantasy',
+  });
+  const rootFilm = mediaItem('host-root-film', 'Film', '2026-12-09T10:00:00.000Z', {
+    title: 'Avatar',
+    year: 2009,
+    originType: 'host-folder',
+    sourceFolderId: 'folder-films',
+    sourceLabel: 'Films',
+    sourcePath: 'D:\\Films\\Avatar (2009)\\Avatar.mp4',
+    filename: 'Avatar.mp4',
+    genre: 'Sci-Fi & Fantasy',
+  });
 
+  assert.equal(getPrimaryShelfGenre(terminator), 'Science-Fiction');
+  assert.equal(getPrimaryShelfGenre(rootFilm), '');
+
+  const shelves = buildLibraryShelves([terminator, rootFilm], {}, Date.UTC(2026, 11, 14));
+  const shelfTitles = shelves.map((s) => s.title);
+
+  assert.ok(shelfTitles.includes('Science-Fiction'));
+  assert.ok(!shelfTitles.includes('Sci-Fi & Fantasy'));
+});
+
+test('extractDirectoryMediaContext recovers compound genre folder under category path when scoped to genre root', () => {
+  const ctx = extractDirectoryMediaContext({
+    sourcePath: 'D:\\Films\\Horreur & Suspense\\Companion (2025)\\Companion.mkv',
+    rootFolderPath: 'D:\\Films\\Horreur & Suspense',
+    title: 'Companion',
+    filename: 'Companion.mkv',
+  });
+  assert.equal(ctx.categoryFromPath, 'Film');
+  assert.equal(ctx.genre, 'Horreur & Suspense');
+});

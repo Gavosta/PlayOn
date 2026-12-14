@@ -2397,7 +2397,10 @@ export default function App() {
                     await refreshCatalog();
                   }}
                   onMediaUpdated={(updated) => {
-                    setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+                    const list = Array.isArray(updated) ? updated : [updated];
+                    if (list.length === 0) return;
+                    const byId = new Map(list.map((entry) => [entry.id, entry]));
+                    setCatalog((prev) => prev.map((item) => byId.get(item.id) || item));
                   }}
                   onMediaDeleted={(deletedId) => {
                     setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
@@ -2559,7 +2562,10 @@ export default function App() {
               await refreshCatalog();
             }}
             onMediaUpdated={(updated) => {
-              setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+              const list = Array.isArray(updated) ? updated : [updated];
+              if (list.length === 0) return;
+              const byId = new Map(list.map((entry) => [entry.id, entry]));
+              setCatalog((prev) => prev.map((item) => byId.get(item.id) || item));
             }}
             onMediaDeleted={(deletedId) => {
               setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
@@ -3426,7 +3432,10 @@ export default function App() {
               await refreshCatalog();
             }}
             onMediaUpdated={(updated) => {
-              setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+              const list = Array.isArray(updated) ? updated : [updated];
+              if (list.length === 0) return;
+              const byId = new Map(list.map((entry) => [entry.id, entry]));
+              setCatalog((prev) => prev.map((item) => byId.get(item.id) || item));
             }}
             onMediaDeleted={(deletedId) => {
               setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
