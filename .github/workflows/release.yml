@@ -338,7 +338,7 @@ jobs:
 
   build-macos-client:
     needs: prepare-release-sources
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 25
     permissions:
       contents: read
