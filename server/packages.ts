@@ -2285,63 +2285,15 @@ namespace PlayOnHostAdmin
 
         static void OpenAdminBrowser(string targetUrl)
         {
-            string[] candidates = new string[] {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google\\\\Chrome\\\\Application\\\\chrome.exe")
-            };
-            foreach (var b in candidates)
+            string playerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayOnPlayer", "PlayOn-Player.exe");
+            if (File.Exists(playerExe))
             {
-                if (File.Exists(b))
-                {
-                    var psi = new ProcessStartInfo(b, "--app=" + targetUrl + " --start-maximized --disable-pinch --overscroll-history-navigation=0 --no-first-run");
-                    psi.WindowStyle = ProcessWindowStyle.Maximized;
-                    Process.Start(psi);
-                    MaximizePlayOnAppWindowAsync("PlayOn");
-                    return;
-                }
+                Process.Start(new ProcessStartInfo(playerExe, "--open"));
             }
-            Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true });
-        }
-
-        static void MaximizePlayOnAppWindowAsync(string titleHint)
-        {
-            ThreadPool.QueueUserWorkItem(_ => {
-                for (int attempt = 0; attempt < 25; attempt++)
-                {
-                    Thread.Sleep(180);
-                    bool found = false;
-                    try
-                    {
-                        EnumWindows((hWnd, lParam) => {
-                            if (!IsWindowVisible(hWnd)) return true;
-                            var sb = new StringBuilder(256);
-                            if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;
-                            string title = sb.ToString();
-                            if (title.IndexOf(titleHint, StringComparison.OrdinalIgnoreCase) < 0) return true;
-                            uint pid;
-                            GetWindowThreadProcessId(hWnd, out pid);
-                            try
-                            {
-                                string procName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
-                                if (procName == "msedge" || procName == "chrome" || procName == "brave")
-                                {
-                                    if (!IsZoomed(hWnd))
-                                    {
-                                        ShowWindowAsync(hWnd, 3);
-                                    }
-                                    found = true;
-                                    return false;
-                                }
-                            }
-                            catch { }
-                            return true;
-                        }, IntPtr.Zero);
-                    }
-                    catch { }
-                    if (found) break;
-                }
-            });
+            else
+            {
+                MessageBox.Show(mainForm, "Installez PlayOn Player pour ouvrir l'application native.", "PlayOn", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
         }
 
         static void StopServer()
@@ -2820,10 +2772,473 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using System.Windows.Forms.Integration;
+using WpfMediaElement = System.Windows.Controls.MediaElement;
+using WpfStretch = System.Windows.Media.Stretch;
+using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
 namespace PlayOnPlayer
 {
+    class NativeMediaItem
+    {
+        public string id;
+        public string title;
+        public string filename;
+        public string category;
+        public string mediaKind;
+        public string posterUrl;
+        public double durationSec;
+    }
+
+    class NativeMediaPlayerForm : Form
+    {
+        private readonly WpfMediaElement mediaElement;
+        private readonly TrackBar seekBar;
+        private readonly Label timeLabel;
+        private readonly System.Windows.Forms.Timer positionTimer;
+        private bool isSeeking;
+
+        public NativeMediaPlayerForm(string streamUrl, string title)
+        {
+            Text = title + " — PlayOn";
+            StartPosition = FormStartPosition.CenterParent;
+            WindowState = FormWindowState.Maximized;
+            BackColor = Color.Black;
+            ForeColor = Color.White;
+            KeyPreview = true;
+
+            var mediaHost = new ElementHost();
+            mediaHost.Dock = DockStyle.Fill;
+            mediaElement = new WpfMediaElement();
+            mediaElement.LoadedBehavior = System.Windows.Controls.MediaState.Manual;
+            mediaElement.UnloadedBehavior = System.Windows.Controls.MediaState.Stop;
+            mediaElement.Stretch = WpfStretch.Uniform;
+            mediaElement.MediaOpened += (s, e) => {
+                if (mediaElement.NaturalDuration.HasTimeSpan)
+                    seekBar.Maximum = Math.Max(1, (int)mediaElement.NaturalDuration.TimeSpan.TotalSeconds);
+                mediaElement.Play();
+            };
+            mediaElement.MediaFailed += (s, e) => {
+                MessageBox.Show(this, "La lecture native a échoué. Vérifiez que le serveur peut transcoder en H.264/AAC et que FFmpeg est installé.", "Lecture impossible", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            };
+            mediaHost.Child = mediaElement;
+
+            var controls = new Panel();
+            controls.Dock = DockStyle.Bottom;
+            controls.Height = 64;
+            controls.BackColor = Color.FromArgb(17, 21, 30);
+
+            var playButton = new Button();
+            playButton.Text = "Lecture / Pause";
+            playButton.Location = new Point(14, 15);
+            playButton.Size = new Size(124, 34);
+            playButton.Click += (s, e) => {
+                if (mediaElement.CanPause && mediaElement.Position > TimeSpan.Zero)
+                    mediaElement.Pause();
+                else
+                    mediaElement.Play();
+            };
+
+            var stopButton = new Button();
+            stopButton.Text = "Arrêter";
+            stopButton.Location = new Point(146, 15);
+            stopButton.Size = new Size(86, 34);
+            stopButton.Click += (s, e) => Close();
+
+            seekBar = new TrackBar();
+            seekBar.Minimum = 0;
+            seekBar.Maximum = 1;
+            seekBar.TickStyle = TickStyle.None;
+            seekBar.Location = new Point(244, 10);
+            seekBar.Size = new Size(560, 44);
+            seekBar.MouseDown += (s, e) => isSeeking = true;
+            seekBar.MouseUp += (s, e) => {
+                isSeeking = false;
+                if (mediaElement.NaturalDuration.HasTimeSpan)
+                    mediaElement.Position = TimeSpan.FromSeconds(seekBar.Value);
+            };
+
+            timeLabel = new Label();
+            timeLabel.Text = "00:00 / 00:00";
+            timeLabel.AutoSize = true;
+            timeLabel.Location = new Point(815, 23);
+            timeLabel.ForeColor = Color.FromArgb(244, 245, 247);
+
+            controls.Controls.Add(playButton);
+            controls.Controls.Add(stopButton);
+            controls.Controls.Add(seekBar);
+            controls.Controls.Add(timeLabel);
+            Controls.Add(mediaHost);
+            Controls.Add(controls);
+
+            positionTimer = new System.Windows.Forms.Timer();
+            positionTimer.Interval = 500;
+            positionTimer.Tick += (s, e) => UpdatePosition();
+            positionTimer.Start();
+            FormClosed += (s, e) => {
+                positionTimer.Stop();
+                mediaElement.Stop();
+                mediaHost.Dispose();
+            };
+            KeyDown += (s, e) => {
+                if (e.KeyCode == Keys.Space)
+                {
+                    e.Handled = true;
+                    if (mediaElement.CanPause) mediaElement.Pause(); else mediaElement.Play();
+                }
+                else if (e.KeyCode == Keys.Escape && FormBorderStyle == FormBorderStyle.None)
+                {
+                    FormBorderStyle = FormBorderStyle.Sizable;
+                    WindowState = FormWindowState.Normal;
+                }
+                else if (e.KeyCode == Keys.F11)
+                {
+                    FormBorderStyle = FormBorderStyle.None;
+                    WindowState = FormWindowState.Maximized;
+                }
+            };
+            mediaElement.Source = new Uri(streamUrl);
+        }
+
+        private void UpdatePosition()
+        {
+            if (!mediaElement.NaturalDuration.HasTimeSpan) return;
+            TimeSpan duration = mediaElement.NaturalDuration.TimeSpan;
+            TimeSpan position = mediaElement.Position;
+            if (!isSeeking)
+                seekBar.Value = Math.Min(seekBar.Maximum, Math.Max(0, (int)position.TotalSeconds));
+            timeLabel.Text = FormatTime(position) + " / " + FormatTime(duration);
+        }
+
+        private static string FormatTime(TimeSpan time)
+        {
+            return time.TotalHours >= 1
+                ? time.ToString(@"h\:mm\:ss")
+                : time.ToString(@"m\:ss");
+        }
+    }
+
+    class NativePlayerForm : Form
+    {
+        private readonly string baseUrl;
+        private readonly CookieContainer cookies = new CookieContainer();
+        private readonly TextBox searchBox;
+        private readonly ListView mediaList;
+        private readonly StatusStrip statusStrip;
+        private readonly ToolStripStatusLabel statusLabel;
+        private readonly List<NativeMediaItem> allMedia = new List<NativeMediaItem>();
+        private NativeMediaPlayerForm nativeMediaPlayer;
+
+        public NativePlayerForm(string serverUrl)
+        {
+            baseUrl = serverUrl.TrimEnd('/');
+            Text = "PlayOn Player — Application native";
+            StartPosition = FormStartPosition.CenterScreen;
+            WindowState = FormWindowState.Maximized;
+            BackColor = Color.FromArgb(9, 11, 16);
+            ForeColor = Color.FromArgb(244, 245, 247);
+            Icon = LoadPlayOnIcon();
+            MinimumSize = new Size(960, 540);
+
+            var topBar = new Panel();
+            topBar.Dock = DockStyle.Top;
+            topBar.Height = 76;
+            topBar.BackColor = Color.FromArgb(17, 21, 30);
+
+            var title = new Label();
+            title.Text = "PLAYON";
+            title.Font = new Font("Segoe UI", 18, FontStyle.Bold);
+            title.ForeColor = Color.FromArgb(251, 146, 60);
+            title.Location = new Point(24, 20);
+            title.AutoSize = true;
+
+            searchBox = new TextBox();
+            searchBox.Width = 420;
+            searchBox.Location = new Point(180, 24);
+            searchBox.Font = new Font("Segoe UI", 11);
+            searchBox.TextChanged += (s, e) => FilterCatalog(searchBox.Text);
+
+            var refreshButton = new Button();
+            refreshButton.Text = "Actualiser";
+            refreshButton.Location = new Point(620, 20);
+            refreshButton.Size = new Size(110, 34);
+            refreshButton.FlatStyle = FlatStyle.Flat;
+            refreshButton.ForeColor = Color.FromArgb(244, 245, 247);
+            refreshButton.BackColor = Color.FromArgb(38, 45, 62);
+            refreshButton.Click += (s, e) => LoadCatalogAsync();
+
+            topBar.Controls.Add(title);
+            topBar.Controls.Add(searchBox);
+            topBar.Controls.Add(refreshButton);
+
+            mediaList = new ListView();
+            mediaList.Dock = DockStyle.Fill;
+            mediaList.View = View.Details;
+            mediaList.FullRowSelect = true;
+            mediaList.GridLines = false;
+            mediaList.MultiSelect = false;
+            mediaList.BackColor = Color.FromArgb(17, 21, 30);
+            mediaList.ForeColor = Color.FromArgb(244, 245, 247);
+            mediaList.BorderStyle = BorderStyle.None;
+            mediaList.Columns.Add("Titre", 520);
+            mediaList.Columns.Add("Categorie", 180);
+            mediaList.Columns.Add("Type", 120);
+            mediaList.Columns.Add("Duree", 100);
+            mediaList.DoubleClick += (s, e) => PlaySelectedMedia();
+
+            statusStrip = new StatusStrip();
+            statusStrip.BackColor = Color.FromArgb(17, 21, 30);
+            statusStrip.SizingGrip = false;
+            statusLabel = new ToolStripStatusLabel("Chargement du catalogue...");
+            statusLabel.ForeColor = Color.FromArgb(154, 163, 178);
+            statusStrip.Items.Add(statusLabel);
+
+            Controls.Add(mediaList);
+            Controls.Add(statusStrip);
+            Controls.Add(topBar);
+            Shown += (s, e) => LoadCatalogAsync();
+        }
+
+        private Icon LoadPlayOnIcon()
+        {
+            try
+            {
+                string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "playon.ico");
+                if (File.Exists(iconPath)) return new Icon(iconPath);
+            }
+            catch { }
+            return null;
+        }
+
+        private HttpWebRequest CreateRequest(string url, string method)
+        {
+            var request = (HttpWebRequest)WebRequest.Create(url);
+            request.Method = method;
+            request.Timeout = 15000;
+            request.ReadWriteTimeout = 15000;
+            request.CookieContainer = cookies;
+            request.Accept = "application/json";
+            request.UserAgent = "PlayOnNativeWindows/${RELEASE_VERSION}";
+            return request;
+        }
+
+        private void LoadCatalogAsync()
+        {
+            statusLabel.Text = "Chargement du catalogue...";
+            ThreadPool.QueueUserWorkItem(_ => {
+                try
+                {
+                    var request = CreateRequest(baseUrl + "/api/media", "GET");
+                    using (var response = (HttpWebResponse)request.GetResponse())
+                    using (var stream = response.GetResponseStream())
+                    using (var reader = new StreamReader(stream))
+                    {
+                        string json = reader.ReadToEnd();
+                        var serializer = new JavaScriptSerializer();
+                        var data = serializer.DeserializeObject(json) as Dictionary<string, object>;
+                        object itemsObject;
+                        if (data == null || !data.TryGetValue("items", out itemsObject)) itemsObject = new object[0];
+                        var itemsArray = itemsObject as object[];
+                        var items = new List<NativeMediaItem>();
+                        if (itemsArray != null)
+                        {
+                            foreach (object itemObject in itemsArray)
+                            {
+                                var item = itemObject as Dictionary<string, object>;
+                                if (item == null) continue;
+                                var nativeItem = new NativeMediaItem();
+                                nativeItem.id = ReadJsonString(item, "id");
+                                nativeItem.title = ReadJsonString(item, "title");
+                                nativeItem.filename = ReadJsonString(item, "filename");
+                                nativeItem.category = ReadJsonString(item, "category");
+                                nativeItem.mediaKind = ReadJsonString(item, "mediaKind");
+                                nativeItem.posterUrl = ReadJsonString(item, "posterUrl");
+                                object durationObject;
+                                if (item.TryGetValue("durationSec", out durationObject))
+                                    double.TryParse(Convert.ToString(durationObject), out nativeItem.durationSec);
+                                if (string.IsNullOrEmpty(nativeItem.title)) nativeItem.title = nativeItem.filename;
+                                items.Add(nativeItem);
+                            }
+                        }
+                        BeginInvoke((Action)(() => {
+                            allMedia.Clear();
+                            allMedia.AddRange(items);
+                            FilterCatalog(searchBox.Text);
+                            statusLabel.Text = items.Count + " elements";
+                        }));
+                    }
+                }
+                catch (WebException ex)
+                {
+                    var response = ex.Response as HttpWebResponse;
+                    if (response != null && (int)response.StatusCode == 401)
+                    {
+                        BeginInvoke((Action)(() => PromptNativeLogin()));
+                    }
+                    else
+                    {
+                        BeginInvoke((Action)(() => statusLabel.Text = "Erreur de connexion au serveur"));
+                    }
+                }
+                catch
+                {
+                    BeginInvoke((Action)(() => statusLabel.Text = "Impossible de charger le catalogue"));
+                }
+            });
+        }
+
+        private static string ReadJsonString(Dictionary<string, object> item, string key)
+        {
+            object value;
+            return item.TryGetValue(key, out value) && value != null ? Convert.ToString(value) : "";
+        }
+
+        private void PromptNativeLogin()
+        {
+            using (var login = new Form())
+            {
+                login.Text = "Connexion PlayOn";
+                login.FormBorderStyle = FormBorderStyle.FixedDialog;
+                login.StartPosition = FormStartPosition.CenterParent;
+                login.MaximizeBox = false;
+                login.MinimizeBox = false;
+                login.Size = new Size(420, 220);
+                login.BackColor = Color.FromArgb(17, 21, 30);
+                login.ForeColor = Color.FromArgb(244, 245, 247);
+
+                var identifier = new TextBox { Location = new Point(24, 38), Size = new Size(350, 28) };
+                var password = new TextBox { Location = new Point(24, 92), Size = new Size(350, 28), UseSystemPasswordChar = true };
+                var loginButton = new Button { Text = "Se connecter", Location = new Point(24, 132), Size = new Size(350, 38) };
+                loginButton.BackColor = Color.FromArgb(251, 146, 60);
+                loginButton.ForeColor = Color.FromArgb(9, 11, 16);
+                loginButton.FlatStyle = FlatStyle.Flat;
+                loginButton.Click += (s, e) => {
+                    if (NativeLogin(identifier.Text, password.Text))
+                    {
+                        login.DialogResult = DialogResult.OK;
+                        login.Close();
+                    }
+                    else
+                    {
+                        MessageBox.Show(this, "Nom ou mot de passe incorrect.", "PlayOn", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                };
+                login.Controls.Add(new Label { Text = "Nom d'utilisateur", Location = new Point(24, 16), AutoSize = true });
+                login.Controls.Add(identifier);
+                login.Controls.Add(new Label { Text = "Mot de passe", Location = new Point(24, 70), AutoSize = true });
+                login.Controls.Add(password);
+                login.Controls.Add(loginButton);
+                if (login.ShowDialog(this) == DialogResult.OK) LoadCatalogAsync();
+            }
+        }
+
+        private bool NativeLogin(string identifier, string password)
+        {
+            if (string.IsNullOrEmpty(identifier) || string.IsNullOrEmpty(password)) return false;
+            try
+            {
+                var request = CreateRequest(baseUrl + "/api/auth/login", "POST");
+                request.ContentType = "application/json";
+                var payload = new JavaScriptSerializer().Serialize(new Dictionary<string, object> {
+                    { "identifier", identifier },
+                    { "password", password },
+                    { "deviceType", "windows-native" }
+                });
+                byte[] bytes = Encoding.UTF8.GetBytes(payload);
+                request.ContentLength = bytes.Length;
+                using (var requestStream = request.GetRequestStream())
+                    requestStream.Write(bytes, 0, bytes.Length);
+                using (var response = (HttpWebResponse)request.GetResponse())
+                    return (int)response.StatusCode >= 200 && (int)response.StatusCode < 300;
+            }
+            catch { return false; }
+        }
+
+        private void FilterCatalog(string query)
+        {
+            mediaList.BeginUpdate();
+            mediaList.Items.Clear();
+            string needle = (query ?? "").Trim().ToLowerInvariant();
+            foreach (NativeMediaItem item in allMedia)
+            {
+                if (!string.IsNullOrEmpty(needle) &&
+                    (item.title ?? "").ToLowerInvariant().IndexOf(needle) < 0 &&
+                    (item.filename ?? "").ToLowerInvariant().IndexOf(needle) < 0) continue;
+                var row = new ListViewItem(item.title);
+                row.Tag = item;
+                row.SubItems.Add(item.category);
+                row.SubItems.Add(item.mediaKind);
+                row.SubItems.Add(FormatDuration(item.durationSec));
+                mediaList.Items.Add(row);
+            }
+            mediaList.EndUpdate();
+        }
+
+        private static string FormatDuration(double seconds)
+        {
+            if (seconds <= 0) return "";
+            int total = (int)seconds;
+            return (total / 3600).ToString("0") + ":" +
+                ((total / 60) % 60).ToString("00") + ":" +
+                (total % 60).ToString("00");
+        }
+
+        private void PlaySelectedMedia()
+        {
+            if (mediaList.SelectedItems.Count == 0) return;
+            var item = mediaList.SelectedItems[0].Tag as NativeMediaItem;
+            if (item == null || string.IsNullOrEmpty(item.id)) return;
+            ThreadPool.QueueUserWorkItem(_ => {
+                try
+                {
+                    var request = CreateRequest(baseUrl + "/api/media/" + Uri.EscapeDataString(item.id) + "/stream-ticket", "POST");
+                    request.ContentLength = 0;
+                    using (var response = (HttpWebResponse)request.GetResponse())
+                    using (var stream = response.GetResponseStream())
+                    using (var reader = new StreamReader(stream))
+                    {
+                        string json = reader.ReadToEnd();
+                        var data = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                        object ticketObject;
+                        if (data == null || !data.TryGetValue("ticket", out ticketObject)) return;
+                        string ticket = Convert.ToString(ticketObject);
+                        string quality = item.mediaKind == "audio" ? "audio-aac" : "1080p-medium";
+                        string streamUrl = baseUrl + "/api/stream/" + Uri.EscapeDataString(item.id) +
+                            "?ticket=" + Uri.EscapeDataString(ticket) +
+                            "&quality=" + quality + "&transcode=1&safe=1&alayout=stereo&bdepth=8bit";
+                        BeginInvoke((Action)(() => LaunchNativeMediaPlayer(streamUrl, item.title)));
+                    }
+                }
+                catch
+                {
+                    BeginInvoke((Action)(() => statusLabel.Text = "Impossible de lancer la lecture"));
+                }
+            });
+        }
+
+        private void LaunchNativeMediaPlayer(string streamUrl, string title)
+        {
+            if (nativeMediaPlayer != null && !nativeMediaPlayer.IsDisposed)
+            {
+                nativeMediaPlayer.Close();
+            }
+            nativeMediaPlayer = new NativeMediaPlayerForm(streamUrl, title);
+            nativeMediaPlayer.FormClosed += (s, e) => nativeMediaPlayer = null;
+            nativeMediaPlayer.Show(this);
+            statusLabel.Text = "Lecture dans le lecteur PlayOn";
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (nativeMediaPlayer != null && !nativeMediaPlayer.IsDisposed)
+            {
+                nativeMediaPlayer.Close();
+            }
+            base.OnFormClosed(e);
+        }
+    }
+
     class TrayFriendlyForm : Form
     {
         private const int WM_ACTIVATE = 0x0006;
@@ -2877,6 +3292,7 @@ namespace PlayOnPlayer
         private static string playerSetupDownloadUrl = "";
         private static string latestPlayerVersion = "";
         private static TrayFriendlyForm mainForm;
+        private static NativePlayerForm nativePlayerForm;
         private static TextBox urlInput;
         private static CheckBox autoStartCheck;
         private static LinkLabel updateLink;
@@ -3546,35 +3962,14 @@ namespace PlayOnPlayer
 
         static bool TryFocusExistingClientWindow()
         {
-            bool found = false;
-            try
-            {
-                EnumWindows((hWnd, lParam) => {
-                    if (!IsWindowVisible(hWnd)) return true;
-                    if (GetProp(hWnd, ClientWindowProperty) == IntPtr.Zero) return true;
-
-                    uint pid;
-                    GetWindowThreadProcessId(hWnd, out pid);
-                    try
-                    {
-                        string processName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
-                        if (processName != "msedge" && processName != "chrome" &&
-                            processName != "brave" && processName != "vivaldi" &&
-                            processName != "opera" && processName != "firefox")
-                        {
-                            return true;
-                        }
-                        ShowWindowAsync(hWnd, 9);
-                        BringWindowToTop(hWnd);
-                        SetForegroundWindow(hWnd);
-                        found = true;
-                        return false;
-                    }
-                    catch { return true; }
-                }, IntPtr.Zero);
-            }
-            catch { }
-            return found;
+            if (nativePlayerForm == null || nativePlayerForm.IsDisposed) return false;
+            nativePlayerForm.BeginInvoke((Action)(() => {
+                if (nativePlayerForm.WindowState == FormWindowState.Minimized)
+                    nativePlayerForm.WindowState = FormWindowState.Normal;
+                nativePlayerForm.Show();
+                nativePlayerForm.Activate();
+            }));
+            return true;
         }
 
         static void CloseOwnedClientWindows()
@@ -4026,115 +4421,17 @@ namespace PlayOnPlayer
 
         static void LaunchClientApp(string clientUrl)
         {
-            if (TryFocusExistingClientWindow() || clientLaunchPending) return;
-
-            string[] candidates = new string[] {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google\\\\Chrome\\\\Application\\\\chrome.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google\\\\Chrome\\\\Application\\\\chrome.exe")
-            };
-            foreach (var b in candidates)
+            if (TryFocusExistingClientWindow()) return;
+            Uri serverUri;
+            if (!Uri.TryCreate(clientUrl, UriKind.Absolute, out serverUri)) throw new InvalidOperationException("Adresse PlayOn invalide.");
+            if (nativePlayerForm == null || nativePlayerForm.IsDisposed)
             {
-                if (File.Exists(b))
-                {
-                    var psi = new ProcessStartInfo(b, "--app=" + clientUrl + " --start-maximized --disable-pinch --overscroll-history-navigation=0 --disable-background-networking --no-first-run");
-                    psi.WindowStyle = ProcessWindowStyle.Maximized;
-                    try
-                    {
-                        var existingWindows = GetBrowserWindowHandles();
-                        clientLaunchPending = true;
-                        Process.Start(psi);
-                        MaximizePlayOnAppWindowAsync(existingWindows);
-                        return;
-                    }
-                    catch
-                    {
-                        clientLaunchPending = false;
-                    }
-                }
+                nativePlayerForm = new NativePlayerForm(serverUri.GetLeftPart(UriPartial.Authority));
+                nativePlayerForm.FormClosed += (s, e) => nativePlayerForm = null;
             }
-            try
-            {
-                var existingWindows = GetBrowserWindowHandles();
-                clientLaunchPending = true;
-                Process.Start(new ProcessStartInfo(clientUrl) { UseShellExecute = true });
-                MaximizePlayOnAppWindowAsync(existingWindows);
-            }
-            catch
-            {
-                clientLaunchPending = false;
-                throw;
-            }
-        }
-
-        static HashSet<IntPtr> GetBrowserWindowHandles()
-        {
-            var handles = new HashSet<IntPtr>();
-            try
-            {
-                EnumWindows((hWnd, lParam) => {
-                    if (!IsWindowVisible(hWnd)) return true;
-                    uint pid;
-                    GetWindowThreadProcessId(hWnd, out pid);
-                    try
-                    {
-                        string name = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
-                        if (name == "msedge" || name == "chrome" || name == "brave" ||
-                            name == "vivaldi" || name == "opera")
-                        {
-                            handles.Add(hWnd);
-                        }
-                    }
-                    catch { }
-                    return true;
-                }, IntPtr.Zero);
-            }
-            catch { }
-            return handles;
-        }
-
-        static void MaximizePlayOnAppWindowAsync(HashSet<IntPtr> existingWindows)
-        {
-            ThreadPool.QueueUserWorkItem(_ => {
-                for (int attempt = 0; attempt < 25; attempt++)
-                {
-                    Thread.Sleep(180);
-                    bool found = false;
-                    try
-                    {
-                        EnumWindows((hWnd, lParam) => {
-                            if (!IsWindowVisible(hWnd)) return true;
-                            if (existingWindows.Contains(hWnd)) return true;
-                            var sb = new StringBuilder(256);
-                            if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;
-                            string title = sb.ToString();
-                            if (title.IndexOf("PlayOn", StringComparison.OrdinalIgnoreCase) < 0) return true;
-                            uint pid;
-                            GetWindowThreadProcessId(hWnd, out pid);
-                            try
-                            {
-                                string procName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
-                                if (procName == "msedge" || procName == "chrome" || procName == "brave")
-                                {
-                                    if (!SetProp(hWnd, ClientWindowProperty, new IntPtr(1))) return true;
-                                    ShowWindowAsync(hWnd, 9);
-                                    if (!IsZoomed(hWnd)) ShowWindowAsync(hWnd, 3);
-                                    BringWindowToTop(hWnd);
-                                    SetForegroundWindow(hWnd);
-                                    found = true;
-                                    return false;
-                                }
-                            }
-                            catch { }
-                            return true;
-                        }, IntPtr.Zero);
-                    }
-                    catch { }
-                    if (found) break;
-                }
-                clientLaunchPending = false;
-            });
+            nativePlayerForm.Show();
+            nativePlayerForm.WindowState = FormWindowState.Maximized;
+            nativePlayerForm.Activate();
         }
     }
 }
@@ -4145,9 +4442,9 @@ title Compilation PlayOn-Player.exe
 set CSC=%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe
 if not exist "%CSC%" set CSC=%SystemRoot%\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe
 if exist "%~dp0playon.ico" (
-  "%CSC%" /target:winexe /win32icon:"%~dp0playon.ico" /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0PlayOnPlayer.cs"
+  "%CSC%" /target:winexe /win32icon:"%~dp0playon.ico" /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:WindowsFormsIntegration.dll /reference:PresentationCore.dll /reference:PresentationFramework.dll /reference:WindowsBase.dll /reference:System.Xaml.dll "%~dp0PlayOnPlayer.cs"
 ) else (
-  "%CSC%" /target:winexe /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0PlayOnPlayer.cs"
+  "%CSC%" /target:winexe /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:WindowsFormsIntegration.dll /reference:PresentationCore.dll /reference:PresentationFramework.dll /reference:WindowsBase.dll /reference:System.Xaml.dll "%~dp0PlayOnPlayer.cs"
 )
 if %errorlevel%==0 (
   echo [OK] PlayOn-Player.exe cree avec succes !
@@ -4238,19 +4535,11 @@ foreach ($url in $Candidates) {
 }
 
 $ClientUrl = "$TargetUrl/?mode=client"
-$BrowserCandidates = @(
-  "$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe",
-  "$env:ProgramFiles(x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  "$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe",
-  "$env:ProgramFiles(x86)\\Google\\Chrome\\Application\\chrome.exe",
-  "$env:ProgramFiles\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"
-)
-
-$Browser = $BrowserCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($Browser) {
-  Start-Process -FilePath $Browser -WindowStyle Maximized -ArgumentList "--app=$ClientUrl", "--start-maximized", "--disable-pinch", "--overscroll-history-navigation=0", "--disable-background-networking", "--no-first-run"
+$ExePath = Join-Path $PSScriptRoot "PlayOn-Player.exe"
+if (Test-Path $ExePath) {
+  Start-Process -FilePath $ExePath -ArgumentList "--open"
 } else {
-  Start-Process $ClientUrl
+  throw "[ERREUR] PlayOn-Player.exe est introuvable. Lancez Build-Player-Exe.bat."
 }
 `;
 
@@ -4348,7 +4637,8 @@ end;
 
 ## Application 2 : Lecteur Distant Films, Series & Musique
 - Executable Windows dedie (\`PlayOn-Player.exe\` / \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`)
-- Ouvre directement l'interface lecteur distant \`/?mode=client\` (carousels Films, Series, Musique, qualite 720p/1080p/2K/4K, coffre hors-ligne)
+- Interface native WinForms avec catalogue, recherche et lecteur video integre, sans navigateur externe ni WebView
+- Lecture H.264/AAC transcodee par le serveur et affichee dans le lecteur natif Windows
 - Connexion securisee HTTPS sans Tailscale ni WireGuard
 `;
 

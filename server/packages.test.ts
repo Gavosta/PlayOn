@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { buildPackageDetails } from './packages.ts';
 
 describe('Windows Player package', () => {
-  it('reuses the existing client window when the launcher is opened again', () => {
+  it('bundles a native WinForms player without browser or WebView launch', () => {
     const built = buildPackageDetails({
       target: 'windows',
       serverUrl: 'https://playon.example',
@@ -16,17 +16,23 @@ describe('Windows Player package', () => {
 
     assert.ok(playerSource);
     assert.match(playerSource, /^using System\.Collections\.Generic;$/m);
-    assert.match(playerSource, /for \(int attempt = 0; attempt < 30; attempt\+\+\)/);
-    assert.match(playerSource, /if \(!createdNew\) return/);
-    assert.match(playerSource, /playerMutex\.WaitOne\(0\)/);
-    assert.match(playerSource, /TryFocusExistingClientWindow\(\) \|\| clientLaunchPending/);
-    assert.match(playerSource, /clientLaunchPending = true/);
-    assert.match(playerSource, /SetForegroundWindow\(hWnd\)/);
-    assert.match(playerSource, /if \(!TryFocusExistingClientWindow\(\)\)/);
-    assert.match(playerSource, /GetProp\(hWnd, ClientWindowProperty\) == IntPtr\.Zero/);
-    assert.match(playerSource, /SetProp\(hWnd, ClientWindowProperty, new IntPtr\(1\)\)/);
-    assert.match(playerSource, /existingWindows\.Contains\(hWnd\)/);
-    assert.doesNotMatch(playerSource, /title\.IndexOf\(titleHint/);
+    assert.match(playerSource, /class NativePlayerForm/);
+    assert.match(playerSource, /class NativeMediaPlayerForm : Form/);
+    assert.match(playerSource, /\/api\/media/);
+    assert.match(playerSource, /\/api\/stream\//);
+    assert.match(playerSource, /System\.Web\.Script\.Serialization/);
+    assert.match(playerSource, /NativeLogin\(/);
+    assert.match(playerSource, /WpfMediaElement/);
+    assert.match(playerSource, /new ElementHost\(\)/);
+    assert.match(playerSource, /LaunchNativeMediaPlayer\(streamUrl, item\.title\)/);
+    assert.doesNotMatch(playerSource, /VideoLAN\\\\VLC|wmplayer\.exe|Process\.Start\(new ProcessStartInfo\(player/);
+    assert.doesNotMatch(playerSource, /Microsoft\\\\Edge\\\\Application|msedge\.exe|--app=/);
+    const buildScript = built.entries.find((entry) => entry.name.endsWith('/Build-Player-Exe.bat'))
+      ?.content;
+    assert.ok(buildScript);
+    assert.match(buildScript, /WindowsFormsIntegration\.dll/);
+    assert.match(buildScript, /PresentationFramework\.dll/);
+    assert.match(buildScript, /System\.Xaml\.dll/);
     assert.doesNotMatch(playerSource, /(^|[^a-zA-Z0-9_])\$@?"/m);
     assert.doesNotMatch(playerSource, /\?\./);
     assert.doesNotMatch(playerSource, /\bout\s+var\b/);
