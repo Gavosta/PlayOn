@@ -1698,6 +1698,7 @@ export function TvReceiverScreen({
               </span>
             </button>
           )}
+          <div className="relative w-full flex-1 min-h-0 flex items-center justify-center">
           <video
             key={videoKey}
             ref={videoRef}
@@ -1713,26 +1714,6 @@ export function TvReceiverScreen({
             preload="auto"
             disablePictureInPicture
             controlsList="nodownload noplaybackrate"
-            onContextMenu={(e) => e.preventDefault()}
-            onClick={() => {
-              const el = videoRef.current;
-              if (!el) return;
-              if (autoplayMutedNotice) {
-                el.muted = false;
-                el.volume = 1;
-                setAutoplayMutedNotice(false);
-                if (!el.paused) return;
-              }
-              if (el.paused) {
-                userPausedRef.current = false;
-                el.muted = false;
-                el.volume = 1;
-                void attemptTvPlayback(el);
-              } else {
-                userPausedRef.current = true;
-                el.pause();
-              }
-            }}
             onLoadedData={() => {
               internalReloadingRef.current = false;
               seekLockUntilRef.current = 0;
@@ -1967,8 +1948,33 @@ export function TvReceiverScreen({
               syncTvProgress(localMedia, finalDur, finalDur, true, true);
               if (el) el.currentTime = el.duration || el.currentTime;
             }}
-            className="w-full flex-1 min-h-0 max-h-[calc(100dvh-14.5rem)] object-contain rounded-xl bg-black"
+            className="w-full h-full max-h-[calc(100dvh-14.5rem)] object-contain rounded-xl bg-black pointer-events-none"
           />
+          <div
+            aria-hidden="true"
+            onContextMenu={(e) => e.preventDefault()}
+            onClick={() => {
+              const el = videoRef.current;
+              if (!el) return;
+              if (autoplayMutedNotice) {
+                el.muted = false;
+                el.volume = 1;
+                setAutoplayMutedNotice(false);
+                if (!el.paused) return;
+              }
+              if (el.paused) {
+                userPausedRef.current = false;
+                el.muted = false;
+                el.volume = 1;
+                void attemptTvPlayback(el);
+              } else {
+                userPausedRef.current = true;
+                el.pause();
+              }
+            }}
+            className="absolute inset-0 z-[5] rounded-xl"
+          />
+          </div>
 
           {qualityOpen && (
             <div className="w-full max-w-4xl p-3 rounded-2xl bg-[#11151E] border border-white/10 flex flex-wrap items-center gap-2">

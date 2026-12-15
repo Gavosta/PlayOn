@@ -18,7 +18,6 @@ import {
   getInstalledClientAppInfo,
   type PlayOnNativeBridgeInfo,
 } from '../utils/clientVersion';
-import { isIOSDevice, isMacDesktopDevice } from '../utils/device';
 
 type WindowWithPlayOnNative = Window & {
   PlayOnNative?: PlayOnNativeBridgeInfo;
@@ -62,7 +61,7 @@ export function UpdateModal({
   const [applyMessage, setApplyMessage] = useState('');
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [guideDevice, setGuideDevice] = useState<
-    'windows-host' | 'windows-player' | 'macos' | 'android' | 'ios' | 'firetv' | 'samsung-tv'
+    'windows-host' | 'windows-player' | 'android' | 'firetv' | 'samsung-tv'
   >('windows-player');
 
   useEffect(() => {
@@ -130,12 +129,8 @@ export function UpdateModal({
   const nativeAppVersion = installedClientVersion;
 
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  const platform = typeof navigator !== 'undefined' ? navigator.platform || '' : '';
-  const maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0;
   const isTvDevice = installedClientInfo.isTvClient;
   const isAndroidDevice = /Android/i.test(ua);
-  const isIOS = isIOSDevice(ua, platform, maxTouchPoints, nativePlatform);
-  const isMacDesktop = isMacDesktopDevice(ua, platform, maxTouchPoints);
   const isHostApp = appMode === 'host';
   const isWindowsDesktop = /Windows/i.test(ua);
   const isLocalHostMachine =
@@ -172,13 +167,6 @@ export function UpdateModal({
         assetList.find((a) => /android-mobile\.apk$/i.test(a.name)) ||
         assetList.find((a) => /\.apk$/i.test(a.name) && !/firestick/i.test(a.name)) ||
         assetList.find((a) => /\.apk$/i.test(a.name)) ||
-        null
-      );
-    }
-    if (isMacDesktop) {
-      return (
-        assetList.find((a) => /macos.*\.dmg$/i.test(a.name)) ||
-        assetList.find((a) => /\.dmg$/i.test(a.name)) ||
         null
       );
     }
@@ -467,36 +455,7 @@ export function UpdateModal({
       `Préparation de la mise à jour v${liveLatestVersion} (vos données restent intactes)...`
     );
 
-    // 1. Direct in-app updater (Android Mobile, Amazon Fire TV, Windows Player, iOS)
-    if (isIOS) {
-      if (nativeAppVersion && !liveClientHasUpdate && nativeBridge?.installUpdate) {
-        setApplying(false);
-        setApplyPhase('done');
-        setApplyProgress(100);
-        setApplyMessage(`PlayOn iOS est déjà à jour (v${nativeAppVersion}).`);
-        return;
-      }
-      if (nativeBridge?.installUpdate) {
-        const started = nativeBridge.installUpdate('', liveLatestVersion);
-        if (started) {
-          setApplyProgress(60);
-          setApplyMessage(`Mise à jour OTA iOS v${liveLatestVersion} en cours...`);
-          return;
-        }
-      }
-      await purgeClientCaches();
-      const swReloaded = await applyPwaInAppRefresh();
-      if (!swReloaded) {
-        setApplyPhase('reloading');
-        setApplyProgress(100);
-        setApplyMessage(`Application WebClip iOS v${liveLatestVersion} synchronisée. Rechargement...`);
-        setTimeout(() => {
-          window.location.reload();
-        }, 450);
-      }
-      return;
-    }
-
+    // 1. Direct in-app updater (Android Mobile, Amazon Fire TV, Windows Player)
     if (hasNativeUpdateBridge && (isNativeApkBridge || installedClientInfo.isWindowsPlayerClient)) {
       if (nativeAppVersion && !liveClientHasUpdate) {
         setApplying(false);
@@ -645,7 +604,7 @@ export function UpdateModal({
       setApplyMessage(initial.message || 'Téléchargement en cours...');
 
       if (initial.state === 'manual') {
-        if (liveTargetAsset?.downloadUrl && (isWindowsDesktop || isMacDesktop || isAndroidDevice)) {
+        if (liveTargetAsset?.downloadUrl && (isWindowsDesktop || isAndroidDevice)) {
           triggerAssetDownload(liveTargetAsset);
           setApplying(false);
           setApplyPhase('done');
@@ -770,7 +729,7 @@ export function UpdateModal({
       }
     }
 
-    // 3. Web / PWA, Android browser, macOS & Windows Player Client: same-origin download + instructions
+    // 3. Web / PWA, Android browser & Windows Player Client: same-origin download + instructions
     try {
       if (installedClientInfo.isWindowsPlayerClient && !liveHasUpdate) {
         setApplying(false);
@@ -784,9 +743,7 @@ export function UpdateModal({
 
       const shouldDownloadBinary = Boolean(
         liveTargetAsset?.downloadUrl &&
-          ((isWindowsDesktop && liveHasUpdate) ||
-            (isMacDesktop && liveHasUpdate) ||
-            (isAndroidDevice && liveHasUpdate))
+          ((isWindowsDesktop && liveHasUpdate) || (isAndroidDevice && liveHasUpdate))
       );
       if (shouldDownloadBinary && liveTargetAsset) {
         setApplyProgress(85);
@@ -973,9 +930,7 @@ export function UpdateModal({
                     [
                       ['windows-player', 'Windows Player'],
                       ['windows-host', 'Windows Hôte'],
-                      ['macos', 'Apple Mac'],
                       ['android', 'Android'],
-                      ['ios', 'iPhone / iPad'],
                       ['firetv', 'Fire TV / Android TV'],
                       ['samsung-tv', 'Samsung TV'],
                     ] as const
@@ -1010,25 +965,11 @@ export function UpdateModal({
                       <li>Entrez l’adresse LAN ou HTTPS du serveur et connectez-vous.</li>
                     </>
                   )}
-                  {guideDevice === 'macos' && (
-                    <>
-                      <li>Téléchargez et ouvrez PlayOn-macOS-Player.dmg puis glissez PlayOn Player dans Applications.</li>
-                      <li>Au premier lancement, faites clic droit → Ouvrir (ou Réglages Système → Confidentialité et sécurité).</li>
-                      <li>Entrez l’adresse LAN ou HTTPS de votre serveur PlayOn et connectez-vous.</li>
-                    </>
-                  )}
                   {guideDevice === 'android' && (
                     <>
                       <li>Téléchargez PlayOn-Android-Mobile.apk sur votre appareil Android.</li>
                       <li>Ouvrez l’APK et autorisez « Installer des applications inconnues » si demandé.</li>
                       <li>Ouvrez PlayOn, indiquez l’URL du serveur et connectez-vous.</li>
-                    </>
-                  )}
-                  {guideDevice === 'ios' && (
-                    <>
-                      <li>Option A (Safari obligatoire) : ouvrez votre serveur PlayOn dans Safari → onglet Applications → Apple iPhone &amp; iPad → Profil iOS (.mobileconfig) → Autoriser → Fermer.</li>
-                      <li>Ouvrez Réglages → Profil téléchargé en haut (ou Général → VPN et gestion de l’appareil → PlayOn) → Installer → code iPhone/iPad → Installer → OK.</li>
-                      <li>Option B (sans Réglages) : dans Safari, appuyez sur Partager → « Sur l’écran d’accueil » → Ajouter.</li>
                     </>
                   )}
                   {guideDevice === 'firetv' && (

@@ -335,7 +335,8 @@ export function QrCameraScanner({
             ref={videoRef}
             playsInline
             muted
-            className="w-full h-full object-cover"
+            disablePictureInPicture
+            className="w-full h-full object-cover pointer-events-none"
           />
           <canvas ref={canvasRef} className="hidden" />
           <div className="absolute inset-0 pointer-events-none border-2 border-[#FB923C]/50 m-6 rounded-xl" />

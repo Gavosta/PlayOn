@@ -9,8 +9,6 @@ import {
 } from 'react';
 import {
   AlertTriangle,
-  Airplay,
-  Cast,
   Check,
   Copy,
   Download,
@@ -22,14 +20,11 @@ import {
   Pause,
   PictureInPicture2,
   Play,
-  RotateCcw,
-  RotateCw,
   Send,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
   Square,
-  Tv,
   Users,
   Volume2,
   VolumeX,
@@ -68,7 +63,6 @@ import {
   saveWatchProgress,
 } from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
-import { isIOSDevice } from '../utils/device';
 import { getPlayOnServerOrigin } from '../utils/clientVersion';
 import {
   getWatchPartyPositionAt,
@@ -79,18 +73,6 @@ import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
 import { resolveAdjacentMediaItems } from '../utils/playerQueue';
 import { isAmazonFireTvApp, isPrematurePlaybackStop } from '../utils/tvPlaybackStrategy';
-
-type AirPlayVideoElement = HTMLMediaElement & {
-  webkitShowPlaybackTargetPicker?: () => void;
-  webkitCurrentPlaybackTargetIsWireless?: boolean;
-};
-
-interface DlnaDevice {
-  id: string;
-  name: string;
-  model: string;
-  host: string;
-}
 
 type MiniCorner = 'nw' | 'ne' | 'sw' | 'se';
 interface MiniRect {
@@ -187,7 +169,7 @@ function detectClientCodecCaps(): ClientCodecCaps {
         ).PlayOnNative?.getPlatform?.() || null
       : null;
   const isNativeWebView =
-    /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(ua);
+    /PlayOnAndroid|PlayOnFireTV/i.test(ua);
   const isFireTvDevice = isAmazonFireTvApp({ userAgent: ua, nativePlatform });
   const isAndroidOrFireTv =
     isFireTvDevice || /PlayOnAndroid|Android/i.test(ua);
@@ -195,7 +177,7 @@ function detectClientCodecCaps(): ClientCodecCaps {
     /Macintosh/i.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1;
   const isAppleWebKit =
     isAppleTouchMac ||
-    /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(ua) ||
+    /iPhone|iPad|iPod/i.test(ua) ||
     (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua) && !/android/i.test(ua));
 
   const v = document.createElement('video');
@@ -345,14 +327,14 @@ interface VideoPlayerModalProps {
 export function VideoPlayerModal({
   media,
   catalog = [],
-  network,
+  network: _network,
   watchPartyConnection = 'idle',
   initialTrailerMode = false,
   startFromBeginning = false,
   disableHistory,
   isDownloadedOffline,
   allowOfflineDownloads = false,
-  canCastTv = true,
+  canCastTv: _canCastTv = true,
   canUseWatchParty = true,
   canChangeTranscode = true,
   authToken,
@@ -369,8 +351,8 @@ export function VideoPlayerModal({
   onClose,
   onStop,
   onSwitchMedia,
-  onCastToCode,
-  activeCastCode,
+  onCastToCode: _onCastToCode,
+  activeCastCode: _activeCastCode,
   onVaultChanged,
   onCreateWatchParty,
   onJoinWatchParty,
@@ -379,12 +361,9 @@ export function VideoPlayerModal({
   onLeaveWatchParty,
 }: VideoPlayerModalProps) {
   const mediaElRef = useRef<HTMLMediaElement | null>(null);
-  const isIOSClient =
-    typeof navigator !== 'undefined' &&
-    isIOSDevice(navigator.userAgent || '', navigator.platform || '', navigator.maxTouchPoints);
   const isNativeWebView =
     typeof navigator !== 'undefined' &&
-    /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(navigator.userAgent || '');
+    /PlayOnAndroid|PlayOnFireTV/i.test(navigator.userAgent || '');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const isApplyingRemoteSync = useRef(false);
@@ -411,7 +390,6 @@ export function VideoPlayerModal({
   >({});
   const controlsWereHiddenOnTouchRef = useRef(false);
   const hasMediaStartedRef = useRef(false);
-  const airPlayTargetActiveRef = useRef(false);
   const bufferingStartedAtRef = useRef<number | null>(null);
   const stallTimestampsRef = useRef<number[]>([]);
   const lastMonitorTimeRef = useRef<number>(-1);
@@ -688,31 +666,7 @@ export function VideoPlayerModal({
   const [offlineDownloading, setOfflineDownloading] = useState<number | null>(null);
   const [offlineMessage, setOfflineMessage] = useState('');
 
-  const [drawerTab, setDrawerTab] = useState<'none' | 'cast' | 'party' | 'quality'>('none');
-  const [pairCodeInput, setPairCodeInput] = useState(activeCastCode || '');
-  const [castFeedback, setCastFeedback] = useState('');
-  const [castBusy, setCastBusy] = useState(false);
-  const [airPlayFeedback, setAirPlayFeedback] = useState('');
-  const [dlnaDevices, setDlnaDevices] = useState<DlnaDevice[]>([]);
-  const [selectedDlnaId, setSelectedDlnaId] = useState('');
-  const [selectedDlnaServerUrl, setSelectedDlnaServerUrl] = useState('');
-  const [dlnaFeedback, setDlnaFeedback] = useState('');
-  const [dlnaPlaybackActive, setDlnaPlaybackActive] = useState(false);
-  const [dlnaBusy, setDlnaBusy] = useState(false);
-  const [dlnaSearching, setDlnaSearching] = useState(false);
-  const [dlnaPartyTarget, setDlnaPartyTarget] = useState<{
-    deviceId: string;
-    roomCode: string;
-    serverUrl: string;
-  } | null>(null);
-  const lastDlnaPartyStateRef = useRef<{
-    mediaId: string | null;
-    status: 'playing' | 'paused';
-    positionSec: number;
-    playbackRate: number;
-    updatedAt: number;
-    receivedAt: number;
-  } | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'none' | 'party' | 'quality'>('none');
   const onSyncWatchPartyRef = useRef(onSyncWatchParty);
   onSyncWatchPartyRef.current = onSyncWatchParty;
   const partyStateRef = useRef(watchParty);
@@ -903,17 +857,6 @@ export function VideoPlayerModal({
       // Ignore unsupported or temporarily invalid position state
     }
   }, [getActualCurrentTime, getEffectiveDuration, media]);
-
-  const lanServerUrls = useMemo(
-    () => network?.lanUrls?.filter((url) => /^http:\/\/.+/i.test(url)) || [],
-    [network?.lanUrls]
-  );
-
-  useEffect(() => {
-    if (!selectedDlnaServerUrl || !lanServerUrls.includes(selectedDlnaServerUrl)) {
-      setSelectedDlnaServerUrl(lanServerUrls[0] || '');
-    }
-  }, [lanServerUrls, selectedDlnaServerUrl]);
 
   useEffect(() => {
     partyStateReceivedAtRef.current = Date.now();
@@ -1967,10 +1910,6 @@ export function VideoPlayerModal({
     };
   }, [media?.id, media?.trailerUrl, trailerMode, authToken]);
 
-  useEffect(() => {
-    setPairCodeInput(activeCastCode || '');
-  }, [activeCastCode]);
-
   // If saved in encrypted IndexedDB vault, decrypt to memory-only blob URL
   useEffect(() => {
     let revoked = false;
@@ -2672,7 +2611,6 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     hasMediaStartedRef.current = false;
-    airPlayTargetActiveRef.current = false;
     bufferingStartedAtRef.current = null;
     stallTimestampsRef.current = [];
     lastMonitorTimeRef.current = -1;
@@ -2682,28 +2620,6 @@ export function VideoPlayerModal({
       internalReloadingRef.current = false;
     }, 3500);
     return () => window.clearTimeout(clearReloadGuard);
-  }, [mediaElementKey, streamUrl]);
-
-  useEffect(() => {
-    const video = mediaElRef.current as AirPlayVideoElement | null;
-    if (!video) return;
-
-    const syncAirPlayTarget = () => {
-      const isWireless = Boolean(video.webkitCurrentPlaybackTargetIsWireless);
-      airPlayTargetActiveRef.current = isWireless;
-      if (isWireless) {
-        hasMediaStartedRef.current = true;
-        bufferingStartedAtRef.current = null;
-        setIsBuffering(false);
-        setPlaybackError('');
-        setIsPlaying(true);
-      }
-    };
-
-    syncAirPlayTarget();
-    video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', syncAirPlayTarget);
-    return () =>
-      video.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', syncAirPlayTarget);
   }, [mediaElementKey, streamUrl]);
 
   // Smooth DOM-ref progress & buffered track sync (zero 20Hz React re-renders so Fire TV Stick never stutters)
@@ -2869,10 +2785,6 @@ export function VideoPlayerModal({
 
     const monitorTimer = window.setInterval(() => {
       const el = mediaElRef.current;
-      if (airPlayTargetActiveRef.current) {
-        bufferingStartedAtRef.current = null;
-        return;
-      }
       if (!el || userPausedRef.current || isClosedOrUnmountedRef.current || internalReloadingRef.current || el.ended) {
         bufferingStartedAtRef.current = null;
         return;
@@ -2967,15 +2879,6 @@ export function VideoPlayerModal({
         : 12_000;
     const stallTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
-      if (
-        airPlayTargetActiveRef.current ||
-        Boolean((el as AirPlayVideoElement | null)?.webkitCurrentPlaybackTargetIsWireless)
-      ) {
-        hasMediaStartedRef.current = true;
-        setIsBuffering(false);
-        setPlaybackError('');
-        return;
-      }
       if (!el || userPausedRef.current) return;
       const videoEl = el instanceof HTMLVideoElement ? el : null;
       const hasPicture = !isVideo || (videoEl ? videoEl.videoWidth > 0 : false);
@@ -3583,195 +3486,6 @@ export function VideoPlayerModal({
     }
   };
 
-  const submitCastPairing = async () => {
-    const cleaned = pairCodeInput.replace(/\D/g, '').slice(0, 6);
-    if (cleaned.length !== 6) {
-      setCastFeedback('Entrez un code TV à 6 chiffres valide.');
-      return;
-    }
-    setCastBusy(true);
-    setCastFeedback('');
-    try {
-      await onCastToCode(cleaned, media);
-      userPausedRef.current = true;
-      mediaElRef.current?.pause();
-      setCastFeedback(`Flux envoyé vers l'écran TV (${cleaned}).`);
-    } catch {
-      setCastFeedback('Impossible de joindre la session TV. Vérifiez le code.');
-    } finally {
-      setCastBusy(false);
-    }
-  };
-
-  const openAirPlayPicker = () => {
-    const video = mediaElRef.current as AirPlayVideoElement | null;
-    if (typeof video?.webkitShowPlaybackTargetPicker !== 'function') {
-      setAirPlayFeedback('AirPlay est disponible dans Safari sur iPhone/iPad avec un média vidéo ouvert.');
-      return;
-    }
-    try {
-      video.webkitShowPlaybackTargetPicker();
-      setAirPlayFeedback('Choisissez votre téléviseur Samsung dans le menu AirPlay.');
-    } catch {
-      setAirPlayFeedback('Impossible d’ouvrir AirPlay. Vérifiez que le téléviseur est allumé et sur le même Wi-Fi.');
-    }
-  };
-
-  const searchDlnaTvs = async () => {
-    setDlnaSearching(true);
-    setDlnaFeedback('');
-    try {
-      const headers: Record<string, string> = {};
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const response = await fetch('/api/cast/dlna/devices', {
-        headers,
-        cache: 'no-store',
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        devices?: DlnaDevice[];
-        error?: string;
-      };
-      if (!response.ok) throw new Error(data.error || 'La recherche du téléviseur a échoué.');
-      const devices = Array.isArray(data.devices) ? data.devices : [];
-      setDlnaDevices(devices);
-      setSelectedDlnaId((current) =>
-        devices.some((device) => device.id === current) ? current : devices[0]?.id || ''
-      );
-      setDlnaFeedback(
-        devices.length
-          ? `${devices.length} téléviseur(s) compatible(s) détecté(s).`
-          : 'Aucun téléviseur DLNA trouvé. Vérifiez que le téléviseur et le serveur PlayOn sont sur le même Wi-Fi.'
-      );
-    } catch (error) {
-      setDlnaFeedback(
-        error instanceof Error ? error.message : 'Impossible de rechercher le téléviseur.'
-      );
-    } finally {
-      setDlnaSearching(false);
-    }
-  };
-
-  const castCurrentMediaToDlna = async () => {
-    if (!media || !selectedDlnaId || !selectedDlnaServerUrl) {
-      setDlnaFeedback('Choisissez un téléviseur et une adresse LAN du serveur PlayOn.');
-      return;
-    }
-    setDlnaBusy(true);
-    setDlnaFeedback('');
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const party = watchParty?.mediaId === media.id ? watchParty : null;
-      const response = await fetch('/api/cast/dlna/play', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          deviceId: selectedDlnaId,
-          mediaId: media.id,
-          serverUrl: selectedDlnaServerUrl,
-          positionSec: party?.positionSec ?? getActualCurrentTime(),
-          status: party?.status || 'playing',
-        }),
-      });
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(data.error || 'Le téléviseur n’a pas lancé la lecture.');
-
-      setDlnaPlaybackActive(true);
-      setIsBuffering(false);
-      if (party) {
-        setDlnaPartyTarget({
-          deviceId: selectedDlnaId,
-          roomCode: party.roomCode,
-          serverUrl: selectedDlnaServerUrl,
-        });
-        lastDlnaPartyStateRef.current = {
-          mediaId: party.mediaId,
-          status: party.status,
-          positionSec: party.positionSec,
-          playbackRate: party.playbackRate,
-          updatedAt: party.updatedAt,
-          receivedAt: Date.now(),
-        };
-      } else {
-        setDlnaPartyTarget(null);
-        lastDlnaPartyStateRef.current = null;
-      }
-      setDlnaFeedback(
-        `Lecture envoyée à ${dlnaDevices.find((device) => device.id === selectedDlnaId)?.name || 'votre Samsung TV'} depuis le serveur PlayOn.`
-      );
-    } catch (error) {
-      setDlnaFeedback(
-        error instanceof Error ? error.message : 'Impossible de lancer la lecture sur le téléviseur.'
-      );
-    } finally {
-      setDlnaBusy(false);
-    }
-  };
-
-  useEffect(() => {
-    const target = dlnaPartyTarget;
-    if (!target || !watchParty || target.roomCode !== watchParty.roomCode) return;
-    const previous = lastDlnaPartyStateRef.current;
-    if (!previous || previous.updatedAt === watchParty.updatedAt) return;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
-
-    const sendCommand = (action: 'play' | 'pause' | 'seek', positionSec?: number) =>
-      fetch('/api/cast/dlna/command', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ deviceId: target.deviceId, action, positionSec }),
-      }).then(async (response) => {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        if (!response.ok) throw new Error(data.error || 'La synchronisation du téléviseur a échoué.');
-      });
-
-    let task: Promise<void>;
-    if (watchParty.mediaId && watchParty.mediaId !== previous.mediaId) {
-      const nextMedia = catalog.find((item) => item.id === watchParty.mediaId);
-      if (!nextMedia) return;
-      task = fetch('/api/cast/dlna/play', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          deviceId: target.deviceId,
-          mediaId: nextMedia.id,
-          serverUrl: target.serverUrl,
-          positionSec: watchParty.positionSec,
-          status: watchParty.status,
-        }),
-      }).then(async (response) => {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        if (!response.ok) throw new Error(data.error || 'Le changement de média sur le téléviseur a échoué.');
-      });
-    } else if (watchParty.status !== previous.status) {
-      task = sendCommand(watchParty.status === 'playing' ? 'play' : 'pause');
-    } else {
-      const expectedPositionSec = getWatchPartyPositionAt(
-        previous,
-        previous.receivedAt
-      );
-      task =
-        Math.abs(watchParty.positionSec - expectedPositionSec) > 3
-          ? sendCommand('seek', watchParty.positionSec)
-          : Promise.resolve();
-    }
-
-    lastDlnaPartyStateRef.current = {
-      mediaId: watchParty.mediaId,
-      status: watchParty.status,
-      positionSec: watchParty.positionSec,
-      playbackRate: watchParty.playbackRate,
-      updatedAt: watchParty.updatedAt,
-      receivedAt: Date.now(),
-    };
-    task.catch((error: unknown) => {
-      setDlnaFeedback(
-        error instanceof Error ? error.message : 'La synchronisation du téléviseur a échoué.'
-      );
-    });
-  }, [authToken, catalog, dlnaPartyTarget, watchParty]);
-
   const handleCreateParty = async () => {
     if (!media) return;
     setPartyError('');
@@ -4240,6 +3954,7 @@ export function VideoPlayerModal({
             />
           </div>
         ) : (
+          <>
           <video
             key={mediaElementKey}
             ref={(node) => {
@@ -4248,7 +3963,7 @@ export function VideoPlayerModal({
             src={streamUrl || undefined}
             data-transcode-start={activeStreamStartSec}
             poster={!isPlaying && !hasMediaStartedRef.current ? getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined : undefined}
-            className="w-full h-full object-contain bg-black"
+            className="w-full h-full object-contain bg-black pointer-events-none"
             autoPlay
             muted={muted}
             preload="auto"
@@ -4257,8 +3972,6 @@ export function VideoPlayerModal({
             disableRemotePlayback={!clientCaps.isAppleWebKit}
             disablePictureInPicture={isNativeWebView && !clientCaps.isAppleWebKit}
             controlsList="nodownload noplaybackrate"
-            onContextMenu={(e) => e.preventDefault()}
-            onClick={!isInAppFloating && !isOsPipActive ? handleSurfaceClick : undefined}
             onLoadStart={() => {
               lastAdvancingTimeRef.current = 0;
               if (!hasMediaStartedRef.current) setIsBuffering(true);
@@ -4419,6 +4132,15 @@ export function VideoPlayerModal({
             onTimeUpdate={handleTimeUpdate}
             onEnded={handlePlaybackEnded}
           />
+          {!isMiniMode && !isOsPipActive && (
+            <div
+              aria-hidden="true"
+              onContextMenu={(e) => e.preventDefault()}
+              onClick={!isInAppFloating ? handleSurfaceClick : undefined}
+              className="absolute inset-0 z-[5]"
+            />
+          )}
+          </>
         )}
 
         {!isOsPipActive && (
@@ -4593,7 +4315,7 @@ export function VideoPlayerModal({
               </div>
             )}
 
-        {playbackError && !dlnaPlaybackActive && (
+        {playbackError && (
           <div className="absolute inset-0 m-auto max-w-md h-fit p-6 mx-4 sm:mx-auto rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-[60] shadow-2xl">
             <AlertTriangle className="w-8 h-8 text-[#EF4444] mx-auto" />
             <p className="text-sm font-semibold text-[#F4F5F7]">Lecture impossible</p>
@@ -4638,23 +4360,6 @@ export function VideoPlayerModal({
               </button>
             </div>
           </div>
-        )}
-        {dlnaPlaybackActive && (
-          <div className="absolute top-24 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-xl bg-[#11151E]/95 border border-[#22C55E]/40 text-xs text-[#F4F5F7] shadow-xl">
-            Le serveur PlayOn envoie le film directement au téléviseur. L’iPhone/iPad n’a pas besoin de décoder la vidéo.
-          </div>
-        )}
-
-        {/* Center Play indicator when paused */}
-        {!isFireTvApp && !isPlaying && !playbackError && !ticketLoading && (
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label="Lire le média"
-            className="absolute inset-0 m-auto w-20 h-20 rounded-full playon-btn-primary flex items-center justify-center shadow-2xl hover:scale-105 transition-transform duration-150 cursor-pointer z-10"
-          >
-            <Play className="w-9 h-9 fill-current ml-1" />
-          </button>
         )}
 
         {/* Top Floating Overlay */}
@@ -4745,24 +4450,6 @@ export function VideoPlayerModal({
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
                   <span>{activeQualityBadge}</span>
-                </button>
-              )}
-
-              {canCastTv && !isFireTvApp && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDrawerTab((t) => (t === 'cast' ? 'none' : 'cast'));
-                    setControlsVisible(true);
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                    drawerTab === 'cast'
-                      ? 'playon-btn-primary'
-                      : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
-                  }`}
-                >
-                  <Cast className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Cast / TV</span>
                 </button>
               )}
 
@@ -5154,128 +4841,6 @@ export function VideoPlayerModal({
               </div>
             )}
 
-            {/* Cast / Fire TV Drawer */}
-            {canCastTv && !isFireTvApp && drawerTab === 'cast' && (
-              <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-sm font-medium text-[#F4F5F7]">
-                    <Tv className="w-4 h-4 text-[#FB923C]" />
-                    <span>Diffusion TV</span>
-                  </div>
-                  <p className="text-xs text-[#9AA3B2]">
-                    Google Cast et Fire TV : saisissez le code affiché sur l’écran TV. iPhone/iPad : utilisez AirPlay avec un téléviseur Samsung compatible.
-                  </p>
-                  {castFeedback && <p className="text-xs text-[#FDBA74] pt-1">{castFeedback}</p>}
-                  {airPlayFeedback && <p className="text-xs text-[#FDBA74] pt-1">{airPlayFeedback}</p>}
-                  {watchParty && (
-                    <p
-                      className={`text-xs pt-1 ${
-                        watchPartyConnection === 'connected'
-                          ? 'text-[#22C55E]'
-                          : watchPartyConnection === 'disconnected'
-                            ? 'text-[#EF4444]'
-                            : 'text-[#FDBA74]'
-                      }`}
-                    >
-                      Salon {watchPartyConnection === 'connected'
-                        ? 'connecté'
-                        : watchPartyConnection === 'disconnected'
-                          ? 'déconnecté'
-                          : 'en reconnexion'}
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {isIOSClient && media.mediaKind !== 'audio' && !offlineBlobUrl && !trailerMode && (
-                    <button
-                      type="button"
-                      onClick={openAirPlayPicker}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 cursor-pointer"
-                    >
-                      <Airplay className="w-4 h-4 text-[#FB923C]" />
-                      <span>AirPlay / Samsung</span>
-                    </button>
-                  )}
-                  {isIOSClient && media.mediaKind !== 'audio' && !offlineBlobUrl && !trailerMode && (
-                    <button
-                      type="button"
-                      disabled={dlnaSearching}
-                      onClick={() => void searchDlnaTvs()}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 cursor-pointer disabled:opacity-50"
-                    >
-                      <Tv className="w-4 h-4 text-[#FB923C]" />
-                      <span>
-                        {dlnaSearching ? 'Recherche…' : 'Chercher Samsung par Wi‑Fi'}
-                      </span>
-                    </button>
-                  )}
-                  <input
-                    name="player-tv-pair-code"
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={pairCodeInput}
-                    onChange={(e) => setPairCodeInput(e.target.value.replace(/\D/g, ''))}
-                    placeholder="Code 6 chiffres"
-                    className="w-36 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-sm font-mono tabular-nums text-[#F4F5F7]"
-                  />
-                  <button
-                    type="button"
-                    disabled={castBusy}
-                    onClick={submitCastPairing}
-                    className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
-                  >
-                    {castBusy ? 'Connexion...' : 'Envoyer sur TV'}
-                  </button>
-                </div>
-                {isIOSClient && media.mediaKind !== 'audio' && dlnaDevices.length > 0 && (
-                  <div className="w-full flex flex-wrap items-center gap-2">
-                    <select
-                      name="player-dlna-device"
-                      value={selectedDlnaId}
-                      onChange={(event) => setSelectedDlnaId(event.target.value)}
-                      aria-label="Téléviseur Samsung"
-                      className="min-w-[180px] flex-1 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
-                    >
-                      {dlnaDevices.map((device) => (
-                        <option key={device.id} value={device.id}>
-                          {device.name}{device.model ? ` — ${device.model}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                    {lanServerUrls.length > 1 && (
-                      <select
-                        name="player-dlna-server-url"
-                        value={selectedDlnaServerUrl}
-                        onChange={(event) => setSelectedDlnaServerUrl(event.target.value)}
-                        aria-label="Adresse LAN du serveur PlayOn"
-                        className="min-w-[180px] flex-1 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
-                      >
-                        {lanServerUrls.map((url) => (
-                          <option key={url} value={url}>{url}</option>
-                        ))}
-                      </select>
-                    )}
-                    <button
-                      type="button"
-                      disabled={dlnaBusy || !selectedDlnaServerUrl}
-                      onClick={() => void castCurrentMediaToDlna()}
-                      className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
-                    >
-                      {dlnaBusy ? 'Connexion au téléviseur…' : 'Lire directement sur Samsung'}
-                    </button>
-                  </div>
-                )}
-                {dlnaFeedback && <p className="w-full text-xs text-[#FDBA74]">{dlnaFeedback}</p>}
-                {isIOSClient && dlnaDevices.length > 0 && !selectedDlnaServerUrl && (
-                  <p className="w-full text-xs text-[#EF4444]">
-                    Adresse LAN du serveur introuvable. L’iPhone et le serveur PlayOn doivent être sur le même Wi‑Fi.
-                  </p>
-                )}
-              </div>
-            )}
-
             {offlineMessage && (
               <p className="text-xs text-[#22C55E] flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5" />
@@ -5352,7 +4917,7 @@ export function VideoPlayerModal({
               </span>
             </div>
 
-            {/* Bottom Transport Bar: Volume · (-10s · Play/Pause · +10s · Stop) · Fullscreen */}
+            {/* Bottom Transport Bar: Volume · (Revenir · Play/Pause · Suivant · Stop) · Fullscreen */}
             <div
               className={`flex flex-wrap items-center gap-2 sm:gap-4 ${
                 isFireTvApp ? 'justify-center' : 'justify-between'
@@ -5387,7 +4952,7 @@ export function VideoPlayerModal({
                 </div>
               )}
 
-              {/* Center: Revenir, Reculer (-10s), Pause/Play, Avancer (+10s), Suivant, Stop */}
+              {/* Center: Revenir, Pause/Play, Suivant, Stop */}
               <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2.5">
                 <button
                   type="button"
@@ -5410,17 +4975,6 @@ export function VideoPlayerModal({
 
                 <button
                   type="button"
-                  onClick={() => handleSkipBy(-SKIP_SECONDS)}
-                  aria-label={`Reculer de ${SKIP_SECONDS} secondes`}
-                  title={`Reculer (${SKIP_SECONDS}s)`}
-                  className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  <span>-{SKIP_SECONDS}s</span>
-                </button>
-
-                <button
-                  type="button"
                   onClick={togglePlay}
                   aria-label={isPlaying ? 'Pause' : 'Lecture'}
                   title={isPlaying ? 'Pause' : 'Lecture'}
@@ -5431,17 +4985,6 @@ export function VideoPlayerModal({
                   ) : (
                     <Play className="w-5 h-5 fill-current ml-0.5" />
                   )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSkipBy(SKIP_SECONDS)}
-                  aria-label={`Avancer de ${SKIP_SECONDS} secondes`}
-                  title={`Avancer (${SKIP_SECONDS}s)`}
-                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
-                >
-                  <span>+{SKIP_SECONDS}s</span>
-                  <RotateCw className="w-4 h-4" />
                 </button>
 
                 <button

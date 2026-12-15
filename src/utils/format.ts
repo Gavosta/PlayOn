@@ -821,12 +821,6 @@ export function getClientDeviceMeta(): {
   if (/PlayOnAndroid/i.test(ua)) {
     return { deviceId, deviceName: 'PlayOn Android Mobile', deviceType: 'android' };
   }
-  if (/PlayOnIOS/i.test(ua)) {
-    return { deviceId, deviceName: 'PlayOn iOS (iPhone / iPad)', deviceType: 'ios' };
-  }
-  if (/PlayOnMac/i.test(ua)) {
-    return { deviceId, deviceName: 'PlayOn Player macOS', deviceType: 'macos' };
-  }
   if (search.includes('mode=tv')) {
     return { deviceId, deviceName: 'TV / Récepteur Cast', deviceType: 'tv' };
   }

@@ -215,7 +215,7 @@ export async function ensurePushSubscription(
 ): Promise<PushRegistrationResult> {
   const nativeBridge = getNativeBridge();
 
-  // 1. Native Android APK / macOS App / iOS App bridge
+  // 1. Native Android APK bridge
   if (nativeBridge && typeof nativeBridge.hasNotificationPermission === 'function') {
     if (nativeBridge.hasNotificationPermission()) {
       return {

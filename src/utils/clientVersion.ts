@@ -29,7 +29,7 @@ export interface PlayOnNativeBridgeInfo {
   showLocalNotification?: (id: string, title: string, body: string, url?: string) => boolean;
 }
 
-export type PlayOnNativePlatform = 'android' | 'firetv' | 'ios' | 'windows' | null;
+export type PlayOnNativePlatform = 'android' | 'firetv' | 'windows' | null;
 
 export interface InstalledClientAppInfo {
   installedClientVersion: string | null;
@@ -209,7 +209,6 @@ export function getInstalledClientAppInfo(opts?: {
   const rawPlatform = (nativeBridge?.getPlatform?.() || '').trim().toLowerCase();
   const ua = navigator.userAgent || '';
   const uaApkMatch = /PlayOn(?:Android|FireTV)\/(\d+\.\d+\.\d+)/i.exec(ua);
-  const uaIosMatch = /PlayOnIOS\/(\d+\.\d+\.\d+)/i.exec(ua);
   const nativeBridgeVer = (nativeBridge?.getAppVersion?.() || '').trim();
   const isTvClient =
     rawPlatform === 'firetv' || opts?.appMode === 'tv' || /PlayOnFireTV|AFT[A-Z0-9]+|Silk/i.test(ua);
@@ -217,16 +216,13 @@ export function getInstalledClientAppInfo(opts?: {
   const nativePlatform: PlayOnNativePlatform =
     rawPlatform === 'android' ||
     rawPlatform === 'firetv' ||
-    rawPlatform === 'ios' ||
     rawPlatform === 'windows'
       ? rawPlatform
       : uaApkMatch
         ? isTvClient
           ? 'firetv'
           : 'android'
-        : uaIosMatch
-          ? 'ios'
-          : null;
+        : null;
 
   const isNativeApkBridge =
     Boolean(nativeBridge?.isSupported?.()) &&
@@ -235,15 +231,14 @@ export function getInstalledClientAppInfo(opts?: {
     nativeBridge?.isSupported?.() && typeof nativeBridge.installUpdate === 'function'
   );
 
-  const mobileOrIosVersion =
+  const mobileApkVersion =
     (/^\d+\.\d+\.\d+$/.test(nativeBridgeVer) && nativePlatform !== 'windows' ? nativeBridgeVer : '') ||
     uaApkMatch?.[1] ||
-    uaIosMatch?.[1] ||
     '';
 
-  if (mobileOrIosVersion) {
+  if (mobileApkVersion) {
     return {
-      installedClientVersion: mobileOrIosVersion,
+      installedClientVersion: mobileApkVersion,
       isNativeApkBridge,
       hasNativeUpdateBridge,
       nativePlatform,

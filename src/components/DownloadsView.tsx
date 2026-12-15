@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Apple,
   Check,
   ChevronDown,
   ChevronUp,
@@ -9,7 +8,6 @@ import {
   ExternalLink,
   Laptop,
   Smartphone,
-  Tablet,
   Tv,
   X,
 } from 'lucide-react';
@@ -57,36 +55,6 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     icon: Laptop,
   },
   {
-    target: 'apple-macos',
-    title: 'Apple Mac (iMac & MacBook)',
-    badge: 'macOS Universal',
-    platformMeta: 'macOS 12+ · Apple Silicon & Intel · .dmg',
-    installerName: 'PlayOn-macOS-Player.dmg',
-    summary:
-      'Application macOS native WebKit sombre pour iMac et MacBook avec support AirPlay, Picture-in-Picture et connexion LAN/HTTPS.',
-    details: [
-      'Compatible M1 / M2 / M3 / M4 & Mac Intel avec icône Dock PlayOn',
-      'Clic droit → Ouvrir au premier lancement (ou script local Install-PlayOn-Mac.command)',
-    ],
-    commandHint: 'chmod +x ./Install-PlayOn-Mac.command && ./Install-PlayOn-Mac.command',
-    icon: Apple,
-  },
-  {
-    target: 'apple-ios',
-    title: 'Apple iPhone & iPad',
-    badge: 'iOS / iPadOS',
-    platformMeta: 'iPhone & iPad · Safari PWA',
-    installerName: 'PlayOn-iPhone-iPad.mobileconfig',
-    summary:
-      'Ajoutez PlayOn à l’écran d’accueil depuis Safari pour l’ouvrir en plein écran. iOS ne permet pas l’installation silencieuse d’une application native depuis un site web.',
-    details: [
-      'Dans Safari, touchez Partager → Sur l’écran d’accueil → Ajouter',
-      'Le profil WebClip (.mobileconfig) est une alternative facultative et demande une confirmation dans Réglages',
-    ],
-    commandHint: 'Safari → Partager → Sur l’écran d’accueil → Ajouter',
-    icon: Tablet,
-  },
-  {
     target: 'android-apk',
     title: 'Android Mobile',
     badge: 'Smartphone & Tablette',
@@ -128,7 +96,7 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     details: [
       'Méthode rapide sans PC : ouvrez Internet sur la TV Samsung → saisissez l’URL HTTPS ou Wi-Fi TV → ajoutez aux Favoris',
       'Méthode Smart Hub (.wgt) : téléchargez le Pack Tizen (.zip), activez Apps → 12345 sur la TV et lancez Install-Samsung-TV.ps1',
-      'Compatible code d’appairage TV à 6 chiffres, télécommande Samsung, DLNA et AirPlay 2',
+      'Compatible code d’appairage TV à 6 chiffres, télécommande Samsung et DLNA',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Samsung-TV.ps1',
     icon: Tv,
@@ -139,7 +107,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
   const [copiedKey, setCopiedKey] = useState<string>('');
-  const [showIosGuide, setShowIosGuide] = useState(false);
   const [showFirestickGuide, setShowFirestickGuide] = useState(false);
   const [showSamsungGuide, setShowSamsungGuide] = useState(false);
 
@@ -192,14 +159,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
     return `/api/downloads/${target}?${params.toString()}`;
   };
 
-  const buildIosMobileConfigHref = () => {
-    const params = new URLSearchParams({
-      endpoint: endpointMode,
-      origin: getPlayOnServerOrigin(),
-    });
-    return `/api/downloads/apple-ios/mobileconfig?${params.toString()}`;
-  };
-
   const copyText = (key: string, value: string) => {
     navigator.clipboard?.writeText(value).then(() => {
       setCopiedKey(key);
@@ -208,37 +167,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   };
 
   const renderPrimaryAction = (spec: AppInstallSpec) => {
-    if (spec.target === 'apple-ios') {
-      return (
-        <div className="flex flex-wrap items-center gap-2">
-          <PWAInstallButton />
-          <a
-            href={buildIosMobileConfigHref()}
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs whitespace-nowrap shrink-0"
-            title="Télécharger un profil WebClip alternatif. iOS demandera de confirmer son installation dans Réglages."
-          >
-            <Download className="w-4 h-4" />
-            <span>Profil WebClip (facultatif)</span>
-          </a>
-          <button
-            type="button"
-            onClick={() => setShowIosGuide(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <span>Guide Safari PWA</span>
-          </button>
-          <a
-            href={buildLocalPackHref('apple-ios')}
-            download
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
-            title="Télécharger l'archive contenant le profil .mobileconfig et le projet SwiftUI Xcode"
-          >
-            <span>Pack Xcode (.zip)</span>
-          </a>
-        </div>
-      );
-    }
-
     if (spec.target === 'samsung-tv') {
       return (
         <div className="flex flex-wrap items-center gap-2">
@@ -304,8 +232,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
       );
     }
 
-    const releaseExtLabel =
-      spec.target === 'apple-macos' ? 'Release GitHub (.dmg)' : 'Release GitHub (.exe / .apk)';
+    const releaseExtLabel = 'Release GitHub (.exe / .apk)';
 
     return (
       <div className="flex flex-wrap items-center gap-2">
@@ -498,86 +425,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
       </section>
 
 
-      {showIosGuide && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Installer sur iPhone ou iPad"
-        >
-          <div className="w-full max-w-md bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-[#F4F5F7]">
-                Installer sur iPhone / iPad
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowIosGuide(false)}
-                className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-                aria-label="Fermer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs sm:text-sm text-[#9AA3B2]">
-              <div className="p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-2">
-                <p className="font-semibold text-[#FDBA74]">
-                  Option A — Ajouter la PWA depuis Safari (recommandé)
-                </p>
-                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
-                  <li>
-                    Ouvrez PlayOn dans <strong className="text-[#F4F5F7]">Safari</strong>.
-                  </li>
-                  <li>
-                    Touchez <strong className="text-[#F4F5F7]">Partager</strong> →{' '}
-                    <strong className="text-[#F4F5F7]">Sur l’écran d’accueil</strong> →{' '}
-                    <strong className="text-[#F4F5F7]">Ajouter</strong>.
-                  </li>
-                  <li>Lancez ensuite PlayOn depuis l’icône de l’écran d’accueil.</li>
-                </ol>
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-2">
-                <p className="font-semibold text-[#F4F5F7]">
-                  Option B — Profil WebClip (.mobileconfig, facultatif)
-                </p>
-                <p className="leading-relaxed">
-                  Ce profil crée un raccourci plein écran, pas une application native. iOS exige une confirmation manuelle.
-                </p>
-                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
-                  <li>
-                    Dans Safari, téléchargez le{' '}
-                    <a
-                      href={buildIosMobileConfigHref()}
-                      className="text-[#FB923C] underline font-medium"
-                    >
-                      profil WebClip
-                    </a>{' '}
-                    et autorisez son téléchargement.
-                  </li>
-                  <li>
-                    Ouvrez <strong className="text-[#F4F5F7]">Réglages</strong> →{' '}
-                    <strong className="text-[#F4F5F7]">Profil téléchargé</strong>.
-                  </li>
-                  <li>
-                    Touchez <strong className="text-[#F4F5F7]">Installer</strong> et confirmez les demandes d’iOS.
-                  </li>
-                </ol>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowIosGuide(false)}
-              className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
-            >
-              Compris
-            </button>
-          </div>
-        </div>
-      )}
-
       {showSamsungGuide && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
@@ -676,10 +523,10 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
 
               <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1">
                 <p className="font-semibold text-[#F4F5F7]">
-                  Option C — Diffusion sans installation (DLNA / AirPlay 2)
+                  Option C — Diffusion sans installation (DLNA)
                 </p>
                 <p className="leading-relaxed">
-                  Depuis votre téléphone ou PC, ouvrez <strong className="text-[#F4F5F7]">Cast / TV</strong> puis <strong className="text-[#F4F5F7]">Rechercher des téléviseurs</strong> sur le même Wi-Fi.
+                  Depuis votre téléphone ou PC, ouvrez <strong className="text-[#F4F5F7]">Diffusion TV</strong> puis <strong className="text-[#F4F5F7]">Rechercher des téléviseurs</strong> sur le même Wi-Fi.
                 </p>
               </div>
             </div>

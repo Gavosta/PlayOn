@@ -59,8 +59,6 @@ if (fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
 const SOURCE_TARGETS: ClientTarget[] = [
   'windows-server',
   'windows',
-  'apple-macos',
-  'apple-ios',
   'android-apk',
   'firestick',
 ];
@@ -146,10 +144,6 @@ for (const target of SOURCE_TARGETS) {
       fs.cpSync(DIST_DIR, webAssetsDir, { recursive: true, force: true });
     }
 
-    if (target === 'apple-macos' && fs.existsSync(appIconSrc)) {
-      fs.copyFileSync(appIconSrc, path.join(targetExtractRoot, 'app-icon.png'));
-    }
-
     const appIcon192Src = path.join(publicDir, 'pwa-192x192.png');
     const appIconMaskableSrc = path.join(publicDir, 'pwa-maskable-512x512.png');
 
@@ -217,14 +211,13 @@ const detailedHighlights = [
   '### Démarrage plus rapide & interface progressive',
   '- **Chargement à la demande sur Windows, mobile et TV** : le lecteur vidéo, la diffusion, l’administration, les détails média et les téléchargements sont chargés seulement à leur ouverture, avec un indicateur visuel accessible. Le bundle JavaScript initial a été réduit d’environ 34 % (de 1 033 à 679 Ko, avant gzip).',
   '',
-  '### Compatibilité Apple (macOS/iPadOS), historique par compte & lecteur optimisé (v' + RELEASE_VERSION + ')',
-  '- **Lecture fiable sur MacBook, iPad et iPhone** : amélioration de la détection iPadOS/Safari WebKit, démarrage HLS accéléré et prévention des faux messages d’erreur de compatibilité lors du lancement ou des micro-coupures.',
+  '### Historique par compte & lecteur optimisé (v' + RELEASE_VERSION + ')',
   '- **Historique de lecture isolé par compte** : chaque utilisateur conserve désormais strictement son propre historique, sa progression et sa liste sans mélange entre comptes.',
   '- **Bouton quitter (`X`) discret en lecture** : le bouton `X` en haut de l’écran disparaît automatiquement après 10 secondes de lecture et réapparaît d’un simple toucher/clic sur l’écran.',
   '- **Icône de mise à jour lumineuse & tableau Admin épuré** : nouvelle icône de mise à jour orange animée pour repérer immédiatement les nouvelles versions, et interface Admin allégée.',
   '',
   '### Mini-lecteur flottant, lecture optimisée & préférences synchronisées',
-  '- **Mini-lecteur flottant sur Mobile, Tablette & Windows** : sur mobile/tablette, maintenez le doigt au centre pour déplacer la fenêtre et sur n’importe quel coin pour ajuster sa taille (avec prise en charge du Picture-in-Picture natif Android/iOS) ; sur Windows, maintenez le clic souris dans la fenêtre pour la déplacer et sur n’importe quel coin pour la redimensionner.',
+  '- **Mini-lecteur flottant sur Mobile, Tablette & Windows** : sur mobile/tablette, maintenez le doigt au centre pour déplacer la fenêtre et sur n’importe quel coin pour ajuster sa taille (avec prise en charge du Picture-in-Picture natif Android) ; sur Windows, maintenez le clic souris dans la fenêtre pour la déplacer et sur n’importe quel coin pour la redimensionner.',
   '- **Déplacement fluide & fenêtre PiP hors de PlayOn** : le déplacement du mini-lecteur est limité aux mises à jour visuelles nécessaires pour éviter de perturber la vidéo ; le Picture-in-Picture système peut rester au-dessus des autres applications et se déplacer sur l’écran. Android/Fire TV l’ouvrent aussi automatiquement lorsque l’utilisateur quitte PlayOn pendant une vidéo, si l’appareil prend en charge le PiP.',
   '- **Arrêt réel en pause/stop & lecture Originale stabilisée** : la lecture ne continue plus en arrière-plan après Pause/Stop, les pauses/écrans noirs en qualité Originale sont corrigés, et la barre de progression est synchronisée avec la position réelle.',
   '- **Jaquettes ultra-rapides & réglages lecteur synchronisés** : affichage accéléré des couvertures/jaquettes sur tout le catalogue et synchronisation automatique des choix utilisateur (qualité vidéo, piste audio, sous-titres, volume) entre sessions et appareils.',
@@ -267,11 +260,9 @@ ${changelogSection}
 ## Fichiers disponibles dans cette version
 - **PC Serveur Hôte (Windows)** : \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`
 - **Lecteur PC Client (Windows)** : \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`
-- **Apple iMac & MacBook (macOS Universal)** : \`PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg\`
 - **Smartphone & Tablette Android** : \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\`
 - **Bundle interface Android OTA** : \`playon-web-bundle.zip\` (proposé uniquement lorsque le serveur connecté est à la même version)
 - **Amazon Fire TV Stick / Android TV / Google TV** : \`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`
-- **Apple iPhone & iPad (iOS / iPadOS)** : Profil \`.mobileconfig\` en 1 clic & Safari PWA depuis votre serveur PlayOn
 
 ---
 
@@ -291,39 +282,14 @@ ${changelogSection}
 3. Saisissez l'adresse du serveur Hôte (\`http://IP-LOCALE:3000\` sur le Wi-Fi/LAN, ou l'URL \`https://...\` à distance).
 4. Connectez-vous avec votre identifiant client et mot de passe.
 
-### 3. Apple iMac & MacBook (\`PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg\`)
-*Application native macOS Universal (Apple Silicon M1–M4 & Intel) avec AirPlay et plein écran.*
-1. Téléchargez et ouvrez \`PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg\`.
-2. Glissez **PlayOn Player** dans votre dossier **Applications**.
-3. Au premier lancement uniquement, faites **clic droit → Ouvrir** (ou **Réglages Système → Confidentialité et sécurité → Ouvrir quand même**).
-4. Saisissez l'adresse LAN ou HTTPS du serveur PlayOn puis connectez-vous avec votre compte client.
-
-### 4. Smartphone & Tablette Android (\`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\`)
+### 3. Smartphone & Tablette Android (\`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\`)
 1. Téléchargez \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\` directement depuis votre téléphone Android.
 2. Ouvrez le fichier \`.apk\` téléchargé et autorisez **Installer des applications inconnues** pour votre navigateur si Android le demande.
 3. Validez l'installation puis ouvrez **PlayOn**.
 4. Entrez l'adresse du serveur (LAN ou HTTPS externe) puis connectez-vous avec votre compte client.
 5. Si le serveur et l’interface de la release sont compatibles, PlayOn propose leur mise à jour OTA dans l’application. Les changements natifs Android nécessitent toujours une nouvelle APK.
 
-### 5. Apple iPhone & iPad (iOS / iPadOS · Profil \`.mobileconfig\` & Safari PWA)
-*Note importante : utilisez obligatoirement **Safari** sur votre iPhone ou iPad (Apple bloque l'installation des profils dans Chrome, Edge ou Firefox sur iOS).*
-
-**Option A — Profil Apple pré-configuré (\`.mobileconfig\`) — Sans App Store ni câble :**
-*Ce profil installe une icône PlayOn en plein écran sur votre écran d'accueil, déjà configurée avec l'adresse exacte de votre serveur.*
-1. Ouvrez **Safari** sur votre iPhone ou iPad et accédez à votre serveur PlayOn (\`http://IP-DU-SERVEUR:3000\` sur le Wi-Fi de la maison, ou votre URL \`https://...\` à distance).
-2. Connectez-vous avec votre compte PlayOn, puis ouvrez l'onglet **Applications**.
-3. Descendez jusqu'à la carte **Apple iPhone & iPad** et appuyez sur **Profil iOS (.mobileconfig)**.
-4. Quand iOS affiche *« Ce site web tente de télécharger un profil de configuration »*, touchez **Autoriser**, puis **Fermer**.
-5. Ouvrez l'application **Réglages** de votre iPhone/iPad, puis touchez **Profil téléchargé** tout en haut *(ou allez dans **Réglages → Général → VPN et gestion de l'appareil → PlayOn**)*.
-6. Touchez **Installer** en haut à droite, entrez votre code d'accès iPhone/iPad si demandé, confirmez **Installer**, puis touchez **OK**.
-7. Revenez sur l'écran d'accueil : l'icône **PlayOn** s'ouvre en plein écran directement sur votre serveur *(si l'adresse du serveur change plus tard, supprimez l'ancien profil dans **Réglages → Général → VPN et gestion de l'appareil** et re-téléchargez-le)*.
-
-**Option B — Ajout rapide Safari (sans passer par Réglages) :**
-1. Ouvrez **Safari** sur votre iPhone ou iPad et affichez la page PlayOn de votre serveur.
-2. Appuyez sur le bouton **Partager** (carré avec une flèche vers le haut) dans la barre Safari.
-3. Faites défiler vers le bas, sélectionnez **Sur l'écran d'accueil**, puis appuyez sur **Ajouter**.
-
-### 6. Amazon Fire TV Stick / Android TV / Google TV (\`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`)
+### 4. Amazon Fire TV Stick / Android TV / Google TV (\`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`)
 **Option A — Installation directe sur la TV (via Downloader) :**
 1. Sur Fire TV, ouvrez **Paramètres → Ma Fire TV → Options pour les développeurs** et activez **Applications de sources inconnues** (ou pour **Downloader**).
 2. Installez l'app gratuite **Downloader** depuis l'Appstore Amazon (ou Google Play sur Android TV).
@@ -333,15 +299,15 @@ ${changelogSection}
 **Option B — Sans installation (navigateur TV) :**
 - Ouvrez **Amazon Silk** (Fire TV) ou votre navigateur TV et allez simplement sur \`http://IP-DU-SERVEUR:3000/?mode=tv\`.
 
-### 7. Chromecast / Google Cast
-- Aucune application à installer sur le Chromecast : ouvrez PlayOn sur Chrome, Edge ou Android Mobile, cliquez sur l'icône **Cast / TV** et sélectionnez votre téléviseur.
+### 5. Chromecast / Google Cast
+- Aucune application à installer sur le Chromecast : ouvrez PlayOn sur Chrome, Edge ou Android Mobile, ouvrez **Diffusion TV** et sélectionnez votre téléviseur.
 `;
 
 fs.writeFileSync(path.join(RELEASES_DIR, 'RELEASE-NOTES.md'), releaseNotes, 'utf8');
 
 if (!writeZips) {
   const placeholderSums = [
-    '# Les empreintes SHA-256 finales sont calculées automatiquement lors de la publication GitHub Actions des installateurs .exe, .dmg et .apk.',
+    '# Les empreintes SHA-256 finales sont calculées automatiquement lors de la publication GitHub Actions des installateurs .exe et .apk.',
   ];
   fs.writeFileSync(path.join(RELEASES_DIR, 'SHA256SUMS.txt'), `${placeholderSums.join('\n')}\n`, 'utf8');
 }

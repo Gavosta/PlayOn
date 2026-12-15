@@ -311,8 +311,6 @@ export interface AdminWatchPartyOverview {
 export type ClientTarget =
   | 'windows-server'
   | 'windows'
-  | 'apple-macos'
-  | 'apple-ios'
   | 'android-apk'
   | 'firestick'
   | 'samsung-tv'

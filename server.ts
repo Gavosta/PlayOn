@@ -47,7 +47,6 @@ import { getHostRamStats, getHostStorageDisks } from './server/hostMetrics.ts';
 import { isAllowedSysNestRequest as isAllowedSysNestRoute } from './server/sysNestPermissions.ts';
 import { getContentFollowKey } from './src/utils/contentFollow.ts';
 import {
-  buildAppleMobileConfig,
   buildCastReceiverHtml,
   buildClientPackage,
   buildReleaseManifest,
@@ -2990,7 +2989,7 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const isExplicitDownload = req.query.download === '1';
   const rawUa = String(req.headers['user-agent'] || '');
   const isAppleWebKitClient =
-    /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(rawUa) ||
+    /iPhone|iPad|iPod/i.test(rawUa) ||
     (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(rawUa) && !/android/i.test(rawUa));
   const MAX_WEBKIT_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB progressive chunks for Apple AVPlayer only
 
@@ -10702,13 +10701,11 @@ async function startServer() {
         const brandBonus = /^playon/i.test(name) ? 0 : 10;
         if (/host-admin-setup/i.test(name)) return brandBonus + 1;
         if (/player-setup/i.test(name)) return brandBonus + 2;
-        if (/macos.*\.dmg$/i.test(name)) return brandBonus + 3;
-        if (/android-mobile\.apk$/i.test(name)) return brandBonus + 4;
-        if (/firestick-tv\.apk$/i.test(name)) return brandBonus + 5;
-        if (/\.exe$/i.test(name)) return brandBonus + 6;
-        if (/\.dmg$/i.test(name)) return brandBonus + 7;
-        if (/\.apk$/i.test(name)) return brandBonus + 8;
-        return brandBonus + 9;
+        if (/android-mobile\.apk$/i.test(name)) return brandBonus + 3;
+        if (/firestick-tv\.apk$/i.test(name)) return brandBonus + 4;
+        if (/\.exe$/i.test(name)) return brandBonus + 5;
+        if (/\.apk$/i.test(name)) return brandBonus + 6;
+        return brandBonus + 7;
       };
       const sourceAssets = filteredAssets.length > 0 ? filteredAssets : rawAssets;
       const assets = sourceAssets.sort((a, b) => rankAsset(a.name) - rankAsset(b.name));
@@ -11414,42 +11411,12 @@ async function startServer() {
     });
   });
 
-  // 1-tap Apple Configuration Profile (.mobileconfig) for iPhone & iPad full-screen Home Screen app
-  app.get('/api/downloads/apple-ios/mobileconfig', (req, res) => {
-    const settings = readSettings();
-    const lanUrls = getLanUrls(PORT);
-    const lanUrl = lanUrls[0] || `http://localhost:${PORT}`;
-    const localhostUrl = `http://localhost:${PORT}`;
-    const endpointChoice = String(req.query.endpoint || 'lan');
-
-    let primaryUrl = lanUrl;
-    if (endpointChoice === 'localhost') {
-      primaryUrl = localhostUrl;
-    } else if (endpointChoice === 'external' && settings.externalUrl) {
-      primaryUrl = settings.externalUrl;
-    } else if (typeof req.query.origin === 'string' && req.query.origin.startsWith('http')) {
-      primaryUrl = req.query.origin;
-    }
-
-    const xml = buildAppleMobileConfig({
-      serverUrl: primaryUrl,
-      serverName: settings.serverName,
-    });
-
-    res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', 'attachment; filename="PlayOn-iPhone-iPad.mobileconfig"');
-    res.send(xml);
-  });
-
-  // Downloadable Windows, Apple macOS/iOS, Android APK, Firestick & Cast packages
+  // Downloadable Windows, Android APK, Firestick, Samsung TV & Cast packages
   app.get('/api/downloads/:target', (req, res) => {
     const targetParam = String(req.params.target || '') as ClientTarget;
     const allowedTargets: ClientTarget[] = [
       'windows-server',
       'windows',
-      'apple-macos',
-      'apple-ios',
       'android-apk',
       'firestick',
       'samsung-tv',

@@ -27,7 +27,7 @@ export function isAppleWebKitUserAgent(ua: string, maxTouchPoints = 0): boolean 
   const isAppleTouchMac = /Macintosh/i.test(ua) && maxTouchPoints > 1;
   return (
     isAppleTouchMac ||
-    /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(ua) ||
+    /iPhone|iPad|iPod/i.test(ua) ||
     (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua) && !/android/i.test(ua))
   );
 }

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Airplay,
   Cast,
   Check,
   Copy,
@@ -27,7 +26,6 @@ import type {
 } from '../types/media';
 import { formatDuration, formatSeriesEpisodeLabel } from '../utils/format';
 import { getPlayOnServerOrigin } from '../utils/clientVersion';
-import { isIOSDevice } from '../utils/device';
 import { isSeriesMediaItem } from './MediaDetailView';
 
 export interface CreateWatchPartyOptions {
@@ -140,9 +138,6 @@ export function CastView({
   const [copiedCode, setCopiedCode] = useState(false);
 
   const tvUrl = `${network?.lanUrls[0] || getPlayOnServerOrigin()}/?mode=tv`;
-  const isIOSClient =
-    typeof navigator !== 'undefined' &&
-    isIOSDevice(navigator.userAgent || '', navigator.platform || '', navigator.maxTouchPoints);
 
   // Group server catalog into individual media + grouped series for clean selection
   const catalogEntries = useMemo<CatalogPickerEntry[]>(() => {
@@ -1115,39 +1110,6 @@ export function CastView({
               est envoyé à la position et à l’état de lecture actuels; les pauses et sauts du Watch Party
               sont ensuite synchronisés.
             </p>
-            {isIOSClient && (
-              <div className="grid gap-3 p-3 rounded-xl bg-[#090B10] border border-white/[0.08] sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-                <label className="space-y-1 text-xs text-[#9AA3B2]">
-                  AirPlay depuis l’iPhone
-                  <select
-                    name="cast-airplay-media"
-                    value={selectedMediaId}
-                    onChange={(event) => setSelectedMediaId(event.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7]"
-                  >
-                    {videoCatalog.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.seriesName ? `${item.seriesName} — ` : ''}{item.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  disabled={!selectedMedia}
-                  onClick={() => {
-                    if (selectedMedia) onOpenMedia(selectedMedia);
-                  }}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 cursor-pointer disabled:opacity-50"
-                >
-                  <Airplay className="w-4 h-4 text-[#FB923C]" />
-                  <span>Ouvrir puis choisir la TV</span>
-                </button>
-                <p className="text-[11px] text-[#7C8798] sm:col-span-2">
-                  Dans le lecteur, ouvrez « Cast / TV » puis « AirPlay / Samsung ». Le téléviseur doit prendre en charge AirPlay 2 et être sur le même Wi-Fi.
-                </p>
-              </div>
-            )}
             <button
               type="button"
               onClick={() => void discoverDlnaDevices()}
