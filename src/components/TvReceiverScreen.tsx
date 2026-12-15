@@ -9,6 +9,8 @@ import {
   Film,
   Layers,
   LayoutGrid,
+  Maximize2,
+  Minimize2,
   Music,
   Pause,
   Play,
@@ -46,6 +48,7 @@ import {
   buildWatchCollectionLookup,
   formatDuration,
   formatPlayerTime,
+  formatSeasonEpisodeOnly,
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
   getClientTabSyncId,
@@ -303,6 +306,15 @@ export function TvReceiverScreen({
   );
   const userChangedQualityRef = useRef(false);
   const [qualityOpen, setQualityOpen] = useState(false);
+  const [tvFillWidth, setTvFillWidth] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('playon_tv_video_fit') === 'cover';
+    } catch {
+      return false;
+    }
+  });
+  const [tvControlsVisible, setTvControlsVisible] = useState(true);
+  const tvControlsTimerRef = useRef<number | null>(null);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
   const [playbackError, setPlaybackError] = useState('');
@@ -1153,10 +1165,56 @@ export function TvReceiverScreen({
     next: handleNextTvMedia,
   };
 
+  const revealTvControls = useCallback(() => {
+    setTvControlsVisible(true);
+    if (tvControlsTimerRef.current !== null) {
+      window.clearTimeout(tvControlsTimerRef.current);
+      tvControlsTimerRef.current = null;
+    }
+    tvControlsTimerRef.current = window.setTimeout(() => {
+      tvControlsTimerRef.current = null;
+      setTvControlsVisible(false);
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    if (!localMedia) {
+      if (tvControlsTimerRef.current !== null) {
+        window.clearTimeout(tvControlsTimerRef.current);
+        tvControlsTimerRef.current = null;
+      }
+      return;
+    }
+    if (!isPlaying || qualityOpen || Boolean(playbackError) || needsPlaybackGesture || autoplayMutedNotice) {
+      if (tvControlsTimerRef.current !== null) {
+        window.clearTimeout(tvControlsTimerRef.current);
+        tvControlsTimerRef.current = null;
+      }
+      setTvControlsVisible(true);
+      return;
+    }
+    revealTvControls();
+    return () => {
+      if (tvControlsTimerRef.current !== null) {
+        window.clearTimeout(tvControlsTimerRef.current);
+        tvControlsTimerRef.current = null;
+      }
+    };
+  }, [
+    autoplayMutedNotice,
+    isPlaying,
+    localMedia?.id,
+    needsPlaybackGesture,
+    playbackError,
+    qualityOpen,
+    revealTvControls,
+  ]);
+
   // Fire TV / Android TV remote & keyboard playback shortcuts
   useEffect(() => {
     if (!localMedia) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      revealTvControls();
       const activeTag = document.activeElement?.tagName;
       const isSlider =
         activeTag === 'INPUT' && (document.activeElement as HTMLInputElement).type === 'range';
@@ -1210,7 +1268,7 @@ export function TvReceiverScreen({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [attemptTvPlayback, handleStopTvPlayback, localMedia?.id]);
+  }, [attemptTvPlayback, handleStopTvPlayback, localMedia?.id, revealTvControls]);
 
   // Smooth rAF sync for TV progress bar directly via DOM refs (zero periodic React re-renders during playback)
   useEffect(() => {
@@ -1615,33 +1673,59 @@ export function TvReceiverScreen({
     [activeTvShuffleSeed, tvRawLibraryShelves]
   );
 
+  const tvSeasonalShelves = useMemo(
+    () =>
+      tvLibraryShelves.filter(
+        (shelf) =>
+          shelf.filterKind === 'holiday' ||
+          shelf.filterKind === 'remembrance' ||
+          shelf.filterKind === 'valentine' ||
+          shelf.filterKind === 'halloween'
+      ),
+    [tvLibraryShelves]
+  );
+
+  const tvRegularLibraryShelves = useMemo(
+    () =>
+      tvLibraryShelves.filter(
+        (shelf) =>
+          shelf.filterKind !== 'holiday' &&
+          shelf.filterKind !== 'remembrance' &&
+          shelf.filterKind !== 'valentine' &&
+          shelf.filterKind !== 'halloween'
+      ),
+    [tvLibraryShelves]
+  );
+
   const INITIAL_TV_SHELVES = 5;
   const [visibleTvShelfCount, setVisibleTvShelfCount] = useState(INITIAL_TV_SHELVES);
   const tvShelfLoadSentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (tvLibraryShelves.length === 0) {
+    if (tvRegularLibraryShelves.length === 0) {
       setVisibleTvShelfCount(INITIAL_TV_SHELVES);
       return;
     }
     setVisibleTvShelfCount((prev) =>
-      Math.max(INITIAL_TV_SHELVES, Math.min(prev, tvLibraryShelves.length))
+      Math.max(INITIAL_TV_SHELVES, Math.min(prev, tvRegularLibraryShelves.length))
     );
-  }, [tvLibraryShelves.length]);
+  }, [tvRegularLibraryShelves.length]);
 
   useEffect(() => {
-    if (visibleTvShelfCount >= tvLibraryShelves.length) return;
+    if (visibleTvShelfCount >= tvRegularLibraryShelves.length) return;
     const node = tvShelfLoadSentinelRef.current;
     if (!node) return;
     if (typeof IntersectionObserver === 'undefined') {
-      setVisibleTvShelfCount(tvLibraryShelves.length);
+      setVisibleTvShelfCount(tvRegularLibraryShelves.length);
       return;
     }
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
           startTransition(() => {
-            setVisibleTvShelfCount((prev) => Math.min(tvLibraryShelves.length, prev + 4));
+            setVisibleTvShelfCount((prev) =>
+              Math.min(tvRegularLibraryShelves.length, prev + 4)
+            );
           });
         }
       },
@@ -1649,11 +1733,11 @@ export function TvReceiverScreen({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [tvLibraryShelves.length, visibleTvShelfCount]);
+  }, [tvRegularLibraryShelves.length, visibleTvShelfCount]);
 
   const visibleTvLibraryShelves = useMemo(
-    () => tvLibraryShelves.slice(0, visibleTvShelfCount),
-    [tvLibraryShelves, visibleTvShelfCount]
+    () => tvRegularLibraryShelves.slice(0, visibleTvShelfCount),
+    [tvRegularLibraryShelves, visibleTvShelfCount]
   );
 
   const activeTvSelectedShelf = useMemo(
@@ -1881,59 +1965,22 @@ export function TvReceiverScreen({
     const tvProgressPct =
       sliderMax > 0 ? Math.max(0, Math.min(100, (displayedTime / sliderMax) * 100)) : 0;
 
+    const showOverlayControls =
+      tvControlsVisible ||
+      !isPlaying ||
+      qualityOpen ||
+      Boolean(playbackError) ||
+      needsPlaybackGesture ||
+      autoplayMutedNotice;
+
     return (
-      <div className="h-[100dvh] bg-black text-[#F4F5F7] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-4 px-[max(1.5rem,4vw)] py-3 sm:py-4 bg-[#090B10]/90 border-b border-white/10 shrink-0">
-          <div className="flex items-center gap-4 min-w-0">
-            <button
-              type="button"
-              onClick={handleStopTvPlayback}
-              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#171C28] text-sm font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Fiche</span>
-            </button>
-            <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-semibold truncate">{localMedia.title}</h1>
-              <p className="text-xs text-[#9AA3B2] truncate">
-                {localMedia.category} · {localMedia.resolution}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setQualityOpen((v) => !v)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
-                qualityOpen || activeQuality !== 'original' || safeMode
-                  ? 'playon-btn-primary'
-                  : 'bg-[#171C28] border border-white/10 text-[#F4F5F7]'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>
-                {activeQuality === 'original'
-                  ? 'Original'
-                  : isVideoTranscodeQuality(activeQuality)
-                    ? getVideoQualityPreset(activeQuality).shortLabel
-                    : activeQuality.toUpperCase()}
-                {safeMode ? ' · Compatible' : ''}
-              </span>
-            </button>
-
-            {session && (
-              <div className="text-right">
-                <p className="text-xs text-[#9AA3B2]">Code TV</p>
-                <p className="text-lg font-mono tabular-nums playon-text-gradient">
-                  {session.code}
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black px-[max(1rem,4vw)] py-3 gap-3">
+      <div
+        onMouseMove={revealTvControls}
+        onTouchStart={revealTvControls}
+        className="fixed inset-0 z-50 h-[100dvh] w-full bg-black text-[#F4F5F7] overflow-hidden select-none"
+      >
+        {/* Full-bleed edge-to-edge video canvas */}
+        <div className="absolute inset-0 w-full h-full flex items-center justify-center bg-black">
           {autoplayMutedNotice && !playbackError && (
             <button
               type="button"
@@ -1945,7 +1992,7 @@ export function TvReceiverScreen({
                 }
                 setAutoplayMutedNotice(false);
               }}
-              className="absolute top-6 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold shadow-2xl cursor-pointer"
+              className="absolute top-20 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold shadow-2xl cursor-pointer"
             >
               <VolumeX className="w-4 h-4" />
               <span>Son coupé — Appuyez pour activer l’audio</span>
@@ -1975,7 +2022,7 @@ export function TvReceiverScreen({
               </span>
             </button>
           )}
-          <div className="relative w-full flex-1 min-h-0 flex items-center justify-center">
+          <div className="relative w-full h-full flex items-center justify-center">
           <video
             key={videoKey}
             ref={videoRef}
@@ -2240,12 +2287,13 @@ export function TvReceiverScreen({
               syncTvProgress(localMedia, finalDur, finalDur, true, true);
               if (el) el.currentTime = el.duration || el.currentTime;
             }}
-            className="w-full h-full max-h-[calc(100dvh-14.5rem)] object-contain rounded-xl bg-black pointer-events-none"
+            className={`w-full h-full ${tvFillWidth ? 'object-cover' : 'object-contain'} bg-black pointer-events-none`}
           />
           <div
             aria-hidden="true"
             onContextMenu={(e) => e.preventDefault()}
             onClick={() => {
+              revealTvControls();
               const el = videoRef.current;
               if (!el) return;
               if (autoplayMutedNotice) {
@@ -2264,12 +2312,108 @@ export function TvReceiverScreen({
                 el.pause();
               }
             }}
-            className="absolute inset-0 z-[5] rounded-xl"
+            className="absolute inset-0 z-[5]"
           />
           </div>
+        </div>
 
+        {/* Floating overlay header */}
+        <div
+          className={`absolute top-0 inset-x-0 z-30 flex flex-wrap items-center justify-between gap-4 px-[max(1.5rem,4vw)] pt-[max(0.75rem,env(safe-area-inset-top))] pb-6 bg-gradient-to-b from-black/85 via-black/45 to-transparent transition-opacity duration-300 ${
+            showOverlayControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="flex items-center gap-4 min-w-0">
+            <button
+              type="button"
+              onClick={handleStopTvPlayback}
+              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#171C28]/90 backdrop-blur-md text-sm font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Fiche</span>
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-semibold truncate">{localMedia.title}</h1>
+              <p className="text-xs text-[#9AA3B2] truncate">
+                {localMedia.category} · {localMedia.resolution}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {localMedia.mediaKind !== 'audio' && (
+              <button
+                type="button"
+                onClick={() => {
+                  revealTvControls();
+                  setTvFillWidth((prev) => {
+                    const next = !prev;
+                    try {
+                      localStorage.setItem('playon_tv_video_fit', next ? 'cover' : 'contain');
+                    } catch {
+                      // Ignore storage failure
+                    }
+                    return next;
+                  });
+                }}
+                title={tvFillWidth ? 'Revenir au format original' : 'Remplir toute la largeur'}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none backdrop-blur-md ${
+                  tvFillWidth
+                    ? 'playon-btn-primary'
+                    : 'bg-[#171C28]/90 border border-white/10 text-[#F4F5F7]'
+                }`}
+              >
+                {tvFillWidth ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+                <span>{tvFillWidth ? 'Format original' : 'Pleine largeur'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                revealTvControls();
+                setQualityOpen((v) => !v);
+              }}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none backdrop-blur-md ${
+                qualityOpen || activeQuality !== 'original' || safeMode
+                  ? 'playon-btn-primary'
+                  : 'bg-[#171C28]/90 border border-white/10 text-[#F4F5F7]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>
+                {activeQuality === 'original'
+                  ? 'Original'
+                  : isVideoTranscodeQuality(activeQuality)
+                    ? getVideoQualityPreset(activeQuality).shortLabel
+                    : activeQuality.toUpperCase()}
+                {safeMode ? ' · Compatible' : ''}
+              </span>
+            </button>
+
+            {session && (
+              <div className="text-right">
+                <p className="text-xs text-[#9AA3B2]">Code TV</p>
+                <p className="text-lg font-mono tabular-nums playon-text-gradient">
+                  {session.code}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Floating overlay bottom transport & quality/error area */}
+        <div
+          className={`absolute bottom-0 inset-x-0 z-30 flex flex-col items-center gap-3 px-[max(1rem,4vw)] pb-[max(1rem,env(safe-area-inset-bottom))] pt-10 bg-gradient-to-t from-black/90 via-black/55 to-transparent transition-opacity duration-300 ${
+            showOverlayControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
           {qualityOpen && (
-            <div className="w-full max-w-4xl p-3 rounded-2xl bg-[#11151E] border border-white/10 flex flex-wrap items-center gap-2">
+            <div className="w-full max-w-4xl p-3 rounded-2xl bg-[#11151E]/95 backdrop-blur-md border border-white/10 flex flex-wrap items-center gap-2">
               <span className="text-xs text-[#9AA3B2] mr-2">Qualité :</span>
               {qualityOptions.map((opt) => (
                 <button
@@ -3236,7 +3380,7 @@ export function TvReceiverScreen({
                             ? Math.min(99, Math.max(4, Math.round((entry.positionSec / dur) * 100)))
                             : 15;
                         const coverSrc = item.posterUrl || item.backdropUrl;
-                        const episodeLabel = formatSeriesEpisodeLabel(item);
+                        const episodeLabel = formatSeasonEpisodeOnly(item);
                         const inWatchlist = isMediaInCollectionLookup(watchlistLookup, item, false);
                         const isFav = isMediaInCollectionLookup(favoritesLookup, item, false);
 
@@ -3361,9 +3505,11 @@ export function TvReceiverScreen({
                               <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors leading-tight">
                                 {item.title}
                               </p>
-                              <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
-                                {episodeLabel || formatDuration(entry.positionSec)}
-                              </p>
+                              {episodeLabel && (
+                                <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
+                                  {episodeLabel}
+                                </p>
+                              )}
                             </button>
                           </div>
                         );
@@ -3465,6 +3611,61 @@ export function TvReceiverScreen({
                   </section>
                 )}
 
+                {/* Dossier thème saisonnier au-dessus de Films à l'affiche */}
+                {tvSeasonalShelves.map((shelf) => {
+                  const seasonalKind =
+                    shelf.filterKind === 'remembrance'
+                      ? 'remembrance'
+                      : shelf.filterKind === 'valentine'
+                        ? 'valentine'
+                        : shelf.filterKind === 'halloween'
+                          ? 'halloween'
+                          : 'holiday';
+                  return (
+                    <SeasonalShelfSection
+                      key={`tv-shelf-${shelf.id}`}
+                      kind={seasonalKind}
+                      title={shelf.title}
+                      variant="tv"
+                      actionLabel="Tout voir"
+                      onAction={() => setTvSelectedShelf(shelf)}
+                    >
+                      <ProgressiveShelfRow
+                        items={shelf.entries.slice(0, 160)}
+                        label={shelf.title}
+                        getPreloadUrl={(entry) =>
+                          getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
+                        }
+                        renderItem={(entry, idx) => {
+                          const { item } = entry;
+                          const isWatched = isWatchEntryCompleted(
+                            progressMap[item.id],
+                            item.durationSec
+                          );
+                          return (
+                            <MediaPosterCard
+                              key={`tv-shelf-${shelf.id}-${entry.key}`}
+                              item={item}
+                              inVault={false}
+                              savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                              durationSec={progressMap[item.id]?.durationSec || 0}
+                              isWatched={isWatched}
+                              inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, false)}
+                              isFavorite={isMediaInCollectionLookup(favoritesLookup, item, false)}
+                              priority={idx < 5}
+                              featured
+                              onSelectItem={handleTvSelectCard}
+                              onToggleWatchedItem={onToggleWatched}
+                              onToggleWatchlistItem={onToggleWatchlist}
+                              onToggleFavoriteItem={onToggleFavorite}
+                            />
+                          );
+                        }}
+                      />
+                    </SeasonalShelfSection>
+                  );
+                })}
+
                 {/* Films à l'affiche (avec le carré orangé comme en mode standard) */}
                 <section className="playon-shelf-section relative space-y-4 overflow-hidden rounded-3xl border border-[#FB923C]/30 bg-gradient-to-br from-[#FB923C]/[0.16] via-[#261810]/85 to-[#0C1018] p-3.5 shadow-lg shadow-black/25 sm:space-y-5 sm:p-5">
                   <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/20 blur-3xl" />
@@ -3540,68 +3741,6 @@ export function TvReceiverScreen({
                     shelf.filterKind === 'recent-films' ||
                     shelf.filterKind === 'recent-series' ||
                     shelf.filterKind === 'recent-seasons';
-                  const isHolidayShelf = shelf.filterKind === 'holiday';
-                  const isRemembranceShelf = shelf.filterKind === 'remembrance';
-                  const isValentineShelf = shelf.filterKind === 'valentine';
-                  const isHalloweenShelf = shelf.filterKind === 'halloween';
-
-                  if (
-                    isHolidayShelf ||
-                    isRemembranceShelf ||
-                    isValentineShelf ||
-                    isHalloweenShelf
-                  ) {
-                    const seasonalKind = isRemembranceShelf
-                      ? 'remembrance'
-                      : isValentineShelf
-                        ? 'valentine'
-                        : isHalloweenShelf
-                          ? 'halloween'
-                          : 'holiday';
-                    return (
-                      <SeasonalShelfSection
-                        key={`tv-shelf-${shelf.id}`}
-                        kind={seasonalKind}
-                        title={shelf.title}
-                        variant="tv"
-                        actionLabel="Tout voir"
-                        onAction={() => setTvSelectedShelf(shelf)}
-                      >
-                        <ProgressiveShelfRow
-                          items={shelf.entries.slice(0, 160)}
-                          label={shelf.title}
-                          getPreloadUrl={(entry) =>
-                            getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
-                          }
-                          renderItem={(entry, idx) => {
-                            const { item } = entry;
-                            const isWatched = isWatchEntryCompleted(
-                              progressMap[item.id],
-                              item.durationSec
-                            );
-                            return (
-                              <MediaPosterCard
-                                key={`tv-shelf-${shelf.id}-${entry.key}`}
-                                item={item}
-                                inVault={false}
-                                savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
-                                durationSec={progressMap[item.id]?.durationSec || 0}
-                                isWatched={isWatched}
-                                inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, false)}
-                                isFavorite={isMediaInCollectionLookup(favoritesLookup, item, false)}
-                                priority={shelfIdx === 0 && idx < 5}
-                                featured
-                                onSelectItem={handleTvSelectCard}
-                                onToggleWatchedItem={onToggleWatched}
-                                onToggleWatchlistItem={onToggleWatchlist}
-                                onToggleFavoriteItem={onToggleFavorite}
-                              />
-                            );
-                          }}
-                        />
-                      </SeasonalShelfSection>
-                    );
-                  }
 
                   return (
                     <section
@@ -3710,7 +3849,7 @@ export function TvReceiverScreen({
                   );
                 })}
 
-                {visibleTvShelfCount < tvLibraryShelves.length && (
+                {visibleTvShelfCount < tvRegularLibraryShelves.length && (
                   <div ref={tvShelfLoadSentinelRef} aria-hidden="true" className="h-4 w-full" />
                 )}
               </div>

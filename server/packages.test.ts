@@ -29,6 +29,13 @@ describe('Windows Player package', () => {
     assert.doesNotMatch(playerSource, /title\.IndexOf\(titleHint/);
     assert.doesNotMatch(playerSource, /(^|[^a-zA-Z0-9_])\$@?"/m);
     assert.doesNotMatch(playerSource, /\?\./);
+    assert.doesNotMatch(playerSource, /\bout\s+var\b/);
+    assert.doesNotMatch(playerSource, /\bnameof\s*\(/);
+    assert.match(playerSource, /class TrayFriendlyForm : Form/);
+    assert.match(playerSource, /ConsumeMinimizeToTrayFlag\(\)/);
+    assert.match(playerSource, /if \(mainForm\.ConsumeMinimizeToTrayFlag\(\)\)/);
+    assert.match(playerSource, /mainForm\.Hide\(\);\s*\n\s*if \(mainForm\.ShowInTaskbar\) mainForm\.ShowInTaskbar = false;/);
+    assert.match(playerSource, /QuitCompletely\(\)/);
     assert.match(playerSource, /releases\/expanded_assets/);
   });
 });
@@ -71,6 +78,13 @@ describe('Windows Host Admin package', () => {
     // Remote signal files must be deleted on consumption and --after-update
     assert.match(hostSource, /static void ClearRemoteSignalFiles/);
     assert.match(hostSource, /static bool TryConsumeRemoteSignal/);
+
+    // Taskbar right-click Close quits cleanly while titlebar [X] hides to tray without handle recreation flicker
+    assert.match(hostSource, /class TrayFriendlyForm : Form/);
+    assert.match(hostSource, /ConsumeMinimizeToTrayFlag\(\)/);
+    assert.match(hostSource, /mainForm\.Hide\(\);\s*\n\s*if \(mainForm\.ShowInTaskbar\) mainForm\.ShowInTaskbar = false;/);
+    assert.match(hostSource, /static void CleanupBeforeExit\(bool stopHostedServer\)/);
+    assert.match(hostSource, /pollTimer\.Stop\(\)/);
 
     // Multi-tier server launch & port 3000 cleanup
     assert.match(hostSource, /static bool IsTcpPortInUse\(int port\)/);

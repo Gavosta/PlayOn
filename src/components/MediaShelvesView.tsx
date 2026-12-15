@@ -35,6 +35,7 @@ import {
   buildSeriesWatchLookup,
   buildWatchCollectionLookup,
   formatDuration,
+  formatSeasonEpisodeOnly,
   formatSeriesEpisodeLabel,
   getFastCoverUrl,
   isMediaInCollectionLookup,
@@ -1122,7 +1123,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   ? Math.min(99, Math.max(4, Math.round((entry.positionSec / dur) * 100)))
                   : 15;
               const coverSrc = item.posterUrl || item.backdropUrl;
-              const episodeLabel = formatSeriesEpisodeLabel(item);
+              const episodeLabel = formatSeasonEpisodeOnly(item);
               const inWatchlist = isMediaInCollectionLookup(watchlistLookup, item, false);
               const isFav = isMediaInCollectionLookup(favoritesLookup, item, false);
 
@@ -1255,9 +1256,11 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                     <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors leading-tight">
                       {item.title}
                     </p>
-                    <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
-                      {episodeLabel || formatDuration(entry.positionSec)}
-                    </p>
+                    {episodeLabel && (
+                      <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
+                        {episodeLabel}
+                      </p>
+                    )}
                   </button>
                 </div>
               );

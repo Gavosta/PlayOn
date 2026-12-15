@@ -351,4 +351,14 @@ test('episodes and films are marked watched when 4 minutes remain until the end'
   }
 });
 
+test('formatSeasonEpisodeOnly renders only season and episode without series title', async () => {
+  const { formatSeasonEpisodeOnly } = await import('./format');
+  assert.equal(
+    formatSeasonEpisodeOnly({ seasonNumber: 1, episodeNumber: 4 }),
+    'Saison 1 · Épisode 4'
+  );
+  assert.equal(formatSeasonEpisodeOnly({ seasonNumber: 2 }), 'Saison 2');
+  assert.equal(formatSeasonEpisodeOnly({ episodeNumber: 7 }), 'Épisode 7');
+  assert.equal(formatSeasonEpisodeOnly({}), '');
+});
 

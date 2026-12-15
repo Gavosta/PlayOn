@@ -521,12 +521,57 @@ namespace PlayOnHostAdmin
         }
     }
 
+    class TrayFriendlyForm : Form
+    {
+        private const int WM_ACTIVATE = 0x0006;
+        private const int WM_NCLBUTTONDOWN = 0x00A1;
+        private const int WM_NCLBUTTONUP = 0x00A2;
+        private const int WM_SYSCOMMAND = 0x0112;
+        private const int WM_CAPTURECHANGED = 0x0215;
+        private const int HTCLOSE = 20;
+        private const int SC_CLOSE = 0xF060;
+
+        private bool minimizeToTrayOnNextClose = false;
+
+        public bool ConsumeMinimizeToTrayFlag()
+        {
+            bool value = minimizeToTrayOnNextClose;
+            minimizeToTrayOnNextClose = false;
+            return value;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_NCLBUTTONDOWN && m.WParam.ToInt32() == HTCLOSE)
+            {
+                minimizeToTrayOnNextClose = true;
+            }
+            else if (m.Msg == WM_NCLBUTTONUP && m.WParam.ToInt32() != HTCLOSE)
+            {
+                minimizeToTrayOnNextClose = false;
+            }
+            else if (m.Msg == WM_CAPTURECHANGED)
+            {
+                minimizeToTrayOnNextClose = false;
+            }
+            else if (m.Msg == WM_ACTIVATE && m.WParam == IntPtr.Zero)
+            {
+                minimizeToTrayOnNextClose = false;
+            }
+            else if (m.Msg == WM_SYSCOMMAND && (m.WParam.ToInt32() & 0xFFF0) == SC_CLOSE)
+            {
+                minimizeToTrayOnNextClose = (m.LParam != IntPtr.Zero);
+            }
+            base.WndProc(ref m);
+        }
+    }
+
     static class Program
     {
         private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         private const string AutoStartValueName = "PlayOnHostAdmin";
 
-        private static Form mainForm;
+        private static TrayFriendlyForm mainForm;
         private static Process serverProc;
         private static Label statusLabel;
         private static LinkLabel updateLink;
@@ -552,6 +597,7 @@ namespace PlayOnHostAdmin
         private static bool serverReady = false;
         private static bool isStopping = false;
         private static bool forceExit = false;
+        private static bool quitStarted = false;
         private static bool balloonShown = false;
         private static bool triedDirectFallback = false;
         private static bool triedSystemNodeFallback = false;
@@ -665,7 +711,7 @@ namespace PlayOnHostAdmin
             logFilePath = Path.Combine(logsDir, "host-server.log");
             try { File.WriteAllText(logFilePath, "=== PlayOn Host Admin v${RELEASE_VERSION} (" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + ") ===\\r\\n", Encoding.UTF8); } catch { }
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-            mainForm = new Form();
+            mainForm = new TrayFriendlyForm();
             mainForm.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
             mainForm.AutoScaleMode = AutoScaleMode.Dpi;
             mainForm.Size = new Size(Math.Min(560, Math.Max(440, workArea.Width - 32)), Math.Min(430, Math.Max(360, workArea.Height - 48)));
@@ -958,18 +1004,21 @@ namespace PlayOnHostAdmin
             mainForm.FormClosing += (s, e) => {
                 if (!forceExit && e.CloseReason == CloseReason.UserClosing)
                 {
-                    e.Cancel = true;
-                    mainForm.ShowInTaskbar = false;
-                    mainForm.Hide();
-                    if (!balloonShown && trayIcon != null)
+                    if (mainForm.ConsumeMinimizeToTrayFlag())
                     {
-                        balloonShown = true;
-                        trayIcon.ShowBalloonTip(2500, "PlayOn Host Admin", "Le serveur continue en arriere-plan dans la barre des taches Windows.", ToolTipIcon.Info);
+                        e.Cancel = true;
+                        HideToTray();
+                        if (!balloonShown && trayIcon != null)
+                        {
+                            balloonShown = true;
+                            trayIcon.ShowBalloonTip(2500, "PlayOn Host Admin", "Le serveur continue en arriere-plan dans la barre des taches Windows.", ToolTipIcon.Info);
+                        }
+                        return;
                     }
+                    QuitCompletely();
                     return;
                 }
-                if (trayIcon != null) trayIcon.Visible = false;
-                if (!attachedExisting) StopServer();
+                CleanupBeforeExit(!attachedExisting || forceExit);
             };
             Application.Run(mainForm);
         }
@@ -978,7 +1027,7 @@ namespace PlayOnHostAdmin
         {
             if (mainForm == null || mainForm.IsDisposed) return;
             mainForm.Opacity = 1;
-            mainForm.ShowInTaskbar = true;
+            if (!mainForm.ShowInTaskbar) mainForm.ShowInTaskbar = true;
             mainForm.Show();
             if (mainForm.WindowState == FormWindowState.Minimized)
             {
@@ -996,8 +1045,8 @@ namespace PlayOnHostAdmin
         static void HideToTray()
         {
             if (mainForm == null || mainForm.IsDisposed) return;
-            mainForm.ShowInTaskbar = false;
             mainForm.Hide();
+            if (mainForm.ShowInTaskbar) mainForm.ShowInTaskbar = false;
         }
 
         static void OpenApplicationFromTray()
@@ -1070,17 +1119,24 @@ namespace PlayOnHostAdmin
             });
         }
 
-        static void QuitCompletely()
+        static void CleanupBeforeExit(bool stopHostedServer)
         {
+            if (quitStarted) return;
+            quitStarted = true;
             forceExit = true;
+            try { if (pollTimer != null) pollTimer.Stop(); } catch { }
+            ClearRemoteSignalFiles();
             try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
             try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
-            StopServer();
-            string ver;
-            int existingPid;
-            if (ProbeHealthInfoSync(out ver, out existingPid) && existingPid > 0)
+            if (stopHostedServer)
             {
-                KillProcessTreeByPid(existingPid);
+                StopServer();
+                string ver;
+                int existingPid;
+                if (ProbeHealthInfoSync(out ver, out existingPid) && existingPid > 0)
+                {
+                    KillProcessTreeByPid(existingPid);
+                }
             }
             try
             {
@@ -1092,6 +1148,11 @@ namespace PlayOnHostAdmin
                 }
             }
             catch { }
+        }
+
+        static void QuitCompletely()
+        {
+            CleanupBeforeExit(true);
             Application.Exit();
         }
 
@@ -1609,7 +1670,7 @@ namespace PlayOnHostAdmin
                         return;
                     }
 
-                    if (!isUpdating && !isStopping && !isRestarting && !serverReady && (serverProc == null || serverProc.HasExited))
+                    if (!forceExit && !isUpdating && !isStopping && !isRestarting && !serverReady && (serverProc == null || serverProc.HasExited))
                     {
                         int exitCode = serverProc != null ? serverProc.ExitCode : -1;
                         AppendLog("[Server-EXIT] Processus arrete (code " + exitCode + ", detail: " + GetBestErrorDetail(exitCode) + ")");
@@ -1693,6 +1754,7 @@ namespace PlayOnHostAdmin
 
                     if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
                     mainForm.BeginInvoke((Action)(() => {
+                        if (forceExit) return;
                         if (!isUpdating)
                         {
                             if (!uiReadyNow)
@@ -2762,6 +2824,51 @@ using Microsoft.Win32;
 
 namespace PlayOnPlayer
 {
+    class TrayFriendlyForm : Form
+    {
+        private const int WM_ACTIVATE = 0x0006;
+        private const int WM_NCLBUTTONDOWN = 0x00A1;
+        private const int WM_NCLBUTTONUP = 0x00A2;
+        private const int WM_SYSCOMMAND = 0x0112;
+        private const int WM_CAPTURECHANGED = 0x0215;
+        private const int HTCLOSE = 20;
+        private const int SC_CLOSE = 0xF060;
+
+        private bool minimizeToTrayOnNextClose = false;
+
+        public bool ConsumeMinimizeToTrayFlag()
+        {
+            bool value = minimizeToTrayOnNextClose;
+            minimizeToTrayOnNextClose = false;
+            return value;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_NCLBUTTONDOWN && m.WParam.ToInt32() == HTCLOSE)
+            {
+                minimizeToTrayOnNextClose = true;
+            }
+            else if (m.Msg == WM_NCLBUTTONUP && m.WParam.ToInt32() != HTCLOSE)
+            {
+                minimizeToTrayOnNextClose = false;
+            }
+            else if (m.Msg == WM_CAPTURECHANGED)
+            {
+                minimizeToTrayOnNextClose = false;
+            }
+            else if (m.Msg == WM_ACTIVATE && m.WParam == IntPtr.Zero)
+            {
+                minimizeToTrayOnNextClose = false;
+            }
+            else if (m.Msg == WM_SYSCOMMAND && (m.WParam.ToInt32() & 0xFFF0) == SC_CLOSE)
+            {
+                minimizeToTrayOnNextClose = (m.LParam != IntPtr.Zero);
+            }
+            base.WndProc(ref m);
+        }
+    }
+
     static class Program
     {
         private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -2769,7 +2876,7 @@ namespace PlayOnPlayer
         private static string releaseUrl = "https://github.com/Gavosta/PlayOn/releases";
         private static string playerSetupDownloadUrl = "";
         private static string latestPlayerVersion = "";
-        private static Form mainForm;
+        private static TrayFriendlyForm mainForm;
         private static TextBox urlInput;
         private static CheckBox autoStartCheck;
         private static LinkLabel updateLink;
@@ -2780,6 +2887,7 @@ namespace PlayOnPlayer
         private static string verifiedFlagFile;
         private static string savedConfiguredUrl = "";
         private static bool forceExit = false;
+        private static bool quitStarted = false;
         private static bool balloonShown = false;
         private static bool startMinimized = false;
         private static bool forceSetup = false;
@@ -2934,7 +3042,7 @@ namespace PlayOnPlayer
             startHiddenInTray = startMinimized || (hasVerifiedUrl && !forceSetup);
 
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-            mainForm = new Form();
+            mainForm = new TrayFriendlyForm();
             mainForm.Text = "${safeServerName} Player v${RELEASE_VERSION}";
             mainForm.AutoScaleMode = AutoScaleMode.Dpi;
             mainForm.Size = new Size(Math.Min(520, Math.Max(420, workArea.Width - 32)), Math.Min(345, Math.Max(300, workArea.Height - 48)));
@@ -3034,18 +3142,7 @@ namespace PlayOnPlayer
             openSettingsItem.Click += (s, e) => ShowMainWindow();
             var restartPlayerItem = new ToolStripMenuItem("Redemarrer PlayOn Player");
             restartPlayerItem.Click += (s, e) => {
-                forceExit = true;
-                try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
-                try
-                {
-                    if (playerMutex != null)
-                    {
-                        playerMutex.ReleaseMutex();
-                        playerMutex.Dispose();
-                        playerMutex = null;
-                    }
-                }
-                catch { }
+                CleanupBeforeExit(false);
                 Application.Restart();
             };
             trayUpdateItem = new ToolStripMenuItem("Verifier / installer mise a jour...");
@@ -3069,21 +3166,7 @@ namespace PlayOnPlayer
                 trayAutoStartItem.Checked = next;
             };
             var quitItem = new ToolStripMenuItem("Eteindre PlayOn Player");
-            quitItem.Click += (s, e) => {
-                forceExit = true;
-                try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
-                try
-                {
-                    if (playerMutex != null)
-                    {
-                        playerMutex.ReleaseMutex();
-                        playerMutex.Dispose();
-                        playerMutex = null;
-                    }
-                }
-                catch { }
-                Application.Exit();
-            };
+            quitItem.Click += (s, e) => QuitCompletely();
             trayMenu.Items.AddRange(new ToolStripItem[] {
                 openClientItem,
                 openSettingsItem,
@@ -3156,8 +3239,7 @@ namespace PlayOnPlayer
                 {
                     startHiddenInTray = false;
                     startMinimized = false;
-                    mainForm.ShowInTaskbar = false;
-                    mainForm.Hide();
+                    HideToTray();
                     mainForm.WindowState = FormWindowState.Normal;
                     mainForm.Opacity = 1;
                     if (!wasMinimized && hasVerifiedUrl && !forceSetup)
@@ -3170,19 +3252,21 @@ namespace PlayOnPlayer
             mainForm.FormClosing += (s, e) => {
                 if (!forceExit && e.CloseReason == CloseReason.UserClosing)
                 {
-                    e.Cancel = true;
-                    mainForm.ShowInTaskbar = false;
-                    mainForm.Hide();
-                    if (!balloonShown && trayIcon != null)
+                    if (mainForm.ConsumeMinimizeToTrayFlag())
                     {
-                        balloonShown = true;
-                        trayIcon.ShowBalloonTip(2200, "PlayOn Player", "PlayOn Player reste accessible dans la barre des taches Windows.", ToolTipIcon.Info);
+                        e.Cancel = true;
+                        HideToTray();
+                        if (!balloonShown && trayIcon != null)
+                        {
+                            balloonShown = true;
+                            trayIcon.ShowBalloonTip(2200, "PlayOn Player", "PlayOn Player reste accessible dans la barre des taches Windows.", ToolTipIcon.Info);
+                        }
+                        return;
                     }
+                    QuitCompletely();
                     return;
                 }
-                StopLoopbackBridge();
-                try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
-                if (trayIcon != null) trayIcon.Visible = false;
+                CleanupBeforeExit(false);
             };
 
             mainForm.Controls.AddRange(new Control[] { title, subtitle, urlInput, launchBtn, autoStartCheck, bgNote, updateLink });
@@ -3387,7 +3471,7 @@ namespace PlayOnPlayer
         {
             if (mainForm == null || mainForm.IsDisposed) return;
             mainForm.Opacity = 1;
-            mainForm.ShowInTaskbar = true;
+            if (!mainForm.ShowInTaskbar) mainForm.ShowInTaskbar = true;
             mainForm.Show();
             if (mainForm.WindowState == FormWindowState.Minimized)
             {
@@ -3400,6 +3484,44 @@ namespace PlayOnPlayer
                 SetForegroundWindow(mainForm.Handle);
             }
             catch { }
+        }
+
+        static void HideToTray()
+        {
+            if (mainForm == null || mainForm.IsDisposed) return;
+            mainForm.Hide();
+            if (mainForm.ShowInTaskbar) mainForm.ShowInTaskbar = false;
+        }
+
+        static void CleanupBeforeExit(bool closeClientWindows)
+        {
+            if (quitStarted) return;
+            quitStarted = true;
+            forceExit = true;
+            clientLaunchPending = false;
+            if (closeClientWindows)
+            {
+                CloseOwnedClientWindows();
+            }
+            StopLoopbackBridge();
+            try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+            try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
+            try
+            {
+                if (playerMutex != null)
+                {
+                    playerMutex.ReleaseMutex();
+                    playerMutex.Dispose();
+                    playerMutex = null;
+                }
+            }
+            catch { }
+        }
+
+        static void QuitCompletely()
+        {
+            CleanupBeforeExit(true);
+            Application.Exit();
         }
 
         static void OpenConfiguredClient()
@@ -3419,8 +3541,7 @@ namespace PlayOnPlayer
             }
             catch { }
             LaunchClientApp(BuildClientLaunchUrl(target));
-            mainForm.ShowInTaskbar = false;
-            mainForm.Hide();
+            HideToTray();
         }
 
         static bool TryFocusExistingClientWindow()
@@ -3820,21 +3941,7 @@ namespace PlayOnPlayer
                         psInfo.CreateNoWindow = true;
                         Process.Start(psInfo);
 
-                        forceExit = true;
-                        StopLoopbackBridge();
-                        try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
-                        try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
-                        try
-                        {
-                            if (playerMutex != null)
-                            {
-                                playerMutex.ReleaseMutex();
-                                playerMutex.Dispose();
-                                playerMutex = null;
-                            }
-                        }
-                        catch { }
-                        Application.Exit();
+                        QuitCompletely();
                     }
                     catch (Exception ex)
                     {

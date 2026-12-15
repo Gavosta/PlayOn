@@ -62,6 +62,22 @@ export function formatSeriesEpisodeLabel(item: {
   return parts.join(' · ');
 }
 
+export function formatSeasonEpisodeOnly(item: {
+  seasonNumber?: number;
+  episodeNumber?: number;
+}): string {
+  if (item.seasonNumber && item.episodeNumber) {
+    return `Saison ${item.seasonNumber} · Épisode ${item.episodeNumber}`;
+  }
+  if (item.seasonNumber) {
+    return `Saison ${item.seasonNumber}`;
+  }
+  if (item.episodeNumber) {
+    return `Épisode ${item.episodeNumber}`;
+  }
+  return '';
+}
+
 export function formatHistoryTimestamp(timestamp: number): string {
   if (!timestamp) return '';
   try {
