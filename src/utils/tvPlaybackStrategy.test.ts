@@ -10,8 +10,71 @@ import {
   isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
+  shouldAttemptDirectMkvPlayback,
   shouldUseNativeHlsTransport,
 } from './tvPlaybackStrategy.ts';
+
+describe('direct MKV attempt', () => {
+  const defaults = {
+    isVideo: true,
+    filename: 'episode.mkv',
+    isOriginalQuality: true,
+    sourceWidth: undefined,
+    sourceHeight: undefined,
+    maxDimension: undefined,
+    audioTrackIndex: 0,
+    audioLayout: 'auto',
+    bitDepthMode: 'auto',
+    fallbackLevel: 0,
+  };
+
+  it('tries direct playback for an original MKV on Fire TV before fallback', () => {
+    assert.equal(shouldAttemptDirectMkvPlayback(defaults), true);
+  });
+
+  it('tries direct first for supported browser and TV clients when the source fits the selected quality', () => {
+    assert.equal(
+      shouldAttemptDirectMkvPlayback({
+        ...defaults,
+        isOriginalQuality: false,
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        maxDimension: 1920,
+      }),
+      true
+    );
+    assert.equal(
+      shouldAttemptDirectMkvPlayback({
+        ...defaults,
+        isOriginalQuality: false,
+        sourceWidth: 3840,
+        sourceHeight: 2160,
+        maxDimension: 1920,
+      }),
+      false
+    );
+    assert.equal(
+      shouldAttemptDirectMkvPlayback({
+        ...defaults,
+        isOriginalQuality: false,
+        sourceWidth: 1920,
+        sourceHeight: undefined,
+        maxDimension: 1920,
+      }),
+      false
+    );
+  });
+
+  it('does not try direct playback for other clients or modified playback settings', () => {
+    assert.equal(shouldAttemptDirectMkvPlayback({ ...defaults, isVideo: false }), false);
+    assert.equal(shouldAttemptDirectMkvPlayback({ ...defaults, filename: 'episode.mp4' }), false);
+    assert.equal(shouldAttemptDirectMkvPlayback({ ...defaults, isOriginalQuality: false }), false);
+    assert.equal(shouldAttemptDirectMkvPlayback({ ...defaults, audioTrackIndex: 1 }), false);
+    assert.equal(shouldAttemptDirectMkvPlayback({ ...defaults, audioLayout: 'stereo' }), false);
+    assert.equal(shouldAttemptDirectMkvPlayback({ ...defaults, bitDepthMode: '8bit' }), false);
+    assert.equal(shouldAttemptDirectMkvPlayback({ ...defaults, fallbackLevel: 1 }), false);
+  });
+});
 
 describe('Fire TV playback strategy', () => {
   it('detects Fire TV APK, AFT hardware models, Fire Stick, and Silk UAs', () => {

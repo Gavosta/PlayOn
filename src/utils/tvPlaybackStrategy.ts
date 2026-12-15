@@ -23,6 +23,33 @@ export function isAmazonFireTvApp(opts?: {
   return isFireTvUserAgent(opts?.userAgent || '');
 }
 
+export function shouldAttemptDirectMkvPlayback(opts: {
+  isVideo: boolean;
+  filename: string;
+  isOriginalQuality: boolean;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  maxDimension?: number;
+  audioTrackIndex: number;
+  audioLayout: string;
+  bitDepthMode: string;
+  fallbackLevel: number;
+}): boolean {
+  return (
+    opts.isVideo &&
+    opts.filename.toLowerCase().endsWith('.mkv') &&
+    (opts.isOriginalQuality ||
+      (typeof opts.sourceWidth === 'number' &&
+        typeof opts.sourceHeight === 'number' &&
+        typeof opts.maxDimension === 'number' &&
+        Math.max(opts.sourceWidth, opts.sourceHeight) <= opts.maxDimension)) &&
+    opts.audioTrackIndex === 0 &&
+    opts.audioLayout === 'auto' &&
+    opts.bitDepthMode === 'auto' &&
+    opts.fallbackLevel === 0
+  );
+}
+
 /**
  * Returns true when running inside the Amazon Fire TV / Fire Stick app or on a
  * dedicated Fire TV / Fire Stick device (excluding Fire Tablets `KF*`), which must

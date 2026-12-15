@@ -163,6 +163,8 @@ import type {
 } from './src/types/media.ts';
 import {
   ALL_VIDEO_QUALITY_IDS,
+  getVideoQualityPreset,
+  isVideoTranscodeQuality,
   resolveServerStreamVideoQuality,
 } from './src/utils/transcodePresets.ts';
 import {
@@ -9016,8 +9018,20 @@ async function startServer() {
     const selectedAudioTrack = item.audioTracks?.[audioTrackIndex];
     const sourceAudioChannels = selectedAudioTrack?.channels || undefined;
 
+    const directQualityAllowsSource =
+      requestedQuality === 'original' ||
+      (isVideoTranscodeQuality(requestedQuality) &&
+        typeof item.width === 'number' &&
+        typeof item.height === 'number' &&
+        Math.max(item.width, item.height) <= getVideoQualityPreset(requestedQuality).maxWidth);
     const forceDirect =
-      isOfflineDownload || (req.query.direct === '1' && requestedQuality === 'original');
+      isOfflineDownload ||
+      (req.query.direct === '1' &&
+        directQualityAllowsSource &&
+        audioTrackIndex === 0 &&
+        requestedAudioLayout === 'auto' &&
+        requestedBitDepth === 'auto' &&
+        !forceSafeCpu);
     const autoTranscodeNeeded =
       !forceDirect &&
       requestedQuality === 'original' &&

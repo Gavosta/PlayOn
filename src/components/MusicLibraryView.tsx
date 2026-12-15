@@ -201,6 +201,8 @@ export function MusicLibraryView({
           <label className="relative min-w-0 sm:w-72">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
             <input
+              id="music-library-search"
+              name="music-library-search"
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -297,6 +299,8 @@ export function MusicLibraryView({
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
           <input
+            id="music-playlist-name"
+            name="music-playlist-name"
             value={playlistName}
             onChange={(event) => setPlaylistName(event.target.value)}
             maxLength={120}
@@ -360,103 +364,121 @@ export function MusicLibraryView({
         )}
       </section>
 
-      <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#11151E]">
-        <div className="hidden grid-cols-[32px_64px_minmax(12rem,2fr)_minmax(8rem,1.2fr)_minmax(8rem,1.2fr)_minmax(7rem,1fr)_minmax(5rem,0.7fr)_72px_40px] items-center gap-3 border-b border-white/[0.08] px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-[#6B7280] md:grid">
-          <span className="sr-only">Sélection</span>
-          <span>Cover art</span>
-          <span>Titre</span>
-          <span>Artiste</span>
-          <span>Album</span>
-          <span>Genre</span>
-          <span>Débit</span>
-          <span className="sr-only">Lecture</span>
-          <span className="sr-only">Playlist</span>
-        </div>
-
+      <div className="overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#11151E]">
         {tracks.length > 0 ? (
-          <ul className="divide-y divide-white/[0.06]">
-            {tracks.map((track) => {
-              const coverUrl = getFastCoverUrl(track.posterUrl, 'thumb');
-              return (
-                <li
-                  key={track.id}
-                  className="grid grid-cols-[32px_48px_minmax(0,1fr)_40px] items-center gap-3 px-3 py-3 sm:px-4 md:grid-cols-[32px_64px_minmax(12rem,2fr)_minmax(8rem,1.2fr)_minmax(8rem,1.2fr)_minmax(7rem,1fr)_minmax(5rem,0.7fr)_72px_40px]"
-                >
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedTrackIds((current) => {
-                        const next = new Set(current);
-                        if (next.has(track.id)) next.delete(track.id);
-                        else next.add(track.id);
-                        return next;
-                      })
-                    }
-                    aria-label={`${selectedTrackIds.has(track.id) ? 'Retirer' : 'Ajouter'} ${track.title} ${
-                      selectedTrackIds.has(track.id) ? 'de' : 'à'
-                    } la sélection`}
-                    aria-pressed={selectedTrackIds.has(track.id)}
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg ${
-                      selectedTrackIds.has(track.id)
-                        ? 'bg-[#FB923C]/20 text-[#FDBA74]'
-                        : 'text-[#6B7280] hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    {selectedTrackIds.has(track.id) ? (
-                      <Check className="h-4 w-4" />
-                    ) : (
-                      <Plus className="h-4 w-4" />
-                    )}
-                  </button>
-                  <div className="relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-lg bg-[#090B10] text-[#FB923C] md:h-14 md:w-14">
-                    <Music2 className="h-6 w-6" />
-                    {coverUrl && (
-                      <img
-                        src={coverUrl}
-                        alt=""
-                        loading="lazy"
-                        onError={(event) => {
-                          event.currentTarget.style.display = 'none';
-                        }}
-                        className="absolute h-12 w-12 rounded-lg object-cover md:h-14 md:w-14"
-                      />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-[#F4F5F7]">
-                      {track.title || track.filename}
-                    </p>
-                    <p className="mt-0.5 truncate text-xs text-[#9AA3B2] md:hidden">
-                      {[track.artistName, track.collectionName, track.genre, formatBitrate(track.bitrateKbps)]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
-                  </div>
-                  <span className="hidden truncate text-sm text-[#D1D5DB] md:block">
-                    {track.artistName || '—'}
-                  </span>
-                  <span className="hidden truncate text-sm text-[#9AA3B2] md:block">
-                    {track.collectionName || '—'}
-                  </span>
-                  <span className="hidden truncate text-sm text-[#9AA3B2] md:block">
-                    {track.genre || '—'}
-                  </span>
-                  <span className="hidden whitespace-nowrap font-mono text-xs text-[#9AA3B2] md:block">
-                    {formatBitrate(track.bitrateKbps)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => startPlayback(tracks, track.id)}
-                    aria-label={`Lire ${track.title}`}
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[#FB923C]/15 text-[#FDBA74] hover:bg-[#FB923C] hover:text-[#090B10] md:ml-auto"
-                  >
-                    <Play className="h-4 w-4 fill-current" />
-                  </button>
-                  <span className="hidden md:block" />
-                </li>
-              );
-            })}
-          </ul>
+          <table className="w-full min-w-[860px] table-fixed border-collapse">
+            <colgroup>
+              <col className="w-12" />
+              <col className="w-16" />
+              <col className="w-[22%]" />
+              <col className="w-[16%]" />
+              <col className="w-[20%]" />
+              <col className="w-[15%]" />
+              <col className="w-[12%]" />
+              <col className="w-16" />
+            </colgroup>
+            <thead>
+              <tr className="border-b border-white/[0.08] text-left text-[11px] font-semibold uppercase tracking-wide text-[#6B7280]">
+                <th scope="col" className="px-3 py-3">
+                  <span className="sr-only">Sélection</span>
+                </th>
+                <th scope="col" className="px-2 py-3">Cover art</th>
+                <th scope="col" className="px-3 py-3">Titre</th>
+                <th scope="col" className="px-3 py-3">Artiste</th>
+                <th scope="col" className="px-3 py-3">Album</th>
+                <th scope="col" className="px-3 py-3">Genre</th>
+                <th scope="col" className="px-3 py-3">Débit</th>
+                <th scope="col" className="px-2 py-3">
+                  <span className="sr-only">Lecture</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.06]">
+              {tracks.map((track) => {
+                const coverUrl = getFastCoverUrl(track.posterUrl, 'thumb');
+                return (
+                  <tr key={track.id} className="hover:bg-white/[0.025]">
+                    <td className="px-3 py-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedTrackIds((current) => {
+                            const next = new Set(current);
+                            if (next.has(track.id)) next.delete(track.id);
+                            else next.add(track.id);
+                            return next;
+                          })
+                        }
+                        aria-label={`${selectedTrackIds.has(track.id) ? 'Retirer' : 'Ajouter'} ${track.title} ${
+                          selectedTrackIds.has(track.id) ? 'de' : 'à'
+                        } la sélection`}
+                        aria-pressed={selectedTrackIds.has(track.id)}
+                        className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                          selectedTrackIds.has(track.id)
+                            ? 'bg-[#FB923C]/20 text-[#FDBA74]'
+                            : 'text-[#6B7280] hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        {selectedTrackIds.has(track.id) ? (
+                          <Check className="h-4 w-4" />
+                        ) : (
+                          <Plus className="h-4 w-4" />
+                        )}
+                      </button>
+                    </td>
+                    <td className="px-2 py-3">
+                      <div className="relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-lg bg-[#090B10] text-[#FB923C]">
+                        <Music2 className="h-6 w-6" />
+                        {coverUrl && (
+                          <img
+                            src={coverUrl}
+                            alt=""
+                            loading="lazy"
+                            onError={(event) => {
+                              event.currentTarget.style.display = 'none';
+                            }}
+                            className="absolute h-full w-full rounded-lg object-cover"
+                          />
+                        )}
+                      </div>
+                    </td>
+                    <th scope="row" className="px-3 py-3 text-left">
+                      <p className="truncate text-sm font-semibold text-[#F4F5F7]">
+                        {track.title || track.filename}
+                      </p>
+                      <p className="mt-0.5 truncate text-xs text-[#9AA3B2] md:hidden">
+                        {[track.artistName, track.collectionName, track.genre, formatBitrate(track.bitrateKbps)]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    </th>
+                    <td className="truncate px-3 py-3 text-sm text-[#D1D5DB]">
+                      {track.artistName || '—'}
+                    </td>
+                    <td className="truncate px-3 py-3 text-sm text-[#9AA3B2]">
+                      {track.collectionName || '—'}
+                    </td>
+                    <td className="truncate px-3 py-3 text-sm text-[#9AA3B2]">
+                      {track.genre || '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-[#9AA3B2]">
+                      {formatBitrate(track.bitrateKbps)}
+                    </td>
+                    <td className="px-2 py-3">
+                      <button
+                        type="button"
+                        onClick={() => startPlayback(tracks, track.id)}
+                        aria-label={`Lire ${track.title}`}
+                        className="flex h-10 w-10 items-center justify-center rounded-full bg-[#FB923C]/15 text-[#FDBA74] hover:bg-[#FB923C] hover:text-[#090B10]"
+                      >
+                        <Play className="h-4 w-4 fill-current" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         ) : (
           <p className="px-5 py-12 text-center text-sm text-[#9AA3B2]">
             {totalTracks === 0
