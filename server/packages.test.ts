@@ -228,6 +228,9 @@ describe('Android native video playback package', () => {
     assert.match(activity, /fun playWithExoPlayer\(/);
     assert.match(activity, /isTrustedMediaStreamUrl\(url\)/);
     assert.match(activity, /ExoPlayer\.Builder\(this\)\.build\(\)/);
+    assert.match(activity, /scheduleNativePlayerStartupTimeout\(\)/);
+    assert.match(activity, /postDelayed\(nativePlayerStartupTimeoutRunnable, 20000L\)/);
+    assert.match(activity, /if \(player\.playWhenReady && !player\.isPlaying\) \{\s*stopNativeExoPlayer\("error"\)/);
     assert.match(activity, /PlayerView\(this\)/);
     assert.match(activity, /playon-exoplayer-event/);
   });

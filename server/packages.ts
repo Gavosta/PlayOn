@@ -4907,6 +4907,14 @@ class MainActivity : Activity() {
     private var nativePlayer: ExoPlayer? = null
     private var nativePlayerView: PlayerView? = null
     private var nativePlayerCloseButton: Button? = null
+    private val nativePlayerStartupTimeoutRunnable = object : Runnable {
+        override fun run() {
+            val player = nativePlayer ?: return
+            if (player.playWhenReady && !player.isPlaying) {
+                stopNativeExoPlayer("error")
+            }
+        }
+    }
     private val nativePlayerProgressRunnable = object : Runnable {
         override fun run() {
             val player = nativePlayer ?: return
@@ -5498,6 +5506,11 @@ class MainActivity : Activity() {
 
             player.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying) {
+                        mainHandler.removeCallbacks(nativePlayerStartupTimeoutRunnable)
+                    } else if (player.playWhenReady) {
+                        scheduleNativePlayerStartupTimeout()
+                    }
                     videoPlaybackActive = isPlaying
                     dispatchNativePlayerEvent(
                         "progress",
@@ -5505,6 +5518,14 @@ class MainActivity : Activity() {
                         player.duration,
                         isPlaying
                     )
+                }
+
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (playWhenReady && !player.isPlaying) {
+                        scheduleNativePlayerStartupTimeout()
+                    } else if (!playWhenReady) {
+                        mainHandler.removeCallbacks(nativePlayerStartupTimeoutRunnable)
+                    }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -5543,6 +5564,7 @@ class MainActivity : Activity() {
             player.seekTo(startPositionMs.coerceAtLeast(0L))
             player.prepare()
             player.playWhenReady = true
+            scheduleNativePlayerStartupTimeout()
             videoPlaybackActive = true
             mainHandler.removeCallbacks(nativePlayerProgressRunnable)
             mainHandler.post(nativePlayerProgressRunnable)
@@ -5551,8 +5573,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun scheduleNativePlayerStartupTimeout() {
+        mainHandler.removeCallbacks(nativePlayerStartupTimeoutRunnable)
+        mainHandler.postDelayed(nativePlayerStartupTimeoutRunnable, 20000L)
+    }
+
     private fun stopNativeExoPlayer(reason: String, notifyWeb: Boolean = true) {
         mainHandler.removeCallbacks(nativePlayerProgressRunnable)
+        mainHandler.removeCallbacks(nativePlayerStartupTimeoutRunnable)
         val player = nativePlayer
         val position = player?.currentPosition ?: 0L
         val duration = player?.duration ?: 0L
