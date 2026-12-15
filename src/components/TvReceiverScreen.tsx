@@ -7,10 +7,10 @@ import {
   Bookmark,
   Check,
   ChevronRight,
+  Copy,
   Eye,
   Film,
   Layers,
-  LayoutGrid,
   Maximize2,
   Minimize2,
   Music,
@@ -18,14 +18,15 @@ import {
   Play,
   Plus,
   RotateCcw,
-  Shuffle,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
   Sparkles,
   Square,
   Tv,
+  Users,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { FavoriteHeartIcon } from './FavoriteHeartIcon';
 import { MediaPosterCard, ProgressiveShelfRow } from './MediaShelvesView';
@@ -42,6 +43,7 @@ import type {
   TranscodeSettings,
   UpdateStatus,
   UserPlayerPreferences,
+  WatchPartyState,
   WatchlistEntry,
   WatchProgressEntry,
 } from '../types/media';
@@ -249,7 +251,6 @@ interface TvReceiverScreenProps {
   onUpdatePlayerPreferences?: (patch: Partial<UserPlayerPreferences>) => void;
   disableHistory?: boolean;
   shuffleSeed?: number;
-  onReshuffleFeatured?: () => void;
   onOpenUpdates?: () => void;
   onSwitchProfile?: () => void;
   onProgressUpdated?: (entry: WatchProgressEntry, syncUi?: boolean) => void;
@@ -258,6 +259,20 @@ interface TvReceiverScreenProps {
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFollow?: (item: MediaItem) => void;
+  canUseWatchParty?: boolean;
+  watchParty?: WatchPartyState | null;
+  watchPartyConnection?: 'idle' | 'connected' | 'reconnecting' | 'disconnected';
+  defaultWatchPartyUserName?: string;
+  onCreateWatchParty?: (options: {
+    userName: string;
+    roomName: string;
+    mediaId: string;
+    customCode?: string;
+    autoPlayNextEpisode: boolean;
+  }) => Promise<void>;
+  onJoinWatchParty?: (roomCode: string, userName: string) => Promise<void>;
+  onLeaveWatchParty?: () => void;
+  onOpenPartyMedia?: (item: MediaItem) => void;
   onExitTvMode?: () => void;
 }
 
@@ -277,7 +292,6 @@ export function TvReceiverScreen({
   onUpdatePlayerPreferences,
   disableHistory = false,
   shuffleSeed: externalShuffleSeed,
-  onReshuffleFeatured,
   onOpenUpdates,
   onSwitchProfile,
   onProgressUpdated,
@@ -286,6 +300,14 @@ export function TvReceiverScreen({
   onToggleWatchlist,
   onToggleFavorite,
   onToggleFollow,
+  canUseWatchParty = false,
+  watchParty = null,
+  watchPartyConnection = 'idle',
+  defaultWatchPartyUserName = 'Hôte',
+  onCreateWatchParty,
+  onJoinWatchParty,
+  onLeaveWatchParty,
+  onOpenPartyMedia,
   onExitTvMode,
 }: TvReceiverScreenProps) {
   const TV_CATEGORY_PAGE_SIZE = 24;
@@ -299,6 +321,25 @@ export function TvReceiverScreen({
   const [session, setSession] = useState<CastSessionState | null>(null);
   const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
   const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
+  const [watchPartyPanelOpen, setWatchPartyPanelOpen] = useState(false);
+  const [partyUserName, setPartyUserName] = useState(defaultWatchPartyUserName);
+  const [partyRoomName, setPartyRoomName] = useState('');
+  const [partyRoomCode, setPartyRoomCode] = useState('');
+  const [partyMediaId, setPartyMediaId] = useState('');
+  const [partyError, setPartyError] = useState('');
+  const [partyBusy, setPartyBusy] = useState(false);
+  const [partyCodeCopied, setPartyCodeCopied] = useState(false);
+  const partyMediaItems = useMemo(
+    () => catalog.filter((item) => item.mediaKind !== 'audio'),
+    [catalog]
+  );
+  useEffect(() => {
+    setPartyMediaId((current) =>
+      partyMediaItems.some((item) => item.id === current)
+        ? current
+        : partyMediaItems[0]?.id || ''
+    );
+  }, [partyMediaItems]);
   const [streamTicket, setStreamTicket] = useState<string | null>(null);
   const [ticketLoading, setTicketLoading] = useState(false);
   const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
@@ -1620,31 +1661,6 @@ export function TvReceiverScreen({
     };
   }, [catalogById, favorites, progressMap, seriesEpisodesByKey, seriesWatchLookup, watchlist]);
 
-  const tvFeatured = useMemo(() => {
-    const eligible = catalog.filter((item) =>
-      isMovieReleasedWithinLastThreeWeeksCurrentYear(item)
-    );
-    const shuffledEligible = seededShuffleArray(eligible, activeTvShuffleSeed);
-    let combined = shuffledEligible;
-    if (shuffledEligible.length < 24) {
-      const seenIds = new Set(shuffledEligible.map((item) => item.id));
-      const fallbackFilms = seededShuffleArray(
-        catalog.filter(
-          (item) =>
-            !isSeriesMediaItem(item) &&
-            item.category === 'Film' &&
-            !seenIds.has(item.id)
-        ),
-        getShelfShuffleSeed(activeTvShuffleSeed, 'tv::featured-fallback')
-      );
-      combined = [...shuffledEligible, ...fallbackFilms];
-    }
-    return {
-      totalEligible: combined.length,
-      items: combined.slice(0, 48),
-    };
-  }, [catalog, activeTvShuffleSeed]);
-
   const tvSeriesGroups = useMemo(() => {
     const seriesOnly = catalog.filter((item) => isSeriesMediaItem(item));
     const canonical = groupCatalogSeriesForDisplay(seriesOnly, progressMap).sort((a, b) =>
@@ -1766,10 +1782,6 @@ export function TvReceiverScreen({
     // Pause background cover warming while playing and warm initial portrait covers
     if (localMedia) return;
     const urls: string[] = [];
-    for (const item of tvFeatured.items.slice(0, 8)) {
-      const u = getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb');
-      if (u) urls.push(u);
-    }
     for (const shelf of tvLibraryShelves.slice(0, 4)) {
       for (const entry of shelf.entries.slice(0, 6)) {
         const u = getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb');
@@ -1779,7 +1791,7 @@ export function TvReceiverScreen({
     if (urls.length > 0) {
       warmCoverUrls(urls, 20);
     }
-  }, [localMedia, tvFeatured.items, tvLibraryShelves]);
+  }, [localMedia, tvLibraryShelves]);
 
   const tvCategoryBuckets = useMemo(() => {
     const defs: Array<{ category: MediaCategory; label: string }> = [
@@ -3080,6 +3092,25 @@ export function TvReceiverScreen({
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
+            {canUseWatchParty && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPartyError('');
+                  setWatchPartyPanelOpen(true);
+                }}
+                aria-label={watchParty ? 'Ouvrir le Watch Party actif' : 'Ouvrir Watch Party'}
+                className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl border text-sm font-medium focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                  watchParty
+                    ? 'bg-[#22C55E]/15 border-[#22C55E]/45 text-[#86EFAC]'
+                    : 'bg-[#171C28] border-white/10 text-[#F4F5F7] hover:border-[#FB923C]/55'
+                }`}
+              >
+                <Users className="w-4 h-4" />
+                <span>{watchParty ? 'Watch Party actif' : 'Watch Party'}</span>
+              </button>
+            )}
+
             <div className="px-5 py-3 rounded-2xl bg-[#11151E] border border-white/10">
               <div className="flex items-center gap-2 text-xs text-[#9AA3B2]">
                 <Tv className="w-3.5 h-3.5 text-[#FB923C]" />
@@ -3129,7 +3160,7 @@ export function TvReceiverScreen({
                 type="button"
                 onClick={onSwitchProfile}
                 title="Changer de profil utilisateur"
-                className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 focus-visible:outline-none focus-visible:border-white/30 cursor-pointer"
               >
                 <span
                   className="w-7 h-7 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0"
@@ -3165,6 +3196,248 @@ export function TvReceiverScreen({
           </div>
         </header>
 
+        {watchPartyPanelOpen && canUseWatchParty && (
+          <div
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            role="presentation"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget && !partyBusy) {
+                setWatchPartyPanelOpen(false);
+              }
+            }}
+          >
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="tv-watch-party-title"
+              className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#11151E] p-5 sm:p-7 shadow-2xl space-y-5"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2 text-[#FDBA74]">
+                    <Users className="w-5 h-5" />
+                    <h2 id="tv-watch-party-title" className="text-xl font-bold text-[#F4F5F7]">
+                      Watch Party
+                    </h2>
+                  </div>
+                  <p className="mt-1 text-sm text-[#9AA3B2]">
+                    Regardez un film ou une série en synchronisation avec vos invités.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  autoFocus
+                  disabled={partyBusy}
+                  onClick={() => setWatchPartyPanelOpen(false)}
+                  aria-label="Fermer Watch Party"
+                  className="rounded-lg p-2 text-[#9AA3B2] hover:bg-white/5 hover:text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] disabled:opacity-50"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {watchParty ? (
+                <div className="space-y-4 rounded-xl border border-[#22C55E]/30 bg-[#090B10] p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#F4F5F7]">
+                        {watchParty.roomName || 'Salon actif'}
+                      </p>
+                      <p className="mt-1 text-xs text-[#9AA3B2]">
+                        {watchPartyConnection === 'connected'
+                          ? 'Connecté'
+                          : watchPartyConnection === 'reconnecting'
+                            ? 'Reconnexion…'
+                            : watchPartyConnection === 'disconnected'
+                              ? 'Déconnecté'
+                              : 'Salon prêt'}
+                        {' · '}
+                        {watchParty.participants.length} participant
+                        {watchParty.participants.length === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard
+                          ?.writeText(watchParty.roomCode.replace(/^LS-/, ''))
+                          .then(() => setPartyCodeCopied(true))
+                          .catch(() => setPartyCodeCopied(false));
+                      }}
+                      className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-[#171C28] px-3 py-2 font-mono text-sm text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C]"
+                    >
+                      <span>Code : {watchParty.roomCode.replace(/^LS-/, '')}</span>
+                      {partyCodeCopied ? (
+                        <Check className="h-4 w-4 text-[#22C55E]" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-xs text-[#D1D5DB]">
+                    {watchParty.participants.map((participant) => participant.name).join(' · ')}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {watchParty.mediaId && onOpenPartyMedia && (() => {
+                      const partyMedia = catalog.find((item) => item.id === watchParty.mediaId);
+                      return partyMedia ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenPartyMedia(partyMedia);
+                            setWatchPartyPanelOpen(false);
+                          }}
+                          className="rounded-xl playon-btn-primary px-4 py-2.5 text-sm font-semibold focus-visible:ring-2 focus-visible:ring-[#FB923C]"
+                        >
+                          Ouvrir le lecteur synchronisé
+                        </button>
+                      ) : null;
+                    })()}
+                    {onLeaveWatchParty && (
+                      <button
+                        type="button"
+                        disabled={partyBusy}
+                        onClick={() => {
+                          onLeaveWatchParty();
+                          setPartyError('');
+                        }}
+                        className="rounded-xl border border-white/10 bg-[#171C28] px-4 py-2.5 text-sm text-[#EF4444] hover:border-[#EF4444]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C]"
+                      >
+                        Quitter le salon
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs text-[#9AA3B2]">Votre pseudo</span>
+                    <input
+                      value={partyUserName}
+                      maxLength={32}
+                      onChange={(event) => setPartyUserName(event.target.value)}
+                      className="w-full rounded-xl border border-white/10 bg-[#090B10] px-3.5 py-3 text-sm text-[#F4F5F7] outline-none focus:border-[#FB923C]"
+                    />
+                  </label>
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <form
+                      className="space-y-3 rounded-xl border border-white/[0.08] bg-[#090B10] p-4"
+                      onSubmit={async (event) => {
+                        event.preventDefault();
+                        const media = partyMediaItems.find((item) => item.id === partyMediaId);
+                        if (!media || !onCreateWatchParty || partyBusy) {
+                          setPartyError('Aucun film ou épisode vidéo disponible.');
+                          return;
+                        }
+                        setPartyBusy(true);
+                        setPartyError('');
+                        try {
+                          await onCreateWatchParty({
+                            userName: partyUserName.trim() || 'Hôte',
+                            roomName: partyRoomName.trim() || `Salon de ${partyUserName.trim() || 'Hôte'}`,
+                            mediaId: media.id,
+                            autoPlayNextEpisode: true,
+                          });
+                          onOpenPartyMedia?.(media);
+                          setWatchPartyPanelOpen(false);
+                        } catch (error) {
+                          setPartyError(
+                            error instanceof Error ? error.message : 'Impossible de créer le salon.'
+                          );
+                        } finally {
+                          setPartyBusy(false);
+                        }
+                      }}
+                    >
+                      <h3 className="text-sm font-semibold text-[#F4F5F7]">Créer un salon</h3>
+                      <input
+                        value={partyRoomName}
+                        maxLength={48}
+                        onChange={(event) => setPartyRoomName(event.target.value)}
+                        placeholder="Nom du salon"
+                        aria-label="Nom du salon"
+                        className="w-full rounded-lg border border-white/10 bg-[#11151E] px-3 py-2.5 text-sm text-[#F4F5F7] outline-none focus:border-[#FB923C]"
+                      />
+                      <select
+                        value={partyMediaId}
+                        onChange={(event) => setPartyMediaId(event.target.value)}
+                        aria-label="Film ou série à regarder"
+                        className="w-full rounded-lg border border-white/10 bg-[#11151E] px-3 py-2.5 text-sm text-[#F4F5F7] outline-none focus:border-[#FB923C]"
+                      >
+                        <option value="">Choisir un film ou épisode</option>
+                        {partyMediaItems.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.seriesName
+                                ? `${item.seriesName} · ${item.title}`
+                                : item.title}
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={partyBusy || !onCreateWatchParty || partyMediaItems.length === 0}
+                        className="w-full rounded-lg playon-btn-primary px-3 py-2.5 text-sm font-semibold disabled:opacity-50"
+                      >
+                        {partyBusy ? 'Création…' : 'Créer et regarder'}
+                      </button>
+                    </form>
+
+                    <form
+                      className="space-y-3 rounded-xl border border-white/[0.08] bg-[#090B10] p-4"
+                      onSubmit={async (event) => {
+                        event.preventDefault();
+                        if (!partyRoomCode.trim() || !onJoinWatchParty || partyBusy) {
+                          setPartyError('Saisissez le code du salon.');
+                          return;
+                        }
+                        setPartyBusy(true);
+                        setPartyError('');
+                        try {
+                          await onJoinWatchParty(
+                            partyRoomCode.trim().toUpperCase(),
+                            partyUserName.trim() || 'Invité'
+                          );
+                          setWatchPartyPanelOpen(false);
+                        } catch (error) {
+                          setPartyError(
+                            error instanceof Error ? error.message : 'Impossible de rejoindre le salon.'
+                          );
+                        } finally {
+                          setPartyBusy(false);
+                        }
+                      }}
+                    >
+                      <h3 className="text-sm font-semibold text-[#F4F5F7]">Rejoindre un salon</h3>
+                      <input
+                        value={partyRoomCode}
+                        maxLength={7}
+                        onChange={(event) => setPartyRoomCode(event.target.value.toUpperCase())}
+                        placeholder="Code à 4 chiffres"
+                        aria-label="Code Watch Party"
+                        className="w-full rounded-lg border border-white/10 bg-[#11151E] px-3 py-2.5 font-mono text-sm tabular-nums text-[#F4F5F7] outline-none focus:border-[#FB923C]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={partyBusy || !onJoinWatchParty}
+                        className="mt-auto w-full rounded-lg border border-white/15 bg-[#171C28] px-3 py-2.5 text-sm font-semibold text-[#F4F5F7] hover:border-[#FB923C] disabled:opacity-50"
+                      >
+                        {partyBusy ? 'Connexion…' : 'Rejoindre'}
+                      </button>
+                    </form>
+                  </div>
+                </>
+              )}
+
+              {partyError && (
+                <p role="alert" className="rounded-lg border border-[#EF4444]/30 bg-[#EF4444]/10 px-3 py-2 text-sm text-[#FCA5A5]">
+                  {partyError}
+                </p>
+              )}
+            </section>
+          </div>
+        )}
+
         {/* D-Pad Navigable Organized Media Catalog */}
         {catalog.length === 0 ? (
           <section className="space-y-4">
@@ -3174,7 +3447,7 @@ export function TvReceiverScreen({
           </section>
         ) : (
           <div className="space-y-8 sm:space-y-10">
-            {/* TV View Mode Switcher: Bibliothèque vs Catégories */}
+            {/* TV library view */}
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
@@ -3190,22 +3463,6 @@ export function TvReceiverScreen({
               >
                 <Film className="w-4 h-4" />
                 <span>Bibliothèque</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setTvViewMode('categories');
-                  setTvSelectedShelf(null);
-                }}
-                className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
-                  tvViewMode === 'categories'
-                    ? 'playon-btn-primary'
-                    : 'bg-[#171C28] border border-white/10 text-[#D1D5DB] hover:border-[#FB923C]/50'
-                }`}
-              >
-                <LayoutGrid className="w-4 h-4" />
-                <span>Catégories</span>
               </button>
             </div>
 
@@ -3653,76 +3910,6 @@ export function TvReceiverScreen({
                     </SeasonalShelfSection>
                   );
                 })}
-
-                {/* Films à l'affiche (avec le carré orangé comme en mode standard) */}
-                <section className="playon-shelf-section relative space-y-4 overflow-hidden rounded-3xl border border-[#FB923C]/30 bg-gradient-to-br from-[#FB923C]/[0.16] via-[#261810]/85 to-[#0C1018] p-3.5 shadow-lg shadow-black/25 sm:space-y-5 sm:p-5">
-                  <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/20 blur-3xl" />
-
-                  <div className="relative flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Sparkles className="h-4 w-4 shrink-0 text-[#FDBA74]" />
-                      <h2 className="truncate text-lg sm:text-2xl font-bold tracking-tight text-[#F4F5F7]">
-                        Films à l’affiche
-                      </h2>
-                    </div>
-                    {tvFeatured.totalEligible > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onReshuffleFeatured) onReshuffleFeatured();
-                          else setLocalTvShuffleSeed(createRandomShuffleSeed());
-                        }}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28]/90 border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-                      >
-                        <Shuffle className="w-4 h-4 text-[#FB923C]" />
-                        <span>Mélanger</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="relative">
-                    {tvFeatured.items.length > 0 ? (
-                      <ProgressiveShelfRow
-                        items={tvFeatured.items}
-                        label="Films à l’affiche"
-                        getPreloadUrl={(item) =>
-                          getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
-                        }
-                        renderItem={(item, idx) => (
-                          <MediaPosterCard
-                            key={`tv-feat-${item.id}`}
-                            item={item}
-                            inVault={false}
-                            savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
-                            durationSec={progressMap[item.id]?.durationSec || 0}
-                            isWatched={isWatchEntryCompleted(progressMap[item.id], item.durationSec)}
-                            inWatchlist={isMediaInCollectionLookup(
-                              watchlistLookup,
-                              item,
-                              isSeriesMediaItem(item)
-                            )}
-                            isFavorite={isMediaInCollectionLookup(
-                              favoritesLookup,
-                              item,
-                              isSeriesMediaItem(item)
-                            )}
-                            priority={idx < 5}
-                            featured
-                            tvNavigation
-                            onSelectItem={handleTvSelectCard}
-                            onToggleWatchedItem={onToggleWatched}
-                            onToggleWatchlistItem={onToggleWatchlist}
-                            onToggleFavoriteItem={onToggleFavorite}
-                          />
-                        )}
-                      />
-                    ) : (
-                      <div className="rounded-2xl bg-[#11151E]/80 border border-white/10 px-6 py-5 text-sm text-[#9AA3B2]">
-                        Aucun film sorti en {new Date().getFullYear()} sur les 3 dernières semaines pour le moment.
-                      </div>
-                    )}
-                  </div>
-                </section>
 
                 {/* Bibliothèque complète : dossiers de sources sans sous-dossiers, identique au mode standard */}
                 {visibleTvLibraryShelves.map((shelf, shelfIdx) => {

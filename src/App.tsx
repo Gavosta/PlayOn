@@ -2566,6 +2566,10 @@ export default function App() {
               watchlist={watchlist}
               favorites={favorites}
               followedContentKeys={followedContentKeys}
+              canUseWatchParty={clientPermissions.canUseWatchParty}
+              watchParty={watchParty}
+              watchPartyConnection={watchPartyConnection}
+              defaultWatchPartyUserName={authState.user?.displayName || 'Hôte'}
               updateStatus={updateStatus}
               activeAccountId={authState.user?.id}
               activeProfileId={activeProfileId}
@@ -2581,7 +2585,6 @@ export default function App() {
               }}
               disableHistory={Boolean(privacy?.disableHistory)}
               shuffleSeed={launchShuffleSeed}
-              onReshuffleFeatured={reseedShuffleSeeds}
               onOpenUpdates={() => setUpdateModalOpen(true)}
               onSwitchProfile={() => setSplashOpen(true)}
               onProgressUpdated={handlePlayerProgressUpdated}
@@ -2592,6 +2595,10 @@ export default function App() {
               onToggleWatchlist={handleToggleWatchlist}
               onToggleFavorite={handleToggleFavorite}
               onToggleFollow={handleToggleContentFollow}
+              onCreateWatchParty={createWatchParty}
+              onJoinWatchParty={joinWatchParty}
+              onLeaveWatchParty={leaveWatchParty}
+              onOpenPartyMedia={(item) => openMediaPlayer(item, false)}
               onExitTvMode={
                 isFireTvLockedApp
                   ? undefined
