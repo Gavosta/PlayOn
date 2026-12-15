@@ -88,6 +88,9 @@ describe('Windows Host Admin package', () => {
     assert.ok(issSource);
     assert.ok(preUpdateSource);
     assert.ok(startPs1);
+    assert.match(hostSource, /static void OpenAdminBrowser\(string targetUrl\)[\s\S]*Process\.Start\(new ProcessStartInfo\(targetUrl\) \{ UseShellExecute = true \}\)/);
+    assert.doesNotMatch(hostSource, /Installez PlayOn Player pour ouvrir l'application native/);
+    assert.match(hostSource, /Ouvrir l'interface Web PlayOn/);
 
     // Strict C# 5 guards (.NET Framework v4.0.30319 csc.exe)
     assert.doesNotMatch(hostSource, /(^|[^a-zA-Z0-9_])\$@?"/m);

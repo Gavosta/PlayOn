@@ -867,7 +867,7 @@ namespace PlayOnHostAdmin
 
             // System Tray Icon & Context Menu
             var trayMenu = new ContextMenuStrip();
-            var openAppItem = new ToolStripMenuItem("Ouvrir l'application PlayOn");
+            var openAppItem = new ToolStripMenuItem("Ouvrir l'interface Web PlayOn");
             openAppItem.Font = new Font(openAppItem.Font, FontStyle.Bold);
             openAppItem.Click += (s, e) => OpenApplicationFromTray();
             var openWinItem = new ToolStripMenuItem("Afficher la fenetre PlayOn Host");
@@ -2285,14 +2285,13 @@ namespace PlayOnHostAdmin
 
         static void OpenAdminBrowser(string targetUrl)
         {
-            string playerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayOnPlayer", "PlayOn-Player.exe");
-            if (File.Exists(playerExe))
+            try
             {
-                Process.Start(new ProcessStartInfo(playerExe, "--open"));
+                Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true });
             }
-            else
+            catch (Exception ex)
             {
-                MessageBox.Show(mainForm, "Installez PlayOn Player pour ouvrir l'application native.", "PlayOn", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(mainForm, "Impossible d'ouvrir l'interface Web PlayOn dans le navigateur par défaut. " + ex.Message, "PlayOn Host Admin", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
