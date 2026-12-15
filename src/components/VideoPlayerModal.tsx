@@ -2787,7 +2787,7 @@ export function VideoPlayerModal({
   const streamTransportMode = selectTvStreamTransport({
     isAppleWebKit: clientCaps.isAppleWebKit,
     isAndroidOrFireTv: clientCaps.isAndroidOrFireTv,
-    preferDirect: isNativeAndroidWebView,
+    preferDirect: isNativeAndroidWebView || clientCaps.isFireTvDevice,
     isAudio: media?.mediaKind === 'audio' || trailerMode || Boolean(offlineBlobUrl),
     needsTranscodeStream: isLiveTranscodeRequested,
     fallbackLevel: fallbackStep,

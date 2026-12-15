@@ -177,7 +177,7 @@ describe('Fire TV playback strategy', () => {
     );
   });
 
-  it('selects MSE HLS for tablets and Fire TV transcoding and keeps Apple WebKit on native HLS until failure', () => {
+  it('uses direct playback for Fire TV when requested and keeps MSE HLS available for other clients', () => {
     assert.equal(
       selectTvStreamTransport({
         isAppleWebKit: false,

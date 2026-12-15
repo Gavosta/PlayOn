@@ -1847,6 +1847,7 @@ export function TvReceiverScreen({
     const transportMode = selectTvStreamTransport({
       isAppleWebKit: tvCodecCaps.isAppleWebKit,
       isAndroidOrFireTv: tvCodecCaps.isAndroidOrFireTv,
+      preferDirect: tvCodecCaps.isFireTvDevice,
       isAudio: localMedia.mediaKind === 'audio',
       needsTranscodeStream,
       fallbackLevel,
