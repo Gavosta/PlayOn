@@ -44,6 +44,7 @@ import {
   ClientAccessControlModal,
   getRemainingAccessInfo,
 } from './ClientAccessControlModal';
+import { ProfileAvatar } from './ProfileAvatar';
 import type {
   AdminPlayOnUserOverview,
   AuthState,
@@ -1646,12 +1647,13 @@ export function HostUsersApprovalPanel({
                               className="flex items-center justify-between gap-2.5 py-1.5"
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
-                                <span
-                                  className="w-7 h-7 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0"
-                                  style={{ backgroundColor: prof.avatarColor || '#FB923C' }}
-                                >
-                                  {prof.name.slice(0, 1).toUpperCase()}
-                                </span>
+                                <ProfileAvatar
+                                  name={prof.name}
+                                  username={prof.username || prof.linkedUsername}
+                                  avatarColor={prof.avatarColor}
+                                  avatarUrl={prof.avatarUrl}
+                                  className="w-7 h-7 text-xs"
+                                />
                                 <span className="text-xs sm:text-sm font-medium text-[#F4F5F7] truncate">
                                   {prof.name}
                                 </span>

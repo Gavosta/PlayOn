@@ -37,6 +37,7 @@ import {
 import { AnnouncementBanner } from './components/AnnouncementBanner';
 import type { CreateWatchPartyOptions } from './components/CastView';
 import { PlayOnUpdateIcon, PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
+import { ProfileAvatar } from './components/ProfileAvatar';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import type {
   AuthState,
@@ -2562,16 +2563,12 @@ export default function App() {
 
   const activeProfile =
     familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
-  const userInitial = (
+  const activeProfileLabel =
     activeProfile?.username ||
     activeProfile?.linkedUsername ||
     activeProfile?.name ||
     authState.user?.displayName ||
-    'P'
-  )
-    .slice(0, 1)
-    .toUpperCase();
-  const userAvatarColor = activeProfile?.avatarColor || '#FB923C';
+    'Profil';
   const needsHostSetup = isHostAdminOnly && !loadingCatalog && !authState.hasAdmin;
   const splashSubtitle =
     appMode === 'tv'
@@ -2770,11 +2767,17 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => openFamilyModal('profiles')}
+                aria-label={activeProfileLabel}
                 title={`Espace Famille · ${activeProfile?.name || 'Profil'}`}
-                className="w-9 h-9 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#FB923C] transition-all"
-                style={{ backgroundColor: userAvatarColor }}
+                className="w-9 h-9 rounded-full shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#FB923C] transition-all overflow-hidden"
               >
-                {userInitial}
+                <ProfileAvatar
+                  name={activeProfile?.name || authState.user?.displayName}
+                  username={activeProfile?.username || activeProfile?.linkedUsername}
+                  avatarColor={activeProfile?.avatarColor}
+                  avatarUrl={activeProfile?.avatarUrl}
+                  className="w-full h-full text-xs"
+                />
               </button>
             </div>
           </div>
@@ -3070,12 +3073,17 @@ export default function App() {
             <button
               type="button"
               onClick={() => openFamilyModal('profiles')}
-              aria-label={activeProfile?.name || authState.user?.displayName || 'Espace Famille'}
+              aria-label={activeProfileLabel}
               title={`Espace Famille · ${activeProfile?.name || 'Profil'}`}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#FB923C] transition-all ml-1"
-              style={{ backgroundColor: userAvatarColor }}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#FB923C] transition-all ml-1 overflow-hidden"
             >
-              {userInitial}
+              <ProfileAvatar
+                name={activeProfile?.name || authState.user?.displayName}
+                username={activeProfile?.username || activeProfile?.linkedUsername}
+                avatarColor={activeProfile?.avatarColor}
+                avatarUrl={activeProfile?.avatarUrl}
+                className="w-full h-full text-xs"
+              />
             </button>
           </div>
         </div>

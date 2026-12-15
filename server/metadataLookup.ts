@@ -414,6 +414,7 @@ export function parseMediaFromPath(
       rootFolderPath,
       title: cleanTitle,
       filename,
+      mediaKind: 'audio',
     });
     return {
       cleanTitle,
@@ -1555,7 +1556,7 @@ async function searchDeezer(
       id: `deezer-album-${album.id}`,
       title,
       category: fallbackCategory === 'Podcast' ? 'Podcast' : 'Musique',
-      genre: 'Musique',
+      genre: undefined,
       collectionName: title,
       description: album.artist?.name
         ? `Album par ${album.artist.name}${album.nb_tracks ? ` · ${album.nb_tracks} titres` : ''}`
@@ -1581,7 +1582,7 @@ async function searchDeezer(
       id: `deezer-track-${track.id}`,
       title,
       category: fallbackCategory === 'Podcast' ? 'Podcast' : 'Musique',
-      genre: 'Musique',
+      genre: undefined,
       collectionName: track.album?.title || undefined,
       description: [
         track.artist?.name ? `Par ${track.artist.name}` : '',

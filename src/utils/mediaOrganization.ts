@@ -131,17 +131,138 @@ const CANONICAL_GENRES: Record<string, string> = {
   pixar: 'Pixar',
   ghibli: 'Studio Ghibli',
   rock: 'Rock',
+  'classic rock': 'Classic Rock',
+  'hard rock': 'Hard Rock',
+  'soft rock': 'Soft Rock',
+  'pop rock': 'Pop Rock',
+  'indie rock': 'Indie Rock',
+  'folk rock': 'Folk Rock',
+  'country rock': 'Country Rock',
+  'punk rock': 'Punk Rock',
+  punk: 'Punk',
+  metal: 'Metal',
+  'heavy metal': 'Heavy Metal',
+  country: 'Country',
+  'alt-country': 'Alt-Country',
+  bluegrass: 'Bluegrass',
+  americana: 'Americana',
+  folk: 'Folk',
+  blues: 'Blues',
   pop: 'Pop',
   jazz: 'Jazz',
+  soul: 'Soul',
+  'r&b': 'R&B',
+  rnb: 'R&B',
+  funk: 'Funk',
+  reggae: 'Reggae',
+  ska: 'Ska',
   rap: 'Rap & Hip-Hop',
+  'hip-hop': 'Hip-Hop',
+  'hip hop': 'Hip-Hop',
+  trap: 'Trap',
   electro: 'Électro',
+  electronic: 'Électro',
+  electronique: 'Électro',
+  edm: 'EDM',
+  dance: 'Dance',
+  disco: 'Disco',
+  house: 'House',
+  techno: 'Techno',
+  trance: 'Trance',
+  synthwave: 'Synthwave',
+  ambient: 'Ambient',
+  'lo-fi': 'Lo-Fi',
+  lofi: 'Lo-Fi',
+  indie: 'Indie',
+  alternative: 'Alternatif',
+  alternatif: 'Alternatif',
+  grunge: 'Grunge',
+  latin: 'Latin',
+  latino: 'Latin',
+  salsa: 'Salsa',
+  reggaeton: 'Reggaeton',
+  bachata: 'Bachata',
+  'bossa nova': 'Bossa Nova',
+  gospel: 'Gospel',
+  chanson: 'Chanson',
+  'chanson francaise': 'Chanson française',
+  variete: 'Variété',
+  'variete francaise': 'Variété française',
+  quebecois: 'Québécois',
+  celtic: 'Celtique',
+  celtique: 'Celtique',
+  world: 'Musique du monde',
+  'musique du monde': 'Musique du monde',
   classique_music: 'Classique',
+  classical: 'Classique',
+  opera: 'Opéra',
+  soundtrack: 'Bande originale',
+  'bande originale': 'Bande originale',
+  ost: 'Bande originale',
+  bof: 'Bande originale',
+  acoustic: 'Acoustique',
+  acoustique: 'Acoustique',
+  instrumental: 'Instrumental',
+  'k-pop': 'K-Pop',
+  kpop: 'K-Pop',
+  'j-pop': 'J-Pop',
+  jpop: 'J-Pop',
+  afrobeat: 'Afrobeat',
+  swing: 'Swing',
+  'new age': 'New Age',
   nature: 'Nature',
   science: 'Science',
   espace: 'Espace',
   technologie: 'Technologie',
   voyage: 'Voyage',
 };
+
+const NON_MUSIC_GENRE_TOKENS = new Set([
+  'musique',
+  'music',
+  'audio',
+  'audio hote',
+  'audio hq',
+  'audio lossless',
+  'flux local',
+  'flux hote',
+  'import manuel',
+  'dossier hote',
+  'upload',
+  'upload local',
+  'host-folder',
+  'streambridge',
+  'youtube',
+  'spotify',
+  'deezer',
+  'itunes',
+  'apple music',
+  'tidal',
+  'soundcloud',
+  'bandcamp',
+  'mp3',
+  'flac',
+  'wav',
+  'm4a',
+  'aac',
+  'ogg',
+  'opus',
+  'alac',
+  'wma',
+  'aiff',
+  'cd',
+  'usb',
+  'vinyl',
+  'vinyle',
+  'downloads',
+  'download',
+  'telechargements',
+  'inconnu',
+  'unknown',
+  'other',
+  'autre',
+  'misc',
+]);
 
 const GENERIC_ROOT_CONTAINERS = new Set([
   'playon',
@@ -228,7 +349,40 @@ function detectCategoryPrefixFromDirSegment(
 
 export function isKnownGenreSegment(segment: string): boolean {
   const norm = normalizeDirectoryToken(segment);
-  return Boolean(CANONICAL_GENRES[norm]);
+  if (CANONICAL_GENRES[norm]) return true;
+  const parts = segment
+    .split(/[,/&|+]+/)
+    .map((part) => normalizeDirectoryToken(part))
+    .filter(Boolean);
+  return parts.length > 1 && parts.every((part) => Boolean(CANONICAL_GENRES[part]));
+}
+
+export function isNonMusicGenreToken(
+  value?: string | null,
+  item?: Pick<MediaItem, 'sourceLabel' | 'artistName' | 'collectionName'>
+): boolean {
+  const norm = normalizeDirectoryToken(String(value || ''));
+  if (!norm) return true;
+  if (GENERIC_ROOT_CONTAINERS.has(norm) || GENERIC_SOURCE_LABELS.has(norm)) return true;
+  if (NON_MUSIC_GENRE_TOKENS.has(norm)) return true;
+  if (item?.sourceLabel && normalizeDirectoryToken(item.sourceLabel) === norm) return true;
+  if (item?.artistName && normalizeDirectoryToken(item.artistName) === norm) return true;
+  if (item?.collectionName && normalizeDirectoryToken(item.collectionName) === norm) return true;
+  return false;
+}
+
+export function sanitizeMusicGenreLabel(
+  rawGenre?: string | null,
+  item?: Pick<MediaItem, 'sourceLabel' | 'artistName' | 'collectionName'>
+): string {
+  const raw = String(rawGenre || '').trim();
+  if (!raw) return '';
+  const parts = raw
+    .split(/\s*[,;/|]\s*/)
+    .map((part) => formatGenreLabel(part))
+    .filter((part) => part && !isNonMusicGenreToken(part, item));
+  if (parts.length === 0) return '';
+  return Array.from(new Set(parts)).join(', ');
 }
 
 export function isGenreOrCategoryDirectory(segment: string): boolean {
@@ -320,13 +474,14 @@ export function extractDirectoryMediaContext(opts: {
   title?: string;
   seriesName?: string;
   filename?: string;
+  mediaKind?: MediaItem['mediaKind'];
 }): DirectoryMediaContext {
   const rawPath = (opts.sourcePath || '').trim();
   if (!rawPath) {
     return { folderTrail: [] };
   }
 
-  const cacheKey = `${rawPath}|${opts.rootFolderPath || ''}|${opts.sourceLabel || ''}|${opts.title || ''}|${opts.seriesName || ''}|${opts.filename || ''}`;
+  const cacheKey = `${rawPath}|${opts.rootFolderPath || ''}|${opts.sourceLabel || ''}|${opts.title || ''}|${opts.seriesName || ''}|${opts.filename || ''}|${opts.mediaKind || ''}`;
   const cached = dirContextMemo.get(cacheKey);
   if (cached) return cached;
 
@@ -339,6 +494,7 @@ export function extractDirectoryMediaContext(opts: {
 
   let workingDirs = allDirs;
   let usedRootScope = false;
+  let rootBaseSegment = '';
   if (opts.rootFolderPath) {
     const rootNorm = opts.rootFolderPath.replace(/\\/g, '/').replace(/\/+$/, '').trim();
     const fullNorm = rawPath.replace(/\\/g, '/').trim();
@@ -351,6 +507,7 @@ export function extractDirectoryMediaContext(opts: {
       const relParts = rel.split('/').map((s) => s.trim()).filter(Boolean);
       const relDirs = relParts.length > 1 ? relParts.slice(0, -1) : [];
       const rootBase = rootNorm.split('/').filter(Boolean).pop();
+      rootBaseSegment = rootBase || '';
       // If root itself is a category or genre folder (e.g. C:\playon\film or C:\playon\film\action), preserve it for context
       if (rootBase && isGenreOrCategoryDirectory(rootBase)) {
         workingDirs = [rootBase, ...relDirs];
@@ -446,7 +603,10 @@ export function extractDirectoryMediaContext(opts: {
         return true;
       });
 
-      const genreSegment = meaningfulAfter[0];
+      const isAudioContext = opts.mediaKind === 'audio' || categoryFromPath === 'Musique';
+      const genreSegment = isAudioContext
+        ? meaningfulAfter.find((seg) => isKnownGenreSegment(seg))
+        : meaningfulAfter[0];
       const genre = genreSegment ? formatGenreLabel(genreSegment) : undefined;
       const trail = [dirs[categoryIdx], ...meaningfulAfter].filter(Boolean);
       return { categoryFromPath, genre: genre || undefined, folderTrail: trail };
@@ -471,9 +631,10 @@ export function extractDirectoryMediaContext(opts: {
           ? candidates.slice(1)
           : candidates;
 
-      // Prefer an explicitly recognized genre folder if present, otherwise take the primary subfolder
+      // For audio tracks, only treat a folder as genre when it is an actual recognized musical genre (e.g. Country, Rock)
+      // rather than an origin/provenance, source label, or artist folder.
       const knownGenre = scopedCandidates.find((seg) => isKnownGenreSegment(seg));
-      const chosen = knownGenre || scopedCandidates[0];
+      const chosen = opts.mediaKind === 'audio' ? knownGenre : knownGenre || scopedCandidates[0];
       const genre = chosen ? formatGenreLabel(chosen) : undefined;
       return { genre: genre || undefined, folderTrail: scopedCandidates };
     }
@@ -482,11 +643,18 @@ export function extractDirectoryMediaContext(opts: {
   };
 
   let res = resolveFromDirs(cleanDirs);
-  if (usedRootScope && !res.categoryFromPath && !res.genre) {
+  if (usedRootScope && !res.categoryFromPath) {
     const cleanAllDirs = allDirs.filter((seg) => !WRAPPER_DIR_REGEX.test(seg));
     const hasCategoryInFullPath = cleanAllDirs.some((seg) => Boolean(detectCategoryFromDirSegment(seg)));
     if (hasCategoryInFullPath) {
-      res = resolveFromDirs(cleanAllDirs);
+      if (!res.genre) {
+        res = resolveFromDirs(cleanAllDirs);
+      } else if (rootBaseSegment && isKnownGenreSegment(rootBaseSegment)) {
+        const fullRes = resolveFromDirs(cleanAllDirs);
+        if (fullRes.categoryFromPath) {
+          res = { ...res, categoryFromPath: fullRes.categoryFromPath };
+        }
+      }
     }
   }
 
@@ -497,22 +665,47 @@ export function extractDirectoryMediaContext(opts: {
 export function getMediaGenre(
   item: Pick<
     MediaItem,
-    'genre' | 'sourcePath' | 'sourceFolderId' | 'sourceLabel' | 'originType' | 'isSample' | 'title' | 'seriesName' | 'filename'
-  >
+    | 'genre'
+    | 'category'
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'originType'
+    | 'isSample'
+    | 'title'
+    | 'seriesName'
+    | 'filename'
+  > &
+    Partial<Pick<MediaItem, 'mediaKind' | 'artistName' | 'collectionName'>>
 ): string {
   const hostItem = isHostFolderItem(item);
-  const cacheKey = `${hostItem ? '1' : '0'}|${item.genre || ''}|${item.sourcePath || ''}|${item.sourceLabel || ''}|${item.title || ''}|${item.seriesName || ''}|${item.filename || ''}`;
+  const isAudio = item.mediaKind === 'audio' || item.category === 'Musique';
+  const cacheKey = `${hostItem ? '1' : '0'}|${isAudio ? 'a' : 'v'}|${item.genre || ''}|${item.sourcePath || ''}|${item.sourceLabel || ''}|${item.artistName || ''}|${item.collectionName || ''}|${item.title || ''}|${item.seriesName || ''}|${item.filename || ''}`;
   const cached = mediaGenreMemo.get(cacheKey);
   if (cached !== undefined) return cached;
 
   let result = '';
-  if (hostItem && item.sourcePath) {
+  if (isAudio) {
+    result = sanitizeMusicGenreLabel(item.genre, item);
+    if (!result && item.sourcePath) {
+      const ctx = extractDirectoryMediaContext({
+        sourcePath: item.sourcePath,
+        sourceLabel: item.sourceLabel,
+        title: item.title,
+        seriesName: item.seriesName,
+        filename: item.filename,
+        mediaKind: 'audio',
+      });
+      result = sanitizeMusicGenreLabel(ctx.genre, item);
+    }
+  } else if (hostItem && item.sourcePath) {
     const ctx = extractDirectoryMediaContext({
       sourcePath: item.sourcePath,
       sourceLabel: item.sourceLabel,
       title: item.title,
       seriesName: item.seriesName,
       filename: item.filename,
+      mediaKind: item.mediaKind,
     });
     result = ctx.genre || '';
   } else if (item.genre && item.genre.trim()) {
@@ -525,6 +718,7 @@ export function getMediaGenre(
       title: item.title,
       seriesName: item.seriesName,
       filename: item.filename,
+      mediaKind: item.mediaKind,
     });
     result = ctx.genre || '';
   }
@@ -2111,7 +2305,8 @@ export function getPrimaryShelfGenre(
   item: Pick<
     MediaItem,
     'genre' | 'sourcePath' | 'sourceFolderId' | 'sourceLabel' | 'originType' | 'isSample' | 'title' | 'seriesName' | 'filename' | 'category'
-  >
+  > &
+    Partial<Pick<MediaItem, 'mediaKind' | 'artistName' | 'collectionName'>>
 ): string {
   let raw = getMediaGenre(item);
   if (!raw) return '';

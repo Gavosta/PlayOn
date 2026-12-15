@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
 import {
+  Camera,
   Check,
   Clock,
   Eye,
   EyeOff,
   Film,
   History,
+  ImagePlus,
   KeyRound,
   Lock,
   LogIn,
@@ -29,6 +31,10 @@ import type {
   WatchProgressEntry,
 } from '../types/media';
 import {
+  prepareAvatarImageForUpload,
+  validateAvatarImageFile,
+} from '../utils/avatarUpload';
+import {
   formatDuration,
   formatHistoryTimestamp,
   formatSeriesEpisodeLabel,
@@ -36,8 +42,18 @@ import {
   isWatchEntryCompleted,
 } from '../utils/format';
 import { normalizeSearchText } from '../utils/search';
+import { ProfileAvatar } from './ProfileAvatar';
 
-const AVATAR_COLORS = ['#FB923C', '#38BDF8', '#22C55E', '#FB7185', '#A855F7'];
+const AVATAR_COLORS = [
+  '#FB923C',
+  '#38BDF8',
+  '#22C55E',
+  '#FB7185',
+  '#A855F7',
+  '#E5A93C',
+  '#14B8A6',
+  '#EC4899',
+];
 const ALL_MEDIA_CATEGORIES: MediaCategory[] = [
   'Film',
   'Séries',
@@ -120,6 +136,8 @@ export function FamilySpaceModal({
   const [usernameInput, setUsernameInput] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [selectedColor, setSelectedColor] = useState(AVATAR_COLORS[1]);
+  const [createAvatarFile, setCreateAvatarFile] = useState<File | null>(null);
+  const [createAvatarPreviewUrl, setCreateAvatarPreviewUrl] = useState<string | null>(null);
   const [isKids, setIsKids] = useState(false);
   const [createRemoteLogin, setCreateRemoteLogin] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
@@ -137,6 +155,18 @@ export function FamilySpaceModal({
     });
   }, [parentAvailableCategories]);
 
+  useEffect(() => {
+    if (!createAvatarFile) {
+      setCreateAvatarPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(createAvatarFile);
+    setCreateAvatarPreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [createAvatarFile]);
+
   // PIN Prompt when switching to or deleting a protected profile
   const [pinTarget, setPinTarget] = useState<{
     mode: 'switch' | 'delete';
@@ -151,6 +181,10 @@ export function FamilySpaceModal({
 
   // Edit any created family/child profile & visible categories
   const [editingProfile, setEditingProfile] = useState<FamilyProfile | null>(null);
+  const [avatarEditingProfile, setAvatarEditingProfile] = useState<FamilyProfile | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarDragActive, setAvatarDragActive] = useState(false);
+  const [avatarPinInput, setAvatarPinInput] = useState('');
   const [editName, setEditName] = useState('');
   const [editUsername, setEditUsername] = useState('');
   const [editColor, setEditColor] = useState(AVATAR_COLORS[0]);
@@ -163,6 +197,11 @@ export function FamilySpaceModal({
   const [editNewPin, setEditNewPin] = useState('');
   const [editRemovePin, setEditRemovePin] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
+
+  const verifiedPinsRef = useRef<Map<string, string>>(new Map());
+  const editAvatarFileInputRef = useRef<HTMLInputElement | null>(null);
+  const selfAvatarFileInputRef = useRef<HTMLInputElement | null>(null);
+  const createAvatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeProfile =
     profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
@@ -248,11 +287,195 @@ export function FamilySpaceModal({
     return [...list, cat];
   };
 
+  const getEffectiveProfilePin = (profileId: string, explicitPin?: string): string => {
+    const trimmedExplicit = (explicitPin || '').trim();
+    if (trimmedExplicit) return trimmedExplicit;
+    const fromAvatarInput = avatarPinInput.trim();
+    if (fromAvatarInput) return fromAvatarInput;
+    const fromEditInput = editCurrentPin.trim();
+    if (fromEditInput) return fromEditInput;
+    return verifiedPinsRef.current.get(profileId) || '';
+  };
+
+  const syncUpdatedProfileState = (updated: FamilyProfile) => {
+    setEditingProfile((prev) => (prev && prev.id === updated.id ? updated : prev));
+    setAvatarEditingProfile((prev) => (prev && prev.id === updated.id ? updated : prev));
+  };
+
+  const handleUploadAvatarFile = async (
+    targetProfile: FamilyProfile,
+    file: File,
+    explicitPin?: string
+  ) => {
+    const validationErr = validateAvatarImageFile(file);
+    if (validationErr) {
+      setError(validationErr);
+      return;
+    }
+    setAvatarBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      const prepared = await prepareAvatarImageForUpload(file);
+      const headers: Record<string, string> = {
+        'Content-Type': prepared.contentType || 'application/octet-stream',
+        'x-avatar-filename': encodeURIComponent(prepared.filename),
+        'x-profile-id': activeProfileId,
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const pin = getEffectiveProfilePin(targetProfile.id, explicitPin);
+      if (pin) headers['x-profile-pin'] = pin;
+
+      const res = await fetch(
+        `/api/family/profiles/${encodeURIComponent(targetProfile.id)}/avatar`,
+        {
+          method: 'POST',
+          headers,
+          body: prepared.blob,
+        }
+      );
+      const data = (await res.json()) as { profile?: FamilyProfile; error?: string };
+      if (!res.ok) {
+        setError(data.error || 'Impossible d’importer cette image d’avatar.');
+        return;
+      }
+      if (data.profile) {
+        syncUpdatedProfileState(data.profile);
+      }
+      setFeedback(`Avatar de « ${targetProfile.name} » mis à jour.`);
+      await onProfilesChanged();
+    } catch {
+      setError('Erreur réseau lors de l’envoi de l’image d’avatar.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleRemoveAvatar = async (targetProfile: FamilyProfile, explicitPin?: string) => {
+    setAvatarBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-profile-id': activeProfileId,
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const pin = getEffectiveProfilePin(targetProfile.id, explicitPin);
+      if (pin) headers['x-profile-pin'] = pin;
+
+      const res = await fetch(
+        `/api/family/profiles/${encodeURIComponent(targetProfile.id)}/avatar`,
+        {
+          method: 'DELETE',
+          headers,
+          body: JSON.stringify({ currentPin: pin || undefined }),
+        }
+      );
+      const data = (await res.json()) as { profile?: FamilyProfile; error?: string };
+      if (!res.ok) {
+        setError(data.error || 'Impossible de retirer la photo d’avatar.');
+        return;
+      }
+      if (data.profile) {
+        syncUpdatedProfileState(data.profile);
+      }
+      setFeedback(`Photo d’avatar retirée pour « ${targetProfile.name} ».`);
+      await onProfilesChanged();
+    } catch {
+      setError('Erreur réseau lors de la suppression de l’avatar.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleSelfColorChange = async (
+    targetProfile: FamilyProfile,
+    hex: string,
+    explicitPin?: string
+  ) => {
+    setAvatarBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-profile-id': activeProfileId,
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const pin = getEffectiveProfilePin(targetProfile.id, explicitPin);
+      if (pin) headers['x-profile-pin'] = pin;
+
+      const res = await fetch(
+        `/api/family/profiles/${encodeURIComponent(targetProfile.id)}`,
+        {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            avatarColor: hex,
+            currentPin: pin || undefined,
+          }),
+        }
+      );
+      const data = (await res.json()) as { profile?: FamilyProfile; error?: string };
+      if (!res.ok) {
+        setError(data.error || 'Impossible de changer la couleur d’avatar.');
+        return;
+      }
+      if (data.profile) {
+        syncUpdatedProfileState(data.profile);
+      }
+      setFeedback(`Couleur d’avatar mise à jour pour « ${targetProfile.name} ».`);
+      await onProfilesChanged();
+    } catch {
+      setError('Erreur réseau lors de la mise à jour de l’avatar.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const startAvatarOnlyEdit = (profile: FamilyProfile) => {
+    if (avatarEditingProfile?.id === profile.id) {
+      setAvatarEditingProfile(null);
+      return;
+    }
+    setAvatarEditingProfile(profile);
+    setEditingProfile(null);
+    setAvatarPinInput(verifiedPinsRef.current.get(profile.id) || '');
+    setError('');
+    setFeedback('');
+  };
+
+  const handleAvatarDrop = (profile: FamilyProfile, event: DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    setAvatarDragActive(false);
+    const file = event.dataTransfer.files?.[0];
+    if (file) {
+      void handleUploadAvatarFile(profile, file);
+    }
+  };
+
+  const handleAvatarPaste = (profile: FamilyProfile, event: ClipboardEvent<HTMLElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const pastedFile = item.getAsFile();
+        if (pastedFile) {
+          event.preventDefault();
+          void handleUploadAvatarFile(profile, pastedFile);
+          return;
+        }
+      }
+    }
+  };
+
   const startEditProfile = (profile: FamilyProfile) => {
     if (editingProfile?.id === profile.id) {
       setEditingProfile(null);
       return;
     }
+    setAvatarEditingProfile(null);
     setEditingProfile(profile);
     setEditName(profile.name);
     setEditUsername(profile.username || profile.linkedUsername || '');
@@ -266,7 +489,7 @@ export function FamilySpaceModal({
         : parentAvailableCategories
     );
     setEditNewPassword('');
-    setEditCurrentPin('');
+    setEditCurrentPin(verifiedPinsRef.current.get(profile.id) || '');
     setEditNewPin('');
     setEditRemovePin(false);
     setError('');
@@ -285,6 +508,8 @@ export function FamilySpaceModal({
         'x-profile-id': activeProfileId,
       };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const effectivePin = getEffectiveProfilePin(editingProfile.id, editCurrentPin);
+      if (effectivePin) headers['x-profile-pin'] = effectivePin;
       const res = await fetch(`/api/family/profiles/${encodeURIComponent(editingProfile.id)}`, {
         method: 'PATCH',
         headers,
@@ -294,7 +519,7 @@ export function FamilySpaceModal({
           avatarColor: editColor,
           isKids: editIsKids,
           allowedCategories: editAllCategories ? null : editAllowedCategories,
-          currentPin: editCurrentPin.trim() || undefined,
+          currentPin: effectivePin || undefined,
           newPin: !editRemovePin && editNewPin.trim() ? editNewPin.trim() : undefined,
           removePin: editRemovePin,
           newPassword: editNewPassword.trim() || undefined,
@@ -306,7 +531,7 @@ export function FamilySpaceModal({
         return;
       }
       setEditingProfile(null);
-      setFeedback('Profil, catégories visibles et paramètres enregistrés.');
+      setFeedback('Profil, avatar et paramètres enregistrés.');
       await onProfilesChanged();
     } catch {
       setError('Erreur réseau lors de la mise à jour.');
@@ -315,9 +540,43 @@ export function FamilySpaceModal({
     }
   };
 
+  const uploadAvatarForNewlyCreatedProfile = async (
+    createdProfile: FamilyProfile,
+    file: File | null,
+    pin?: string
+  ) => {
+    if (!file) return;
+    const validationErr = validateAvatarImageFile(file);
+    if (validationErr) return;
+    try {
+      const prepared = await prepareAvatarImageForUpload(file);
+      const headers: Record<string, string> = {
+        'Content-Type': prepared.contentType || 'application/octet-stream',
+        'x-avatar-filename': encodeURIComponent(prepared.filename),
+        'x-profile-id': activeProfileId,
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      if (pin) headers['x-profile-pin'] = pin;
+      await fetch(`/api/family/profiles/${encodeURIComponent(createdProfile.id)}/avatar`, {
+        method: 'POST',
+        headers,
+        body: prepared.blob,
+      });
+    } catch {
+      // Ignore post-creation avatar upload failure; user can retry in edit
+    }
+  };
+
   const handleAddMember = async (e: FormEvent) => {
     e.preventDefault();
     if (!nameInput.trim()) return;
+    if (createAvatarFile) {
+      const validationErr = validateAvatarImageFile(createAvatarFile);
+      if (validationErr) {
+        setError(validationErr);
+        return;
+      }
+    }
     setBusy(true);
     setError('');
     setFeedback('');
@@ -352,6 +611,8 @@ export function FamilySpaceModal({
           return;
         }
         if (data.profile) {
+          if (cleanPin) verifiedPinsRef.current.set(data.profile.id, cleanPin);
+          await uploadAvatarForNewlyCreatedProfile(data.profile, createAvatarFile, cleanPin || undefined);
           setUnlockedIds((prev) => new Set(prev).add(data.profile!.id));
           if (!isKids && profiles.length <= 1) {
             onSelectProfile(data.profile);
@@ -379,6 +640,8 @@ export function FamilySpaceModal({
           return;
         }
         if (data.profile) {
+          if (cleanPin) verifiedPinsRef.current.set(data.profile.id, cleanPin);
+          await uploadAvatarForNewlyCreatedProfile(data.profile, createAvatarFile, cleanPin || undefined);
           setUnlockedIds((prev) => new Set(prev).add(data.profile!.id));
           if (!isKids && !createRemoteLogin && profiles.length <= 1) {
             onSelectProfile(data.profile);
@@ -395,6 +658,7 @@ export function FamilySpaceModal({
       setUsernameInput('');
       setPinInput('');
       setPasswordInput('');
+      setCreateAvatarFile(null);
       setIsKids(false);
       setCreateRemoteLogin(false);
       setCreateAllCategories(true);
@@ -465,6 +729,7 @@ export function FamilySpaceModal({
         return;
       }
 
+      const enteredPin = pinCheckInput.trim();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch(
@@ -472,7 +737,7 @@ export function FamilySpaceModal({
         {
           method: 'POST',
           headers,
-          body: JSON.stringify({ pin: pinCheckInput.trim() }),
+          body: JSON.stringify({ pin: enteredPin }),
         }
       );
       const data = (await res.json()) as { verified?: boolean; error?: string };
@@ -480,6 +745,7 @@ export function FamilySpaceModal({
         setPinCheckError(data.error || 'Code NIP incorrect.');
         return;
       }
+      verifiedPinsRef.current.set(pinTarget.profile.id, enteredPin);
       setUnlockedIds((prev) => new Set(prev).add(pinTarget.profile.id));
       const target = pinTarget.profile;
       setPinTarget(null);
@@ -697,13 +963,15 @@ export function FamilySpaceModal({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {profiles.map((profile) => {
                   const isActive = profile.id === activeProfileId;
-                  const initial = profile.name.slice(0, 1).toUpperCase() || 'M';
                   const handle = profile.username || profile.linkedUsername;
                   const catSummary = Array.isArray(profile.allowedCategories)
                     ? profile.allowedCategories.length > 0
                       ? profile.allowedCategories.join(', ')
                       : 'Aucune catégorie'
                     : 'Toutes catégories';
+                  const canEditOwnAvatar =
+                    !effectiveCanManageProfiles &&
+                    (isActive || isAdmin || !profile.hasPin || unlockedIds.has(profile.id));
                   return (
                     <div
                       key={profile.id}
@@ -718,11 +986,14 @@ export function FamilySpaceModal({
                         onClick={() => handleClickProfile(profile)}
                         className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
                       >
-                        <span
-                          className="w-10 h-10 rounded-full text-[#090B10] font-bold text-sm flex items-center justify-center shrink-0 relative"
-                          style={{ backgroundColor: profile.avatarColor || '#FB923C' }}
-                        >
-                          {initial}
+                        <div className="relative shrink-0">
+                          <ProfileAvatar
+                            name={profile.name}
+                            username={profile.username || profile.linkedUsername}
+                            avatarColor={profile.avatarColor}
+                            avatarUrl={profile.avatarUrl}
+                            className="w-10 h-10 text-sm"
+                          />
                           {profile.hasPin && (
                             <span
                               title="Profil protégé par NIP"
@@ -731,7 +1002,7 @@ export function FamilySpaceModal({
                               <Lock className="w-2.5 h-2.5" />
                             </span>
                           )}
-                        </span>
+                        </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <p className="text-sm font-semibold text-[#F4F5F7] truncate">
@@ -755,15 +1026,30 @@ export function FamilySpaceModal({
                           <button
                             type="button"
                             onClick={() => startEditProfile(profile)}
-                            title={`Gérer ${profile.name} et ses catégories`}
+                            title={`Gérer ${profile.name}, avatar et catégories`}
                             aria-label={`Gérer ${profile.name}`}
-                            className={`p-1.5 rounded cursor-pointer transition-colors ${
+                            className={`p-2 rounded-lg cursor-pointer transition-colors ${
                               editingProfile?.id === profile.id
                                 ? 'bg-[#FB923C]/20 text-[#FB923C]'
-                                : 'text-[#9AA3B2] hover:text-[#FDBA74]'
+                                : 'text-[#9AA3B2] hover:text-[#FDBA74] hover:bg-white/5'
                             }`}
                           >
-                            <Pencil className="w-3.5 h-3.5" />
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )}
+                        {canEditOwnAvatar && (
+                          <button
+                            type="button"
+                            onClick={() => startAvatarOnlyEdit(profile)}
+                            title={`Modifier l’avatar de ${profile.name}`}
+                            aria-label={`Modifier l’avatar de ${profile.name}`}
+                            className={`p-2 rounded-lg cursor-pointer transition-colors ${
+                              avatarEditingProfile?.id === profile.id
+                                ? 'bg-[#FB923C]/20 text-[#FB923C]'
+                                : 'text-[#9AA3B2] hover:text-[#FDBA74] hover:bg-white/5'
+                            }`}
+                          >
+                            <Camera className="w-4 h-4" />
                           </button>
                         )}
                         {!isActive && effectiveCanManageProfiles && profiles.length > 1 && (
@@ -771,9 +1057,9 @@ export function FamilySpaceModal({
                             type="button"
                             onClick={() => handleDeleteProfile(profile)}
                             aria-label={`Supprimer ${profile.name}`}
-                            className="p-1.5 rounded text-[#6B7280] hover:text-[#EF4444] cursor-pointer"
+                            className="p-2 rounded-lg text-[#6B7280] hover:text-[#EF4444] hover:bg-white/5 cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         )}
                       </div>
@@ -783,16 +1069,153 @@ export function FamilySpaceModal({
               </div>
             </div>
 
+            {/* Self-service Avatar & Color customization for users without full household management */}
+            {!effectiveCanManageProfiles && avatarEditingProfile && (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setAvatarDragActive(true);
+                }}
+                onDragLeave={() => setAvatarDragActive(false)}
+                onDrop={(e) => handleAvatarDrop(avatarEditingProfile, e)}
+                onPaste={(e) => handleAvatarPaste(avatarEditingProfile, e)}
+                className={`p-4 rounded-xl bg-[#090B10] border space-y-4 transition-colors ${
+                  avatarDragActive ? 'border-[#FB923C] bg-[#171C28]/70' : 'border-[#FB923C]/35'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F5F7]">
+                    <Camera className="w-4 h-4 text-[#FB923C]" />
+                    <span>Personnaliser l’avatar de « {avatarEditingProfile.name} »</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAvatarEditingProfile(null)}
+                    className="text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                  >
+                    Fermer
+                  </button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                  <ProfileAvatar
+                    name={avatarEditingProfile.name}
+                    username={avatarEditingProfile.username || avatarEditingProfile.linkedUsername}
+                    avatarColor={avatarEditingProfile.avatarColor}
+                    avatarUrl={avatarEditingProfile.avatarUrl}
+                    className="w-16 h-16 text-xl ring-2 ring-white/15"
+                  />
+                  <div className="flex-1 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={selfAvatarFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (file) {
+                            void handleUploadAvatarFile(avatarEditingProfile, file);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={avatarBusy}
+                        onClick={() => selfAvatarFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <ImagePlus className="w-4 h-4" />
+                        <span>
+                          {avatarBusy
+                            ? 'Envoi en cours…'
+                            : 'Importer une image (Mobile, Windows…)'}
+                        </span>
+                      </button>
+                      {avatarEditingProfile.avatarUrl && (
+                        <button
+                          type="button"
+                          disabled={avatarBusy}
+                          onClick={() => void handleRemoveAvatar(avatarEditingProfile)}
+                          className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#D1D5DB] hover:text-[#EF4444] cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Retirer la photo</span>
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[#9AA3B2]">
+                      Choisissez une photo depuis votre appareil, glissez-déposez un fichier ou collez (Ctrl+V).
+                    </p>
+                  </div>
+                </div>
+
+                {avatarEditingProfile.hasPin &&
+                  !isAdmin &&
+                  !verifiedPinsRef.current.has(avatarEditingProfile.id) && (
+                    <div className="space-y-1 max-w-xs">
+                      <label htmlFor="self-avatar-pin" className="block text-[11px] text-[#9AA3B2]">
+                        Code NIP du profil (si requis)
+                      </label>
+                      <input
+                        id="self-avatar-pin"
+                        type="password"
+                        inputMode="numeric"
+                        autoComplete="current-password"
+                        value={avatarPinInput}
+                        onChange={(e) => setAvatarPinInput(e.target.value)}
+                        placeholder="NIP actuel"
+                        className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                      />
+                    </div>
+                  )}
+
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] text-[#9AA3B2]">Couleur de fond d’avatar</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {AVATAR_COLORS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        disabled={avatarBusy}
+                        onClick={() => void handleSelfColorChange(avatarEditingProfile, hex)}
+                        aria-label={`Couleur ${hex}`}
+                        className={`w-8 h-8 rounded-full cursor-pointer transition-transform disabled:opacity-50 ${
+                          avatarEditingProfile.avatarColor === hex
+                            ? 'ring-2 ring-white scale-110'
+                            : 'opacity-80 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {error && <p role="alert" className="text-xs text-[#EF4444]">{error}</p>}
+                {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
+              </div>
+            )}
+
             {/* Manage Any Created Family / Child Profile & Categories */}
             {effectiveCanManageProfiles && editingProfile && (
               <form
                 onSubmit={handleSaveProfileEdit}
-                className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/35 space-y-3.5"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setAvatarDragActive(true);
+                }}
+                onDragLeave={() => setAvatarDragActive(false)}
+                onDrop={(e) => handleAvatarDrop(editingProfile, e)}
+                onPaste={(e) => handleAvatarPaste(editingProfile, e)}
+                className={`p-4 rounded-xl bg-[#090B10] border space-y-3.5 transition-colors ${
+                  avatarDragActive ? 'border-[#FB923C] bg-[#171C28]/70' : 'border-[#FB923C]/35'
+                }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F5F7]">
                     <KeyRound className="w-4 h-4 text-[#FB923C]" />
-                    <span>Gérer « {editingProfile.name} » · Catégories &amp; Accès</span>
+                    <span>Gérer « {editingProfile.name} » · Avatar, Catégories &amp; Accès</span>
                   </div>
                   <button
                     type="button"
@@ -801,6 +1224,76 @@ export function FamilySpaceModal({
                   >
                     Fermer
                   </button>
+                </div>
+
+                {/* Avatar photo upload & color selector */}
+                <div className="p-3 rounded-xl bg-[#11151E] border border-white/[0.08] space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3.5">
+                    <ProfileAvatar
+                      name={editName || editingProfile.name}
+                      username={editUsername || editingProfile.username || editingProfile.linkedUsername}
+                      avatarColor={editColor}
+                      avatarUrl={editingProfile.avatarUrl}
+                      className="w-14 h-14 text-lg ring-2 ring-white/15"
+                    />
+                    <div className="flex-1 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          ref={editAvatarFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (file) {
+                              void handleUploadAvatarFile(editingProfile, file);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={avatarBusy}
+                          onClick={() => editAvatarFileInputRef.current?.click()}
+                          className="inline-flex items-center gap-2 px-3.5 min-h-[40px] rounded-lg playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <ImagePlus className="w-4 h-4" />
+                          <span>
+                            {avatarBusy ? 'Envoi…' : 'Importer une photo (Mobile, Windows…)'}
+                          </span>
+                        </button>
+                        {editingProfile.avatarUrl && (
+                          <button
+                            type="button"
+                            disabled={avatarBusy}
+                            onClick={() => void handleRemoveAvatar(editingProfile)}
+                            className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#D1D5DB] hover:text-[#EF4444] cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Retirer la photo</span>
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#9AA3B2]">
+                        PNG, JPG, WebP, GIF ou photo mobile · glisser-déposer ou coller (Ctrl+V).
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="text-[11px] text-[#9AA3B2] mr-1">Couleur :</span>
+                    {AVATAR_COLORS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => setEditColor(hex)}
+                        aria-label={`Couleur ${hex}`}
+                        className={`w-7 h-7 rounded-full cursor-pointer transition-transform ${
+                          editColor === hex ? 'ring-2 ring-white scale-110' : 'opacity-75 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -917,7 +1410,7 @@ export function FamilySpaceModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {editingProfile.hasPin &&
                     !isAdmin &&
-                    editingProfile.id === 'default' && (
+                    !verifiedPinsRef.current.has(editingProfile.id) && (
                       <div className="space-y-1">
                         <label htmlFor="edit-cur-pin" className="block text-[11px] text-[#9AA3B2]">
                           NIP actuel requis
@@ -990,6 +1483,9 @@ export function FamilySpaceModal({
                     <span>Retirer le code NIP de ce profil</span>
                   </label>
                 )}
+
+                {error && <p role="alert" className="text-xs text-[#EF4444]">{error}</p>}
+                {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
 
                 <div className="flex justify-end gap-2">
                   <button
@@ -1084,9 +1580,53 @@ export function FamilySpaceModal({
                     />
                   </div>
 
-                  <div className="space-y-1">
-                    <span className="block text-xs text-[#9AA3B2]">Couleur d’avatar</span>
-                    <div className="flex items-center gap-2 pt-1.5">
+                  <div className="space-y-1.5">
+                    <span className="block text-xs text-[#9AA3B2]">Avatar &amp; couleur</span>
+                    <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+                      <ProfileAvatar
+                        name={nameInput || 'Nouveau'}
+                        username={usernameInput}
+                        avatarColor={selectedColor}
+                        previewUrl={createAvatarPreviewUrl}
+                        className="w-9 h-9 text-xs"
+                      />
+                      <input
+                        ref={createAvatarFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] || null;
+                          e.target.value = '';
+                          if (!file) return;
+                          const validationErr = validateAvatarImageFile(file);
+                          if (validationErr) {
+                            setError(validationErr);
+                            return;
+                          }
+                          setError('');
+                          setCreateAvatarFile(file);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => createAvatarFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-2.5 min-h-[34px] rounded-lg bg-[#11151E] border border-white/10 text-[11px] text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-white cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 text-[#FB923C]" />
+                        <span>{createAvatarFile ? 'Changer l’image' : 'Importer une image'}</span>
+                      </button>
+                      {createAvatarFile && (
+                        <button
+                          type="button"
+                          onClick={() => setCreateAvatarFile(null)}
+                          className="text-[11px] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                        >
+                          Retirer
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1.5">
                       {AVATAR_COLORS.map((hex) => (
                         <button
                           key={hex}
@@ -1238,10 +1778,10 @@ export function FamilySpaceModal({
             ) : (
               <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06] text-xs text-[#9AA3B2]">
                 {isChildProfileActive
-                  ? 'Passez sur votre profil parent pour créer, modifier ou supprimer les comptes famille et enfants.'
+                  ? 'Vous pouvez modifier l’avatar de votre profil avec l’icône appareil photo. Passez sur votre profil parent pour créer ou supprimer des membres.'
                   : isSubAccount
-                    ? 'Seul le compte foyer principal peut créer ou gérer les membres du foyer et leurs catégories.'
-                    : 'La création et la modification des profils foyer sont limitées par l’administrateur pour ce compte.'}
+                    ? 'Vous pouvez personnaliser votre avatar et sa couleur avec l’icône appareil photo. Seul le compte foyer principal gère les autres membres.'
+                    : 'Vous pouvez personnaliser votre avatar et sa couleur avec l’icône appareil photo. La création des profils foyer est limitée par l’administrateur.'}
               </div>
             )}
           </div>

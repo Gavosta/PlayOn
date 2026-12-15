@@ -351,6 +351,7 @@ export interface FamilyProfile {
   name: string;
   username?: string;
   avatarColor: string;
+  avatarUrl?: string;
   isKids: boolean;
   hasPin?: boolean;
   linkedUsername?: string;

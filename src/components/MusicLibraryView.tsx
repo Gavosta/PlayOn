@@ -16,7 +16,9 @@ import type { MediaItem, MusicPlaylist, MusicRepeatMode } from '../types/media';
 import { getFastCoverUrl } from '../utils/format';
 import {
   buildMusicPlaybackQueue,
+  extractMusicGenres,
   filterAndSortMusicTracks,
+  getMusicTrackGenre,
   type MusicSortDirection,
 } from '../utils/musicLibrary';
 
@@ -56,15 +58,21 @@ export function MusicLibraryView({
   onConfigureStreamBridge,
 }: MusicLibraryViewProps) {
   const [query, setQuery] = useState('');
+  const [selectedGenre, setSelectedGenre] = useState('');
   const [sortDirection, setSortDirection] = useState<MusicSortDirection>('asc');
   const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(new Set());
   const [playlistName, setPlaylistName] = useState('');
   const [playlists, setPlaylists] = useState<MusicPlaylist[]>([]);
   const [playlistError, setPlaylistError] = useState('');
   const [isSavingPlaylist, setIsSavingPlaylist] = useState(false);
+  const availableGenres = useMemo(() => extractMusicGenres(catalog), [catalog]);
+  const effectiveGenreFilter = useMemo(
+    () => (availableGenres.includes(selectedGenre) ? selectedGenre : ''),
+    [availableGenres, selectedGenre]
+  );
   const tracks = useMemo(
-    () => filterAndSortMusicTracks(catalog, query, sortDirection),
-    [catalog, query, sortDirection]
+    () => filterAndSortMusicTracks(catalog, query, sortDirection, effectiveGenreFilter),
+    [catalog, query, sortDirection, effectiveGenreFilter]
   );
   const totalTracks = useMemo(
     () =>
@@ -197,8 +205,8 @@ export function MusicLibraryView({
             {totalTracks} morceau{totalTracks === 1 ? '' : 'x'} dans la bibliothèque
           </p>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <label className="relative min-w-0 sm:w-72">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+          <label className="relative min-w-0 sm:w-64">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
             <input
               id="music-library-search"
@@ -206,11 +214,28 @@ export function MusicLibraryView({
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Rechercher titre, artiste, album…"
+              placeholder="Rechercher titre, artiste, album, genre…"
               aria-label="Rechercher dans la musique"
               className="min-h-10 w-full rounded-xl border border-white/10 bg-[#11151E] pl-9 pr-3 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:border-[#FB923C] focus:outline-none"
             />
           </label>
+          {availableGenres.length > 0 && (
+            <select
+              id="music-genre-filter"
+              name="music-genre-filter"
+              value={effectiveGenreFilter}
+              onChange={(event) => setSelectedGenre(event.target.value)}
+              aria-label="Filtrer par genre musical"
+              className="min-h-10 rounded-xl border border-white/10 bg-[#11151E] px-3 text-sm text-[#D1D5DB] focus:border-[#FB923C] focus:outline-none cursor-pointer"
+            >
+              <option value="">Tous les genres ({availableGenres.length})</option>
+              {availableGenres.map((genreName) => (
+                <option key={genreName} value={genreName}>
+                  {genreName}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -396,6 +421,7 @@ export function MusicLibraryView({
             <tbody className="divide-y divide-white/[0.06]">
               {tracks.map((track) => {
                 const coverUrl = getFastCoverUrl(track.posterUrl, 'thumb');
+                const trackGenre = getMusicTrackGenre(track);
                 return (
                   <tr key={track.id} className="hover:bg-white/[0.025]">
                     <td className="px-3 py-3">
@@ -447,7 +473,7 @@ export function MusicLibraryView({
                         {track.title || track.filename}
                       </p>
                       <p className="mt-0.5 truncate text-xs text-[#9AA3B2] md:hidden">
-                        {[track.artistName, track.collectionName, track.genre, formatBitrate(track.bitrateKbps)]
+                        {[track.artistName, track.collectionName, trackGenre, formatBitrate(track.bitrateKbps)]
                           .filter(Boolean)
                           .join(' · ')}
                       </p>
@@ -459,7 +485,7 @@ export function MusicLibraryView({
                       {track.collectionName || '—'}
                     </td>
                     <td className="truncate px-3 py-3 text-sm text-[#9AA3B2]">
-                      {track.genre || '—'}
+                      {trackGenre || '—'}
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-[#9AA3B2]">
                       {formatBitrate(track.bitrateKbps)}

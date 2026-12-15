@@ -174,8 +174,11 @@ import {
   formatGenreLabel,
   isAutomaticMetadataEnrichmentAllowed,
   isHostFolderItem,
+  isKnownGenreSegment,
   isSeriesForMediaEdit,
+  normalizeDirectoryToken,
   normalizeSeriesKey,
+  sanitizeMusicGenreLabel,
 } from './src/utils/mediaOrganization.ts';
 
 const cliPortArg = (() => {
@@ -445,6 +448,7 @@ const STORAGE_ROOT = (() => {
 const SAMPLES_DIR = path.resolve(STORAGE_ROOT, 'samples');
 const UPLOADS_DIR = path.resolve(STORAGE_ROOT, 'uploads');
 const COVERS_DIR = path.resolve(STORAGE_ROOT, 'covers');
+const AVATARS_DIR = path.resolve(STORAGE_ROOT, 'avatars');
 const TRAILERS_DIR = path.resolve(STORAGE_ROOT, 'trailers');
 const CATALOG_PATH = path.resolve(STORAGE_ROOT, 'catalog.json');
 const SETTINGS_PATH = path.resolve(STORAGE_ROOT, 'settings.json');
@@ -497,6 +501,7 @@ cleanupStalePlayOnInstallers();
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(COVERS_DIR, { recursive: true });
+fs.mkdirSync(AVATARS_DIR, { recursive: true });
 fs.mkdirSync(TRAILERS_DIR, { recursive: true });
 
 let catalogRevision = Date.now();
@@ -664,17 +669,21 @@ function resolveHostFolderClassification(
     | 'mediaKind'
     | 'title'
     | 'seriesName'
+    | 'artistName'
+    | 'collectionName'
     | 'filename'
     | 'seasonNumber'
     | 'episodeNumber'
   >,
   folders: HostFolderEntry[]
 ): { category: MediaCategory; genre: string | undefined } {
+  const isAudio = item.mediaKind === 'audio';
   if (!item.sourcePath) {
     const fallbackFolder = findMatchingHostFolder(undefined, item.sourceFolderId, folders);
+    const cleanedAudioGenre = isAudio ? sanitizeMusicGenreLabel(item.genre, item) : undefined;
     return {
       category: fallbackFolder?.defaultCategory || item.category,
-      genre: undefined,
+      genre: isAudio ? cleanedAudioGenre || undefined : undefined,
     };
   }
   const resolvedFile = path.resolve(item.sourcePath);
@@ -695,7 +704,36 @@ function resolveHostFolderClassification(
       title: item.title,
       seriesName: item.seriesName,
       filename: item.filename,
+      mediaKind: item.mediaKind,
     });
+    if (isAudio) {
+      const pathDirTokens = new Set(
+        path
+          .dirname(resolvedFile)
+          .split(/[\\/]+/)
+          .filter((seg) => Boolean(seg) && !isKnownGenreSegment(seg))
+          .map((seg) => normalizeDirectoryToken(seg))
+      );
+      const rawCleanGenre = sanitizeMusicGenreLabel(item.genre, {
+        sourceLabel: matchedFolder.label || item.sourceLabel,
+        artistName: item.artistName,
+        collectionName: item.collectionName,
+      });
+      const existingWasNonGenrePath =
+        rawCleanGenre &&
+        !isKnownGenreSegment(rawCleanGenre) &&
+        pathDirTokens.has(normalizeDirectoryToken(rawCleanGenre));
+      const preservedAudioGenre = existingWasNonGenrePath ? '' : rawCleanGenre;
+      const folderMusicGenre = sanitizeMusicGenreLabel(dirCtx.genre || parsed.detectedGenre, {
+        sourceLabel: matchedFolder.label || item.sourceLabel,
+        artistName: item.artistName,
+        collectionName: item.collectionName,
+      });
+      return {
+        category: parsed.detectedCategory || matchedFolder.defaultCategory,
+        genre: preservedAudioGenre || folderMusicGenre || undefined,
+      };
+    }
     return {
       category: parsed.detectedCategory || matchedFolder.defaultCategory,
       genre: dirCtx.genre || parsed.detectedGenre || undefined,
@@ -707,7 +745,16 @@ function resolveHostFolderClassification(
     title: item.title,
     seriesName: item.seriesName,
     filename: item.filename,
+    mediaKind: item.mediaKind,
   });
+  if (isAudio) {
+    const preservedAudioGenre = sanitizeMusicGenreLabel(item.genre, item);
+    const folderMusicGenre = sanitizeMusicGenreLabel(dirCtx.genre, item);
+    return {
+      category: dirCtx.categoryFromPath || item.category,
+      genre: preservedAudioGenre || folderMusicGenre || undefined,
+    };
+  }
   return {
     category: dirCtx.categoryFromPath || item.category,
     genre: dirCtx.genre || undefined,
@@ -774,6 +821,35 @@ function readCatalog(): MediaItem[] {
           }
           nextCategory = hostClass.category;
           nextGenre = hostClass.genre;
+        } else if (item.mediaKind === 'audio' || item.category === 'Musique') {
+          const cleaned = sanitizeMusicGenreLabel(item.genre, {
+            sourceLabel,
+            artistName: item.artistName,
+            collectionName: item.collectionName,
+          });
+          nextGenre =
+            cleaned ||
+            (item.sourcePath
+              ? sanitizeMusicGenreLabel(
+                  extractDirectoryMediaContext({
+                    sourcePath: item.sourcePath,
+                    sourceLabel,
+                    title: item.title,
+                    seriesName: item.seriesName,
+                    filename: item.filename,
+                    mediaKind: 'audio',
+                  }).genre,
+                  {
+                    sourceLabel,
+                    artistName: item.artistName,
+                    collectionName: item.collectionName,
+                  }
+                )
+              : '') ||
+            undefined;
+          if ((nextGenre || undefined) !== (item.genre || undefined)) {
+            modified = true;
+          }
         } else {
           nextGenre =
             !item.genre && item.sourcePath
@@ -783,6 +859,7 @@ function readCatalog(): MediaItem[] {
                   title: item.title,
                   seriesName: item.seriesName,
                   filename: item.filename,
+                  mediaKind: item.mediaKind,
                 }).genre
               : item.genre;
         }
@@ -1237,6 +1314,7 @@ function toPublicFamilyProfile(p: StoredFamilyProfile): FamilyProfile {
     name: p.name,
     username: p.username || p.linkedUsername,
     avatarColor: p.avatarColor,
+    ...(p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
     isKids: p.isKids,
     hasPin: Boolean(p.pinHash),
     linkedUsername: p.linkedUsername,
@@ -2487,6 +2565,31 @@ function cleanupReplacedCoverFile(
   }
 }
 
+function cleanupReplacedAvatarFile(
+  oldUrl: string | undefined,
+  profiles: StoredFamilyProfile[],
+  excludeKey = ''
+): void {
+  if (!oldUrl || !oldUrl.startsWith('/api/avatars/')) return;
+  const filename = oldUrl.slice('/api/avatars/'.length).split('?')[0];
+  if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) return;
+  const stillReferenced = profiles.some(
+    (entry) =>
+      `${entry.ownerUserId}:${entry.id}` !== excludeKey &&
+      entry.avatarUrl === oldUrl
+  );
+  if (stillReferenced) return;
+  invalidateLocalCoverCache(AVATARS_DIR, oldUrl);
+  const resolved = path.resolve(AVATARS_DIR, filename);
+  if (resolved.startsWith(AVATARS_DIR + path.sep) && fs.existsSync(resolved)) {
+    try {
+      fs.unlinkSync(resolved);
+    } catch {
+      // Ignore unlink error
+    }
+  }
+}
+
 function findSeriesSiblingIndices(catalog: MediaItem[], target: MediaItem): number[] {
   if (!isSeriesForMediaEdit(target)) return [];
   const targetKey = normalizeSeriesKey(extractSeriesBaseName(target));
@@ -2640,11 +2743,17 @@ async function applyMetadataCandidateToItem(
     ? resolveHostFolderClassification(item, readHostFolders())
     : null;
 
-  const nextGenre = hostClass
-    ? hostClass.genre
-    : opts?.forceReplaceMetadata
-      ? chosen.genre || item.genre
-      : item.genre || chosen.genre;
+  const nextGenre =
+    item.mediaKind === 'audio'
+      ? sanitizeMusicGenreLabel(item.genre, item) ||
+        sanitizeMusicGenreLabel(chosen.genre, item) ||
+        hostClass?.genre ||
+        undefined
+      : hostClass
+        ? hostClass.genre
+        : opts?.forceReplaceMetadata
+          ? chosen.genre || item.genre
+          : item.genre || chosen.genre;
 
   const nextCategory = hostClass
     ? hostClass.category
@@ -2809,14 +2918,56 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
           title: existingMatch.title,
           seriesName: existingMatch.seriesName,
           filename: existingMatch.filename,
+          mediaKind: existingMatch.mediaKind,
         });
-        const expectedHostGenre = dirCtx.genre || parsed.detectedGenre || undefined;
-        if (
-          !isManualMetadataLocked(existingMatch) &&
-          (existingMatch.genre || undefined) !== expectedHostGenre
-        ) {
-          existingMatch.genre = expectedHostGenre;
-          itemUpdated = true;
+        if (existingMatch.mediaKind === 'audio') {
+          if (!isManualMetadataLocked(existingMatch)) {
+            const pathDirTokens = new Set(
+              path
+                .dirname(fullFilePath)
+                .split(/[\\/]+/)
+                .filter((seg) => Boolean(seg) && !isKnownGenreSegment(seg))
+                .map((seg) => normalizeDirectoryToken(seg))
+            );
+            const cleanedExisting = sanitizeMusicGenreLabel(existingMatch.genre, {
+              sourceLabel: folder.label,
+              artistName: existingMatch.artistName,
+              collectionName: existingMatch.collectionName,
+            });
+            const wasPollutedByNonGenrePath =
+              cleanedExisting &&
+              !isKnownGenreSegment(cleanedExisting) &&
+              pathDirTokens.has(normalizeDirectoryToken(cleanedExisting));
+            let expectedAudioGenre = wasPollutedByNonGenrePath ? '' : cleanedExisting;
+            if (!expectedAudioGenre) {
+              const reprobed = probeMediaFile(fullFilePath);
+              expectedAudioGenre =
+                sanitizeMusicGenreLabel(reprobed?.genre, {
+                  sourceLabel: folder.label,
+                  artistName: reprobed?.artistName || existingMatch.artistName,
+                  collectionName: reprobed?.albumName || existingMatch.collectionName,
+                }) ||
+                sanitizeMusicGenreLabel(dirCtx.genre || parsed.detectedGenre, {
+                  sourceLabel: folder.label,
+                  artistName: existingMatch.artistName,
+                  collectionName: existingMatch.collectionName,
+                });
+            }
+            const nextAudioGenre = expectedAudioGenre || undefined;
+            if ((existingMatch.genre || undefined) !== nextAudioGenre) {
+              existingMatch.genre = nextAudioGenre;
+              itemUpdated = true;
+            }
+          }
+        } else {
+          const expectedHostGenre = dirCtx.genre || parsed.detectedGenre || undefined;
+          if (
+            !isManualMetadataLocked(existingMatch) &&
+            (existingMatch.genre || undefined) !== expectedHostGenre
+          ) {
+            existingMatch.genre = expectedHostGenre;
+            itemUpdated = true;
+          }
         }
         if (itemUpdated) updatedCount += 1;
         continue;
@@ -2832,6 +2983,20 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
 
       const probed = probeMediaFile(fullFilePath);
       const audioMetadata = mediaKind === 'audio' ? probed : null;
+      const initialGenre =
+        mediaKind === 'audio'
+          ? sanitizeMusicGenreLabel(audioMetadata?.genre, {
+              sourceLabel: folder.label,
+              artistName: audioMetadata?.artistName || parsed.artistName,
+              collectionName: audioMetadata?.albumName,
+            }) ||
+            sanitizeMusicGenreLabel(parsed.detectedGenre, {
+              sourceLabel: folder.label,
+              artistName: audioMetadata?.artistName || parsed.artistName,
+              collectionName: audioMetadata?.albumName,
+            }) ||
+            undefined
+          : audioMetadata?.genre || parsed.detectedGenre || undefined;
 
       const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
@@ -2844,7 +3009,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
               : `${folder.label} · Fichier source intact`,
         description: `Indexé depuis ${folder.label} (${filename}).`,
         category: parsed.detectedCategory || (mediaKind === 'audio' ? 'Musique' : folder.defaultCategory),
-        genre: audioMetadata?.genre || parsed.detectedGenre || undefined,
+        genre: initialGenre,
         mediaKind,
         seriesName: parsed.seriesName,
         artistName: audioMetadata?.artistName || parsed.artistName,
@@ -4181,6 +4346,7 @@ async function startServer() {
       req.path.startsWith('/api/stream/') ||
       req.path.startsWith('/api/downloads/') ||
       req.path.startsWith('/api/covers/') ||
+      req.path.startsWith('/api/avatars/') ||
       req.path.startsWith('/api/cast/events/') ||
       req.path.startsWith('/api/watch-party/events/') ||
       req.path.startsWith('/api/announcements/stream')
@@ -5706,7 +5872,13 @@ async function startServer() {
       return;
     }
     writeUsers(users.filter((u) => u.id !== id));
-    writeFamilyProfiles(readFamilyProfiles().filter((p) => p.ownerUserId !== id));
+    const allProfilesBeforeUserDelete = readFamilyProfiles();
+    const removedUserProfiles = allProfilesBeforeUserDelete.filter((p) => p.ownerUserId === id);
+    const remainingUserProfiles = allProfilesBeforeUserDelete.filter((p) => p.ownerUserId !== id);
+    writeFamilyProfiles(remainingUserProfiles);
+    for (const removedProf of removedUserProfiles) {
+      cleanupReplacedAvatarFile(removedProf.avatarUrl, remainingUserProfiles);
+    }
     writeDevices(readDevices().filter((d) => d.userId !== id));
     const prog = readProgressStore();
     let progChanged = false;
@@ -5771,7 +5943,13 @@ async function startServer() {
       const nextUsers = users.filter((u) => !targetSet.has(u.id));
       affectedCount = users.length - nextUsers.length;
       writeUsers(nextUsers);
-      writeFamilyProfiles(readFamilyProfiles().filter((p) => !targetSet.has(p.ownerUserId)));
+      const allProfilesBeforeBulkDelete = readFamilyProfiles();
+      const removedBulkProfiles = allProfilesBeforeBulkDelete.filter((p) => targetSet.has(p.ownerUserId));
+      const remainingBulkProfiles = allProfilesBeforeBulkDelete.filter((p) => !targetSet.has(p.ownerUserId));
+      writeFamilyProfiles(remainingBulkProfiles);
+      for (const removedProf of removedBulkProfiles) {
+        cleanupReplacedAvatarFile(removedProf.avatarUrl, remainingBulkProfiles);
+      }
       writeDevices(readDevices().filter((d) => !targetSet.has(d.userId)));
 
       const prog = readProgressStore();
@@ -6173,7 +6351,13 @@ async function startServer() {
       res.status(401).json({ error: 'Connexion requise.' });
       return;
     }
-    if (!hasClientPermission(user, 'canManageProfiles')) {
+
+    const bodyKeys = Object.keys((req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>);
+    const isAvatarAppearanceOnly =
+      bodyKeys.length > 0 &&
+      bodyKeys.every((k) => k === 'avatarColor' || k === 'removeAvatar' || k === 'currentPin');
+
+    if (!isAvatarAppearanceOnly && !hasClientPermission(user, 'canManageProfiles')) {
       res.status(403).json({ error: 'La modification de profils foyer est désactivée par l’administrateur.' });
       return;
     }
@@ -6188,7 +6372,12 @@ async function startServer() {
 
     const current = all[idx];
     if (current.pinHash && current.pinSalt && user?.role !== 'admin') {
-      const currentPin = typeof req.body?.currentPin === 'string' ? req.body.currentPin.trim() : '';
+      const currentPin =
+        typeof req.body?.currentPin === 'string'
+          ? req.body.currentPin.trim()
+          : typeof req.headers['x-profile-pin'] === 'string'
+            ? req.headers['x-profile-pin'].trim()
+            : '';
       if (!currentPin || !verifySecret(currentPin, current.pinSalt, current.pinHash)) {
         res.status(401).json({ error: 'Entrez le NIP actuel pour modifier ce profil.' });
         return;
@@ -6229,6 +6418,8 @@ async function startServer() {
         ? req.body.avatarColor
         : current.avatarColor;
     const nextKids = typeof req.body?.isKids === 'boolean' ? req.body.isKids : current.isKids;
+    const oldAvatarUrl = current.avatarUrl;
+    const nextAvatarUrl = req.body?.removeAvatar === true ? undefined : current.avatarUrl;
 
     let pinSalt = current.pinSalt;
     let pinHash = current.pinHash;
@@ -6251,12 +6442,141 @@ async function startServer() {
       name: nextName,
       username: nextUsername,
       avatarColor: nextColor,
+      avatarUrl: nextAvatarUrl,
       isKids: nextKids,
       hasPin: Boolean(pinHash),
       pinSalt,
       pinHash,
     };
     writeFamilyProfiles(all);
+    if (req.body?.removeAvatar === true && oldAvatarUrl) {
+      cleanupReplacedAvatarFile(oldAvatarUrl, all, `${ownerUserId}:${id}`);
+    }
+    res.json({ profile: toPublicFamilyProfile(all[idx]) });
+  });
+
+  app.post(
+    '/api/family/profiles/:id/avatar',
+    express.raw({ type: ['image/*', 'application/octet-stream'], limit: '15mb' }),
+    (req, res) => {
+      const id = String(req.params.id || '');
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+        res.status(400).json({ error: 'Identifiant de profil invalide.' });
+        return;
+      }
+      const settings = readSettings();
+      const user = getAuthenticatedUser(req);
+      if (settings.privacy.requireAuthForMedia && !user) {
+        res.status(401).json({ error: 'Connexion requise pour modifier votre avatar.' });
+        return;
+      }
+
+      const ownerUserId = user?.id || 'household';
+      const all = readFamilyProfiles();
+      const idx = all.findIndex((p) => p.ownerUserId === ownerUserId && p.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Profil introuvable.' });
+        return;
+      }
+
+      const current = all[idx];
+      if (current.pinHash && current.pinSalt && user?.role !== 'admin') {
+        const suppliedPin =
+          typeof req.headers['x-profile-pin'] === 'string'
+            ? req.headers['x-profile-pin'].trim()
+            : '';
+        if (!suppliedPin || !verifySecret(suppliedPin, current.pinSalt, current.pinHash)) {
+          res.status(401).json({ error: 'Entrez le NIP actuel pour modifier l’avatar de ce profil.' });
+          return;
+        }
+      }
+
+      const body = req.body as Buffer;
+      if (!Buffer.isBuffer(body) || body.length === 0) {
+        res.status(400).json({ error: 'Image d’avatar vide.' });
+        return;
+      }
+
+      let rawName = 'avatar.jpg';
+      const rawNameHeader = String(req.headers['x-avatar-filename'] || 'avatar.jpg');
+      try {
+        rawName = decodeURIComponent(rawNameHeader);
+      } catch {
+        rawName = rawNameHeader;
+      }
+      const detected = detectImageFormat(
+        body,
+        rawName,
+        String(req.headers['content-type'] || '')
+      );
+      if (!detected || detected.ext === '.svg') {
+        res.status(400).json({
+          error: 'Format image non pris en charge (JPG, PNG, WebP, GIF, AVIF, HEIC, BMP).',
+        });
+        return;
+      }
+
+      const safeAvatarName = `avatar-${id}-${Date.now()}${detected.ext}`;
+      const destPath = path.resolve(AVATARS_DIR, safeAvatarName);
+      if (!destPath.startsWith(AVATARS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Chemin d’avatar invalide.' });
+        return;
+      }
+
+      fs.writeFileSync(destPath, body);
+      const oldAvatarUrl = current.avatarUrl;
+      all[idx] = {
+        ...current,
+        avatarUrl: `/api/avatars/${safeAvatarName}`,
+      };
+      writeFamilyProfiles(all);
+      if (oldAvatarUrl) {
+        cleanupReplacedAvatarFile(oldAvatarUrl, all, `${ownerUserId}:${id}`);
+      }
+      res.json({ profile: toPublicFamilyProfile(all[idx]) });
+    }
+  );
+
+  app.delete('/api/family/profiles/:id/avatar', (req, res) => {
+    const id = String(req.params.id || '');
+    const settings = readSettings();
+    const user = getAuthenticatedUser(req);
+    if (settings.privacy.requireAuthForMedia && !user) {
+      res.status(401).json({ error: 'Connexion requise.' });
+      return;
+    }
+
+    const ownerUserId = user?.id || 'household';
+    const all = readFamilyProfiles();
+    const idx = all.findIndex((p) => p.ownerUserId === ownerUserId && p.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Profil introuvable.' });
+      return;
+    }
+
+    const current = all[idx];
+    if (current.pinHash && current.pinSalt && user?.role !== 'admin') {
+      const suppliedPin =
+        typeof req.body?.currentPin === 'string'
+          ? req.body.currentPin.trim()
+          : typeof req.headers['x-profile-pin'] === 'string'
+            ? req.headers['x-profile-pin'].trim()
+            : '';
+      if (!suppliedPin || !verifySecret(suppliedPin, current.pinSalt, current.pinHash)) {
+        res.status(401).json({ error: 'Entrez le NIP actuel pour retirer l’avatar de ce profil.' });
+        return;
+      }
+    }
+
+    const oldAvatarUrl = current.avatarUrl;
+    all[idx] = {
+      ...current,
+      avatarUrl: undefined,
+    };
+    writeFamilyProfiles(all);
+    if (oldAvatarUrl) {
+      cleanupReplacedAvatarFile(oldAvatarUrl, all, `${ownerUserId}:${id}`);
+    }
     res.json({ profile: toPublicFamilyProfile(all[idx]) });
   });
 
@@ -6293,6 +6613,7 @@ async function startServer() {
     }
     const next = all.filter((p) => !(p.ownerUserId === ownerUserId && p.id === id));
     writeFamilyProfiles(next);
+    cleanupReplacedAvatarFile(target.avatarUrl, next);
     res.json({ deletedId: id });
   });
 
@@ -7257,7 +7578,10 @@ async function startServer() {
             rawDesc ||
             'Média hébergé localement sur votre serveur PlayOn.',
           category: parsed.detectedCategory || category,
-          genre: audioMetadata?.genre,
+          genre:
+            mediaKind === 'audio'
+              ? sanitizeMusicGenreLabel(audioMetadata?.genre)
+              : audioMetadata?.genre,
           mediaKind,
           seriesName: rawSeries || parsed.seriesName || undefined,
           artistName: audioMetadata?.artistName || parsed.artistName,
@@ -7915,6 +8239,7 @@ async function startServer() {
         title: item.title,
         seriesName: item.seriesName,
         filename: path.basename(newAbs),
+        mediaKind: item.mediaKind,
       });
       if (matchedFolder) {
         const movedHostClass = resolveHostFolderClassification(
@@ -8300,18 +8625,22 @@ async function startServer() {
         ? body.backdropUrl.trim().slice(0, 2048) || undefined
         : current.backdropUrl;
 
-    const requestedGenre = hostEditClass
-      ? hostEditClass.genre
-      : typeof body.genre === 'string'
-        ? formatGenreLabel(body.genre.trim().slice(0, 60)) || undefined
-        : fileMoved && nextSourcePath
-          ? extractDirectoryMediaContext({
-              sourcePath: nextSourcePath,
-              title: nextTitle,
-              seriesName: current.seriesName,
-              filename: nextFilename,
-            }).genre || current.genre
-          : current.genre;
+    const requestedGenre =
+      typeof body.genre === 'string' && current.mediaKind === 'audio'
+        ? sanitizeMusicGenreLabel(body.genre.trim().slice(0, 60)) || undefined
+        : hostEditClass
+          ? hostEditClass.genre
+          : typeof body.genre === 'string'
+            ? formatGenreLabel(body.genre.trim().slice(0, 60)) || undefined
+            : fileMoved && nextSourcePath
+              ? extractDirectoryMediaContext({
+                  sourcePath: nextSourcePath,
+                  title: nextTitle,
+                  seriesName: current.seriesName,
+                  filename: nextFilename,
+                  mediaKind: current.mediaKind,
+                }).genre || current.genre
+              : current.genre;
 
     const requestedReleaseDate =
       typeof body.releaseDate === 'string'
@@ -8641,6 +8970,13 @@ async function startServer() {
   app.get('/api/covers/:filename', (req, res) => {
     const filename = String(req.params.filename || '');
     void serveLocalCover(COVERS_DIR, filename, req, res).catch(() => {
+      if (!res.headersSent) res.status(404).end();
+    });
+  });
+
+  app.get('/api/avatars/:filename', (req, res) => {
+    const filename = String(req.params.filename || '');
+    void serveLocalCover(AVATARS_DIR, filename, req, res).catch(() => {
       if (!res.headersSent) res.status(404).end();
     });
   });

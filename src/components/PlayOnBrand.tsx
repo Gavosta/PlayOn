@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { ArrowLeft, KeyRound, Lock, Users } from 'lucide-react';
 import type { FamilyProfile } from '../types/media';
+import { ProfileAvatar } from './ProfileAvatar';
 
 export function PlayOnWordmark({
   size = 'md',
@@ -650,12 +651,14 @@ export function PlayOnWelcomeSplash({
                     }`}
                   >
                       <div className="flex flex-col items-center gap-2">
-                        <div
-                          className="w-16 h-16 rounded-full flex items-center justify-center text-xl font-display font-bold text-[#090B10] ring-2 ring-[#FB923C] shadow-lg"
-                          style={{ backgroundColor: pinTarget.avatarColor || '#FB923C' }}
-                        >
-                          {resolveProfileUsername(pinTarget).slice(0, 1).toUpperCase()}
-                        </div>
+                        <ProfileAvatar
+                          name={pinTarget.name}
+                          username={resolveProfileUsername(pinTarget)}
+                          avatarColor={pinTarget.avatarColor}
+                          avatarUrl={pinTarget.avatarUrl}
+                          className="w-16 h-16 ring-2 ring-[#FB923C] shadow-lg"
+                          textClassName="text-xl font-display font-bold text-[#090B10]"
+                        />
                         <div className="text-center">
                           <p className="text-sm font-semibold text-[#F4F5F7]">
                             {resolveProfileUsername(pinTarget)}
@@ -737,10 +740,8 @@ export function PlayOnWelcomeSplash({
                       >
                         {effectiveProfiles.map((profile, idx) => {
                           const usernameLabel = resolveProfileUsername(profile);
-                          const initialLetter = usernameLabel.slice(0, 1).toUpperCase();
                           const isEntering = enteringProfileId === profile.id;
                           const isLastActive = profile.id === activeProfileId;
-                          const color = profile.avatarColor || '#FB923C';
 
                           return (
                             <button
@@ -769,20 +770,20 @@ export function PlayOnWelcomeSplash({
                                     className="absolute -inset-2 rounded-full playon-gradient-bg opacity-65 blur-md animate-pulse"
                                   />
                                 )}
-                                <span
-                                  className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center transition-all duration-200 shadow-[inset_0_2px_8px_rgba(255,255,255,0.32),0_12px_26px_-10px_rgba(0,0,0,0.85)] ${
+                                <ProfileAvatar
+                                  name={profile.name}
+                                  username={usernameLabel}
+                                  avatarColor={profile.avatarColor}
+                                  avatarUrl={profile.avatarUrl}
+                                  className={`relative w-16 h-16 sm:w-20 sm:h-20 transition-all duration-200 shadow-[inset_0_2px_8px_rgba(255,255,255,0.32),0_12px_26px_-10px_rgba(0,0,0,0.85)] ${
                                     isEntering
                                       ? 'ring-[3px] ring-[#FDE047]'
                                       : isLastActive
                                         ? 'ring-2 ring-white/75 group-hover:ring-[#FB923C] group-focus-visible:ring-[#FB923C]'
                                         : 'ring-2 ring-white/15 group-hover:ring-[#FB923C] group-focus-visible:ring-[#FB923C]'
                                   }`}
-                                  style={{ backgroundColor: color }}
-                                >
-                                  <span className="font-display text-xl sm:text-2xl font-bold text-[#090B10]">
-                                    {initialLetter}
-                                  </span>
-                                </span>
+                                  textClassName="font-display text-xl sm:text-2xl font-bold text-[#090B10]"
+                                />
                                 {profile.hasPin && (
                                   <span
                                     title="Profil protégé par NIP"

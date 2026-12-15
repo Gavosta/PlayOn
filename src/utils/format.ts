@@ -991,6 +991,7 @@ export function isSafeLocalCoverFallback(url?: string | null): boolean {
   if (!raw) return false;
   if (raw.startsWith('data:image/') || raw.startsWith('blob:')) return true;
   if (raw.startsWith('/api/covers/') && !raw.startsWith('/api/covers/ext')) return true;
+  if (raw.startsWith('/api/avatars/')) return true;
   if (raw.startsWith('/src/assets/') || raw.startsWith('/pwa-') || raw.startsWith('/playon-')) {
     return true;
   }
@@ -1035,7 +1036,7 @@ export function getFastCoverUrl(
       return raw;
     }
   }
-  if (raw.startsWith('/api/covers/')) {
+  if (raw.startsWith('/api/covers/') || raw.startsWith('/api/avatars/')) {
     const base = raw.split('?')[0];
     return `${base}?w=${targetWidth}`;
   }

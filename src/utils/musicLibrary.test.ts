@@ -3,8 +3,10 @@ import test from 'node:test';
 import type { MediaItem } from '../types/media';
 import {
   buildMusicPlaybackQueue,
+  extractMusicGenres,
   filterAndSortMusicTracks,
   filterMediaLibraryCatalog,
+  getMusicTrackGenre,
   getNextMusicTrack,
 } from './musicLibrary';
 
@@ -56,6 +58,37 @@ test('music library search matches artist, album and genre and sorts in either d
   assert.deepEqual(
     filterAndSortMusicTracks(catalog, 'pop', 'asc').map((item) => item.id),
     ['two']
+  );
+});
+
+test('music genre ignores provenance folders and source labels while preserving real genres like Country and Rock', () => {
+  const fromProvenanceFolder = track('prov', 'Chanson Route', {
+    sourceLabel: 'StreamBridge',
+    sourcePath: 'D:\\Musique\\StreamBridge\\Luke Combs\\Track.mp3',
+    artistName: 'Luke Combs',
+    genre: 'StreamBridge',
+  });
+  const fromRealCountryTag = track('country', 'Fast Car', {
+    sourceLabel: 'Ma Musique',
+    sourcePath: 'D:\\Musique\\USA\\Luke Combs\\Fast Car.mp3',
+    artistName: 'Luke Combs',
+    genre: 'country',
+  });
+  const fromRealRockFolder = track('rock', 'Back in Black', {
+    sourceLabel: 'Ma Musique',
+    sourcePath: 'D:\\Musique\\Rock\\ACDC\\Back in Black.flac',
+    artistName: 'AC/DC',
+  });
+
+  assert.equal(getMusicTrackGenre(fromProvenanceFolder), '');
+  assert.equal(getMusicTrackGenre(fromRealCountryTag), 'Country');
+  assert.equal(getMusicTrackGenre(fromRealRockFolder), 'Rock');
+
+  const catalog = [fromProvenanceFolder, fromRealCountryTag, fromRealRockFolder];
+  assert.deepEqual(extractMusicGenres(catalog), ['Country', 'Rock']);
+  assert.deepEqual(
+    filterAndSortMusicTracks(catalog, '', 'asc', 'Country').map((item) => item.id),
+    ['country']
   );
 });
 

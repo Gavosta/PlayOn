@@ -56,6 +56,7 @@ import {
   type LibraryShelf,
   type MediaCollectionGroup,
 } from '../utils/mediaOrganization';
+import { buildContinueWatchingItems } from '../utils/continueWatching';
 import { getContentFollowKey } from '../utils/contentFollow';
 import type { PushRegistrationResult } from '../utils/pushNotifications';
 
@@ -779,21 +780,10 @@ export const MediaShelvesView = memo(function MediaShelvesView({
     [onOpenDetail, onPlay]
   );
 
-  const continueWatchingItems = useMemo(() => {
-    if (disableHistory) return [];
-    return catalog
-      .map((item) => ({
-        item,
-        entry: progressMap[item.id],
-      }))
-      .filter(({ item, entry }) => {
-        if (!entry || entry.positionSec < 2) return false;
-        const dur = item.durationSec || entry.durationSec || 0;
-        if (isWatchEntryCompleted(entry, dur)) return false;
-        return true;
-      })
-      .sort((a, b) => (b.entry?.updatedAt || 0) - (a.entry?.updatedAt || 0));
-  }, [catalog, disableHistory, progressMap]);
+  const continueWatchingItems = useMemo(
+    () => buildContinueWatchingItems(catalog, progressMap, disableHistory),
+    [catalog, disableHistory, progressMap]
+  );
 
   const { catalogById, seriesEpisodesByKey } = useMemo(() => {
     const byId = new Map<string, MediaItem>();
@@ -1143,14 +1133,16 @@ export const MediaShelvesView = memo(function MediaShelvesView({
             getPreloadUrl={({ item }) =>
               getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
             }
-            renderItem={({ item, entry }, idx) => {
-              const dur = item.durationSec || entry.durationSec || 0;
-              const pct =
-                dur > 0
-                  ? Math.min(99, Math.max(4, Math.round((entry.positionSec / dur) * 100)))
-                  : 15;
+            renderItem={({ item, isUpNextEpisode, progressPercent }, idx) => {
+              const pct = progressPercent;
               const coverSrc = item.posterUrl || item.backdropUrl;
               const episodeLabel = formatSeasonEpisodeOnly(item);
+              const displayName = item.seriesName?.trim() || item.title;
+              const subtitleLabel = isUpNextEpisode
+                ? episodeLabel
+                  ? `${episodeLabel} · À suivre`
+                  : 'À suivre'
+                : episodeLabel;
               const inWatchlist = isMediaInCollectionLookup(watchlistLookup, item, false);
               const isFav = isMediaInCollectionLookup(favoritesLookup, item, false);
 
@@ -1163,7 +1155,11 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                     <button
                       type="button"
                       onClick={() => onPlay(item)}
-                      aria-label={`Reprendre ${item.title}`}
+                      aria-label={
+                        isUpNextEpisode
+                          ? `Regarder ${displayName}${episodeLabel ? ` (${episodeLabel})` : ''}`
+                          : `Reprendre ${displayName}`
+                      }
                       className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
                     >
                       {coverSrc ? (
@@ -1281,11 +1277,11 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                     className="w-full text-left px-0.5 space-y-0.5 cursor-pointer focus-visible:outline-none"
                   >
                     <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors leading-tight">
-                      {item.title}
+                      {displayName}
                     </p>
-                    {episodeLabel && (
+                    {subtitleLabel && (
                       <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
-                        {episodeLabel}
+                        {subtitleLabel}
                       </p>
                     )}
                   </button>

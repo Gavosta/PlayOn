@@ -32,6 +32,7 @@ import {
 import { FavoriteHeartIcon } from './FavoriteHeartIcon';
 import { MediaPosterCard, ProgressiveShelfRow } from './MediaShelvesView';
 import { PlayOnUpdateIcon, PlayOnWordmark } from './PlayOnBrand';
+import { ProfileAvatar } from './ProfileAvatar';
 import { isSeriesMediaItem } from './MediaDetailView';
 import { SeasonalShelfSection } from './SeasonalShelfBanner';
 import type {
@@ -69,6 +70,7 @@ import {
   normalizeSeriesLookupKey,
   saveWatchProgress,
 } from '../utils/format';
+import { buildContinueWatchingItems } from '../utils/continueWatching';
 import { warmCoverUrls } from '../utils/coverPreloader';
 import {
   buildLibraryShelves,
@@ -1761,21 +1763,10 @@ export function TvReceiverScreen({
   const watchlistLookup = useMemo(() => buildWatchCollectionLookup(watchlist), [watchlist]);
   const favoritesLookup = useMemo(() => buildWatchCollectionLookup(favorites), [favorites]);
 
-  const tvContinueWatchingItems = useMemo(() => {
-    if (disableHistory) return [];
-    return catalog
-      .map((item) => ({
-        item,
-        entry: progressMap[item.id],
-      }))
-      .filter(({ item, entry }) => {
-        if (!entry || entry.positionSec < 2) return false;
-        const dur = item.durationSec || entry.durationSec || 0;
-        if (isWatchEntryCompleted(entry, dur)) return false;
-        return true;
-      })
-      .sort((a, b) => (b.entry?.updatedAt || 0) - (a.entry?.updatedAt || 0));
-  }, [catalog, disableHistory, progressMap]);
+  const tvContinueWatchingItems = useMemo(
+    () => buildContinueWatchingItems(catalog, progressMap, disableHistory),
+    [catalog, disableHistory, progressMap]
+  );
 
   const { catalogById, seriesEpisodesByKey } = useMemo(() => {
     const byId = new Map<string, MediaItem>();
@@ -3347,19 +3338,13 @@ export function TvReceiverScreen({
                 title="Changer de profil utilisateur"
                 className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 focus-visible:outline-none focus-visible:border-white/30 cursor-pointer"
               >
-                <span
-                  className="w-7 h-7 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0"
-                  style={{ backgroundColor: activeProfile?.avatarColor || '#FB923C' }}
-                >
-                  {(
-                    activeProfile?.username ||
-                    activeProfile?.linkedUsername ||
-                    activeProfile?.name ||
-                    'P'
-                  )
-                    .slice(0, 1)
-                    .toUpperCase()}
-                </span>
+                <ProfileAvatar
+                  name={activeProfile?.name}
+                  username={activeProfile?.username || activeProfile?.linkedUsername}
+                  avatarColor={activeProfile?.avatarColor}
+                  avatarUrl={activeProfile?.avatarUrl}
+                  className="w-7 h-7 text-xs"
+                />
                 <span className="max-w-[120px] truncate">
                   {activeProfile?.username ||
                     activeProfile?.linkedUsername ||
@@ -4015,14 +4000,16 @@ export function TvReceiverScreen({
                       getPreloadUrl={({ item }) =>
                         getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
                       }
-                      renderItem={({ item, entry }, idx) => {
-                        const dur = item.durationSec || entry.durationSec || 0;
-                        const pct =
-                          dur > 0
-                            ? Math.min(99, Math.max(4, Math.round((entry.positionSec / dur) * 100)))
-                            : 15;
+                      renderItem={({ item, isUpNextEpisode, progressPercent }, idx) => {
+                        const pct = progressPercent;
                         const coverSrc = item.posterUrl || item.backdropUrl;
                         const episodeLabel = formatSeasonEpisodeOnly(item);
+                        const displayName = item.seriesName?.trim() || item.title;
+                        const subtitleLabel = isUpNextEpisode
+                          ? episodeLabel
+                            ? `${episodeLabel} · À suivre`
+                            : 'À suivre'
+                          : episodeLabel;
 
                         return (
                           <div
@@ -4033,7 +4020,11 @@ export function TvReceiverScreen({
                               <button
                                 type="button"
                                 onClick={() => startLocalTvPlayback(item, false)}
-                                aria-label={`Reprendre ${item.title}`}
+                                aria-label={
+                                  isUpNextEpisode
+                                    ? `Regarder ${displayName}${episodeLabel ? ` (${episodeLabel})` : ''}`
+                                    : `Reprendre ${displayName}`
+                                }
                                 className="block w-full h-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FB923C]"
                               >
                                 {coverSrc ? (
@@ -4076,11 +4067,11 @@ export function TvReceiverScreen({
 
                             <div className="w-full text-left px-0.5 space-y-0.5">
                               <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors leading-tight">
-                                {item.title}
+                                {displayName}
                               </p>
-                              {episodeLabel && (
+                              {subtitleLabel && (
                                 <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
-                                  {episodeLabel}
+                                  {subtitleLabel}
                                 </p>
                               )}
                             </div>
