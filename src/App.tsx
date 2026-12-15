@@ -128,6 +128,7 @@ import {
   compareSemverClient,
   getInstalledClientAppInfo,
 } from './utils/clientVersion';
+import { isLockedFireTvApp } from './utils/tvPlaybackStrategy';
 
 const LazyAuthGatePanel = lazy(async () => {
   const module = await import('./components/AuthGatePanel');
@@ -231,8 +232,19 @@ export default function App() {
   const pathname =
     typeof window !== 'undefined' ? window.location.pathname.toLowerCase().replace(/\/+$/, '') : '';
   const rawMode = initialParams?.get('mode');
-  const initialMode: AppLaunchMode =
-    rawMode === 'tv'
+  const nativePlatformBridge =
+    typeof window !== 'undefined'
+      ? (
+          window as Window & { PlayOnNative?: { getPlatform?: () => string } }
+        ).PlayOnNative?.getPlatform?.() || null
+      : null;
+  const isFireTvLockedApp = isLockedFireTvApp({
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    nativePlatform: nativePlatformBridge,
+  });
+  const initialMode: AppLaunchMode = isFireTvLockedApp
+    ? 'tv'
+    : rawMode === 'tv'
       ? 'tv'
       : rawMode === 'host' || pathname === '/admin' || pathname === '/host'
         ? 'host'
@@ -249,6 +261,27 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>(
     initialMode === 'host' ? 'network' : 'home'
   );
+
+  useEffect(() => {
+    if (!isFireTvLockedApp) return;
+    if (appMode !== 'tv') {
+      setAppMode('tv');
+    }
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mode') !== 'tv') {
+        params.set('mode', 'tv');
+        const nextQs = params.toString();
+        window.history.replaceState(
+          {},
+          '',
+          `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash || ''}`
+        );
+      }
+    } catch {
+      // Ignore history errors
+    }
+  }, [appMode, isFireTvLockedApp]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -2382,12 +2415,16 @@ export default function App() {
               onProgressUpdated={handlePlayerProgressUpdated}
               onToggleWatched={handleToggleWatched}
               onToggleWatchlist={handleToggleWatchlist}
-              onExitTvMode={() => {
-                setAppMode('standard');
-                if (window.location.search.includes('mode=tv')) {
-                  window.history.replaceState({}, '', '/');
-                }
-              }}
+              onExitTvMode={
+                isFireTvLockedApp
+                  ? undefined
+                  : () => {
+                      setAppMode('standard');
+                      if (window.location.search.includes('mode=tv')) {
+                        window.history.replaceState({}, '', '/');
+                      }
+                    }
+              }
               renderAdminView={() => (
                 <DeferredNetworkPrivacyView
                   authState={authState}

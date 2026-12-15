@@ -6137,6 +6137,12 @@ class TvMainActivity : Activity() {
                     } catch (_: Exception) {}
                     return true
                 }
+                val path = uri.path ?: "/"
+                val isAppPage = !path.startsWith("/api/") && !path.contains(".")
+                if (isServerHost && isAppPage && uri.getQueryParameter("mode") != "tv") {
+                    view?.loadUrl(ensureTvModeUrl(uri.toString()))
+                    return true
+                }
                 return false
             }
 
@@ -6228,8 +6234,29 @@ class TvMainActivity : Activity() {
         }
     }
 
-    private fun appendCacheVersion(rawUrl: String): String {
+    private fun ensureTvModeUrl(rawUrl: String): String {
         val clean = rawUrl.trim()
+        if (clean.isEmpty()) return clean
+        return try {
+            val uri = Uri.parse(clean)
+            if (uri.getQueryParameter("mode") == "tv") return clean
+            val builder = uri.buildUpon().clearQuery()
+            for (name in uri.queryParameterNames) {
+                if (name != "mode") {
+                    for (v in uri.getQueryParameters(name)) {
+                        builder.appendQueryParameter(name, v)
+                    }
+                }
+            }
+            builder.appendQueryParameter("mode", "tv")
+            builder.build().toString()
+        } catch (_: Exception) {
+            if (clean.contains("mode=tv")) clean else clean + (if (clean.contains("?")) "&" else "?") + "mode=tv"
+        }
+    }
+
+    private fun appendCacheVersion(rawUrl: String): String {
+        val clean = ensureTvModeUrl(rawUrl)
         val sep = if (clean.contains("?")) "&" else "?"
         return clean + sep + "_po_v=${RELEASE_VERSION_CODE}"
     }

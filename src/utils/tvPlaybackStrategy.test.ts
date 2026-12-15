@@ -5,7 +5,9 @@ import {
   isAmazonFireTvApp,
   isAppleWebKitUserAgent,
   isFireTvUserAgent,
+  isLockedFireTvApp,
   isPrematurePlaybackStop,
+  isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
   shouldUseNativeHlsTransport,
@@ -43,6 +45,87 @@ describe('Fire TV playback strategy', () => {
     );
   });
 
+  it('locks Amazon TV and Fire Stick apps in TV mode at all times without locking tablets or desktop', () => {
+    assert.equal(
+      isLockedFireTvApp({
+        userAgent: 'Mozilla/5.0 (Linux; Android 11; WebView)',
+        nativePlatform: 'firetv',
+      }),
+      true
+    );
+    assert.equal(
+      isLockedFireTvApp({
+        userAgent: 'Mozilla/5.0 (Linux; Android 9; AFTMM) AppleWebKit/537.36 PlayOnFireTV/1.1.173',
+      }),
+      true
+    );
+    assert.equal(
+      isLockedFireTvApp({
+        userAgent: 'Mozilla/5.0 (Linux; Android 11; AFTT) AppleWebKit/537.36 Silk/120.0',
+      }),
+      true
+    );
+    assert.equal(
+      isLockedFireTvApp({
+        userAgent: 'Mozilla/5.0 (Linux; Android 11; Fire Stick) AppleWebKit/537.36',
+      }),
+      true
+    );
+    // Fire Tablet Silk browser (KFTRWI), Android mobile app, and desktop remain unlocked
+    assert.equal(
+      isLockedFireTvApp({
+        userAgent: 'Mozilla/5.0 (Linux; Android 11; KFTRWI) AppleWebKit/537.36 Silk/120.0 Safari/537.36',
+      }),
+      false
+    );
+    assert.equal(
+      isLockedFireTvApp({
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) PlayOnAndroid/1.1.173',
+        nativePlatform: 'android',
+      }),
+      false
+    );
+    assert.equal(
+      isLockedFireTvApp({
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0',
+        nativePlatform: 'windows',
+      }),
+      false
+    );
+  });
+
+  it('detects tablet browsers including iPadOS and Chrome Desktop Mode on Android tablets', () => {
+    assert.equal(
+      isTouchTabletOrMobileClient({
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+        maxTouchPoints: 5,
+        coarsePointer: true,
+      }),
+      true
+    );
+    assert.equal(
+      isTouchTabletOrMobileClient({
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15',
+        maxTouchPoints: 5,
+      }),
+      true
+    );
+    assert.equal(
+      isTouchTabletOrMobileClient({
+        userAgent: 'Mozilla/5.0 (Linux; Android 11; KFTRWI) AppleWebKit/537.36 Silk/120.0 Safari/537.36',
+      }),
+      true
+    );
+    assert.equal(
+      isTouchTabletOrMobileClient({
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+        maxTouchPoints: 0,
+        coarsePointer: false,
+      }),
+      false
+    );
+  });
+
   it('restricts native <video> HLS transport strictly to Apple WebKit', () => {
     assert.equal(
       shouldUseNativeHlsTransport({
@@ -68,11 +151,25 @@ describe('Fire TV playback strategy', () => {
     );
   });
 
-  it('selects MSE HLS for Fire TV / Android transcoding and falls back cleanly on failure', () => {
+  it('selects MSE HLS for tablets and Fire TV transcoding and keeps Apple WebKit on native HLS until failure', () => {
     assert.equal(
       selectTvStreamTransport({
         isAppleWebKit: false,
         isAndroidOrFireTv: true,
+        isAudio: false,
+        needsTranscodeStream: true,
+        fallbackLevel: 0,
+        supportsMseHls: true,
+        mseHlsFailed: false,
+        forceH264Aac: true,
+      }),
+      'mse-hls'
+    );
+    // Android tablet running Chrome "Desktop site" mode (isAndroidOrFireTv === false) still gets MSE HLS
+    assert.equal(
+      selectTvStreamTransport({
+        isAppleWebKit: false,
+        isAndroidOrFireTv: false,
         isAudio: false,
         needsTranscodeStream: true,
         fallbackLevel: 0,
@@ -136,17 +233,32 @@ describe('Fire TV playback strategy', () => {
       }),
       'direct'
     );
+    // Apple WebKit (iPad Safari) stays on native HLS across fallbackLevel step-downs unless appleHlsFailed is true
     assert.equal(
       selectTvStreamTransport({
         isAppleWebKit: true,
         isAndroidOrFireTv: false,
         isAudio: false,
         needsTranscodeStream: true,
-        fallbackLevel: 0,
+        fallbackLevel: 1,
         supportsMseHls: true,
         mseHlsFailed: false,
+        appleHlsFailed: false,
       }),
       'apple-native-hls'
+    );
+    assert.equal(
+      selectTvStreamTransport({
+        isAppleWebKit: true,
+        isAndroidOrFireTv: false,
+        isAudio: false,
+        needsTranscodeStream: true,
+        fallbackLevel: 1,
+        supportsMseHls: true,
+        mseHlsFailed: false,
+        appleHlsFailed: true,
+      }),
+      'direct'
     );
   });
 

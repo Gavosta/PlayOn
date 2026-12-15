@@ -23,6 +23,21 @@ export function isAmazonFireTvApp(opts?: {
   return isFireTvUserAgent(opts?.userAgent || '');
 }
 
+/**
+ * Returns true when running inside the Amazon Fire TV / Fire Stick app or on a
+ * dedicated Fire TV / Fire Stick device (excluding Fire Tablets `KF*`), which must
+ * remain in TV mode (`/?mode=tv`) at all times.
+ */
+export function isLockedFireTvApp(opts?: {
+  userAgent?: string;
+  nativePlatform?: string | null;
+}): boolean {
+  const platform = (opts?.nativePlatform || '').trim().toLowerCase();
+  if (platform === 'firetv') return true;
+  const ua = opts?.userAgent || '';
+  return /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Fire\s*TV|Fire\s*Stick/i.test(ua);
+}
+
 export function isAppleWebKitUserAgent(ua: string, maxTouchPoints = 0): boolean {
   const isAppleTouchMac = /Macintosh/i.test(ua) && maxTouchPoints > 1;
   return (
@@ -45,15 +60,39 @@ export function shouldUseNativeHlsTransport(opts: {
   return Boolean(opts.isAppleWebKit && opts.needsTranscodeStream && opts.fallbackLevel === 0);
 }
 
+/**
+ * Detects touch tablets & mobile browsers including iPadOS (Macintosh + touch points)
+ * and Android tablets running Chrome in "Desktop site" mode (Linux x86_64 + coarse pointer / touch points).
+ */
+export function isTouchTabletOrMobileClient(opts?: {
+  userAgent?: string;
+  maxTouchPoints?: number;
+  coarsePointer?: boolean;
+}): boolean {
+  const ua = opts?.userAgent || '';
+  const touchPoints = opts?.maxTouchPoints ?? 0;
+  if (
+    /iPhone|iPad|iPod|Android|Mobile|Tablet|Silk|PlayOnFireTV|PlayOnAndroid|\bAFT[A-Z0-9]*\b|FireOS/i.test(
+      ua
+    )
+  ) {
+    return true;
+  }
+  if (opts?.coarsePointer) return true;
+  if (touchPoints > 1 && /Macintosh|Linux|X11/i.test(ua)) return true;
+  return false;
+}
+
 export type TvStreamTransportMode = 'apple-native-hls' | 'mse-hls' | 'direct';
 
 /**
  * Selects the optimal playback transport:
- * - Apple WebKit uses native `<video src=".../hls/index.m3u8">`.
- * - Amazon Fire TV / Fire Stick / Android WebView (non-Apple) uses `hls.js` MSE over
- *   discrete 2s `.ts` segments when transcoding H.264/AAC, avoiding Fire OS WebView's
- *   progressive `empty_moov` MP4 10-second reconnect/restart-from-0 bug and NuPlayer's
- *   native HLS stall bug.
+ * - Apple WebKit (iPad / iPhone / Safari) uses native `<video src=".../hls/index.m3u8">`
+ *   across quality step-downs unless native HLS itself failed (`appleHlsFailed`).
+ * - Non-Apple browsers (Android tablets — even in Chrome Desktop Mode — Fire TV,
+ *   Chromebook/Windows tablets, and Desktop Chrome/Edge/Firefox) use `hls.js` MSE
+ *   over discrete 2s `.ts` segments when transcoding H.264/AAC, buffering smoothly
+ *   and recovering from Wi-Fi hiccups without stopping or restarting from 0.
  * - Falls back cleanly to direct `/api/stream/:id` if MSE is unavailable or fails.
  */
 export function selectTvStreamTransport(opts: {
@@ -64,17 +103,17 @@ export function selectTvStreamTransport(opts: {
   fallbackLevel: number;
   supportsMseHls: boolean;
   mseHlsFailed: boolean;
+  appleHlsFailed?: boolean;
   forceH264Aac?: boolean;
 }): TvStreamTransportMode {
   if (!opts.needsTranscodeStream || opts.isAudio) {
     return 'direct';
   }
-  if (opts.isAppleWebKit && opts.fallbackLevel === 0) {
+  if (opts.isAppleWebKit && !opts.appleHlsFailed) {
     return 'apple-native-hls';
   }
   if (
     !opts.isAppleWebKit &&
-    opts.isAndroidOrFireTv &&
     opts.supportsMseHls &&
     !opts.mseHlsFailed &&
     opts.forceH264Aac !== false

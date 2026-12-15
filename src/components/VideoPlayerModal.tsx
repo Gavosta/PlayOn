@@ -75,10 +75,15 @@ import { resolveAdjacentMediaItems } from '../utils/playerQueue';
 import {
   isAmazonFireTvApp,
   isPrematurePlaybackStop,
+  isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
 } from '../utils/tvPlaybackStrategy';
-import { isMseHlsSupported, mountMseHlsPlayer } from '../utils/hlsPlayer';
+import {
+  isMseHlsSupported,
+  mountMseHlsPlayer,
+  type MseHlsController,
+} from '../utils/hlsPlayer';
 
 type MiniCorner = 'nw' | 'ne' | 'sw' | 'se';
 interface MiniRect {
@@ -152,6 +157,7 @@ interface ClientCodecCaps {
   isAppleWebKit: boolean;
   isAndroidOrFireTv: boolean;
   isFireTvDevice: boolean;
+  isTouchClient: boolean;
 }
 
 function detectClientCodecCaps(): ClientCodecCaps {
@@ -165,9 +171,14 @@ function detectClientCodecCaps(): ClientCodecCaps {
       isAppleWebKit: false,
       isAndroidOrFireTv: false,
       isFireTvDevice: false,
+      isTouchClient: false,
     };
   }
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+  const coarsePointer =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(any-pointer: coarse)')?.matches);
   const nativePlatform =
     typeof window !== 'undefined'
       ? (
@@ -177,10 +188,13 @@ function detectClientCodecCaps(): ClientCodecCaps {
   const isNativeWebView =
     /PlayOnAndroid|PlayOnFireTV/i.test(ua);
   const isFireTvDevice = isAmazonFireTvApp({ userAgent: ua, nativePlatform });
+  const isTouchClient =
+    isFireTvDevice ||
+    isTouchTabletOrMobileClient({ userAgent: ua, maxTouchPoints, coarsePointer });
   const isAndroidOrFireTv =
-    isFireTvDevice || /PlayOnAndroid|Android/i.test(ua);
+    isFireTvDevice || isTouchClient || /PlayOnAndroid|Android/i.test(ua);
   const isAppleTouchMac =
-    /Macintosh/i.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1;
+    /Macintosh/i.test(ua) && maxTouchPoints > 1;
   const isAppleWebKit =
     isAppleTouchMac ||
     /iPhone|iPad|iPod/i.test(ua) ||
@@ -214,6 +228,7 @@ function detectClientCodecCaps(): ClientCodecCaps {
     isAppleWebKit,
     isAndroidOrFireTv,
     isFireTvDevice,
+    isTouchClient,
   };
 }
 
@@ -704,7 +719,11 @@ export function VideoPlayerModal({
   const [safeMode, setSafeMode] = useState(() => clientCaps.isFireTvDevice);
   const supportsMseHls = useMemo(() => isMseHlsSupported(), []);
   const [mseHlsFailed, setMseHlsFailed] = useState(false);
+  const [appleHlsFailed, setAppleHlsFailed] = useState(false);
   const isUsingMseHlsRef = useRef(false);
+  const hlsControllerRef = useRef<MseHlsController | null>(null);
+  const stallRescueCountRef = useRef(0);
+  const softNudgeAttemptedAtRef = useRef(0);
   const [retryNonce, setRetryNonce] = useState(0);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -1738,6 +1757,9 @@ export function VideoPlayerModal({
     setMuted(initialMuted);
     setSafeMode(startInFireTvCompatibleMode);
     setMseHlsFailed(false);
+    setAppleHlsFailed(false);
+    stallRescueCountRef.current = 0;
+    softNudgeAttemptedAtRef.current = 0;
     setRetryNonce(0);
     setIsBuffering(false);
     setIsPlaying(false);
@@ -2497,7 +2519,7 @@ export function VideoPlayerModal({
   }, [media, isMiniMode, isFireTvApp, handleClosePlayer, togglePlay, handleSkipBy, handleFullscreen]);
 
   const triggerQualityFallback = useCallback(
-    (kind: 'video' | 'audio', reasonLabel?: string) => {
+    (kind: 'video' | 'audio', reasonLabel?: string, fromDecoderError = false) => {
       const snap = fallbackRef.current;
       if (snap.offlineBlobUrl || snap.trailerMode) {
         setIsBuffering(false);
@@ -2513,6 +2535,9 @@ export function VideoPlayerModal({
       internalReloadingRef.current = true;
       userPausedRef.current = false;
       setIsBuffering(true);
+      if (fromDecoderError && clientCaps.isAppleWebKit) {
+        setAppleHlsFailed(true);
+      }
       if (reasonLabel) {
         setStreamNotice(reasonLabel);
         window.setTimeout(() => setStreamNotice(''), 4000);
@@ -2548,6 +2573,11 @@ export function VideoPlayerModal({
         setTranscodeStartSec(Math.floor(resumeAt));
         setRetryNonce((n) => n + 1);
         setPlaybackError('');
+      } else if (!fromDecoderError && stallRescueCountRef.current < 4) {
+        stallRescueCountRef.current += 1;
+        setTranscodeStartSec(Math.floor(resumeAt));
+        setRetryNonce((n) => n + 1);
+        setPlaybackError('');
       } else {
         internalReloadingRef.current = false;
         setIsBuffering(false);
@@ -2556,7 +2586,7 @@ export function VideoPlayerModal({
         );
       }
     },
-    [getActualCurrentTime, getEffectiveDuration, media, transcodeStartSec]
+    [clientCaps.isAppleWebKit, getActualCurrentTime, getEffectiveDuration, media, transcodeStartSec]
   );
 
   const stableTicketForStream =
@@ -2582,7 +2612,12 @@ export function VideoPlayerModal({
   if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
   if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
   if (safeMode) streamParams.set('safe', '1');
-  if (clientCaps.isFireTvDevice || safeMode || fallbackStep >= 1) {
+  if (
+    clientCaps.isFireTvDevice ||
+    clientCaps.isTouchClient ||
+    safeMode ||
+    fallbackStep >= 1
+  ) {
     streamParams.set('lite', '1');
   }
   if (transcodeStartSec > 0) {
@@ -2627,6 +2662,7 @@ export function VideoPlayerModal({
     fallbackLevel: fallbackStep,
     supportsMseHls,
     mseHlsFailed,
+    appleHlsFailed,
     forceH264Aac: safeMode || clientCaps.isFireTvDevice || (!clientCaps.supportsHevc8 && audioLayout !== '5.1' && audioLayout !== 'optic'),
   });
   const useAppleHlsTransport = streamTransportMode === 'apple-native-hls';
@@ -2669,10 +2705,11 @@ export function VideoPlayerModal({
     return () => window.clearTimeout(clearReloadGuard);
   }, [mediaElementKey, streamUrl]);
 
-  // Smooth DOM-ref progress & buffered track sync (zero 20Hz React re-renders so Fire TV Stick never stutters)
+  // Smooth DOM-ref progress & buffered track sync (throttled to ~5Hz so 120Hz tablets & Fire TV never stutter)
   useEffect(() => {
     if (!media || !isPlaying) return;
     let rafId = 0;
+    let lastDomSyncMs = 0;
     let lastReactSyncMs = 0;
     let lastPositionStateMs = 0;
 
@@ -2694,6 +2731,11 @@ export function VideoPlayerModal({
     };
 
     const tick = (nowMs: number) => {
+      if (nowMs - lastDomSyncMs < 200) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      lastDomSyncMs = nowMs;
       const el = mediaElRef.current;
       if (
         el &&
@@ -2799,7 +2841,11 @@ export function VideoPlayerModal({
       const el = mediaElRef.current;
       if (!el || userPausedRef.current || isClosedOrUnmountedRef.current || internalReloadingRef.current) return;
       if ((el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) && fallbackStep < 2) {
-        triggerQualityFallback(isVideo ? 'video' : 'audio', 'Passage automatique en flux compatible');
+        triggerQualityFallback(
+          isVideo ? 'video' : 'audio',
+          'Passage automatique en flux compatible',
+          Boolean(el.error)
+        );
         return;
       }
       if (isVideo && (el.readyState >= 2 || el.currentTime >= 2.0)) {
@@ -2822,10 +2868,9 @@ export function VideoPlayerModal({
     return () => window.clearTimeout(checkTimer);
   }, [media?.id, media?.mediaKind, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
 
-  // Continuous mid-playback stall & frozen-frame (black screen) rescue
+  // Continuous mid-playback stall & frozen-frame rescue (stays active even after fallbackStep >= 2)
   useEffect(() => {
     if (!media || !streamUrl || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
-    if (fallbackStep >= 2) return;
     const isVideo = media.mediaKind !== 'audio';
     const isHlsStream = streamUrl.includes('/hls/index.m3u8');
     const skipFrameChecks = clientCaps.isAppleWebKit || clientCaps.isAndroidOrFireTv || isHlsStream;
@@ -2838,13 +2883,12 @@ export function VideoPlayerModal({
       }
       const now = Date.now();
 
-      // 1. Detect prolonged mid-stream buffering only when playback has genuinely stopped advancing
+      // 1. Detect prolonged mid-stream buffering when playback has genuinely stopped advancing
       const timeDeltaSinceTick =
         lastMonitorTimeRef.current >= 0 ? el.currentTime - lastMonitorTimeRef.current : 0;
       lastMonitorTimeRef.current = el.currentTime;
 
-      if (timeDeltaSinceTick >= 0.25 && !el.paused) {
-        // Playback is actively advancing — never leave buffering banner stuck or trigger false stall fallback
+      if (timeDeltaSinceTick >= 0.2 && !el.paused) {
         bufferingStartedAtRef.current = null;
         if (el.currentTime >= 15) {
           prematureEofRetriesRef.current = 0;
@@ -2854,9 +2898,11 @@ export function VideoPlayerModal({
           setIsBuffering(false);
         }
       } else {
-        const isCurrentlyStalled =
-          !el.paused && el.readyState < 3 && el.networkState !== HTMLMediaElement.NETWORK_IDLE;
-        if (isCurrentlyStalled && hasMediaStartedRef.current) {
+        const isFrozenAtPlayback =
+          !el.paused &&
+          hasMediaStartedRef.current &&
+          (el.readyState < 3 || timeDeltaSinceTick < 0.05);
+        if (isFrozenAtPlayback) {
           if (bufferingStartedAtRef.current === null) {
             bufferingStartedAtRef.current = now;
             stallTimestampsRef.current = [
@@ -2864,15 +2910,28 @@ export function VideoPlayerModal({
               now,
             ];
           }
+          const stalledForMs = now - bufferingStartedAtRef.current;
+          // Soft nudge at ~6s before tearing down & reloading stream
+          if (stalledForMs >= 5500 && now - softNudgeAttemptedAtRef.current >= 8000) {
+            softNudgeAttemptedAtRef.current = now;
+            if (hlsControllerRef.current) {
+              hlsControllerRef.current.nudge();
+            } else if (el.paused) {
+              void el.play().catch(() => {});
+            }
+          }
           if (
-            now - bufferingStartedAtRef.current >= 22_000 ||
-            stallTimestampsRef.current.length >= 10
+            stalledForMs >= 13_000 ||
+            stallTimestampsRef.current.length >= 8
           ) {
             bufferingStartedAtRef.current = null;
             stallTimestampsRef.current = [];
             triggerQualityFallback(
               isVideo ? 'video' : 'audio',
-              'Passage automatique en lecture fluide sans coupures'
+              fallbackStep < 2
+                ? 'Passage automatique en lecture fluide sans coupures'
+                : 'Reprise automatique du flux',
+              false
             );
             return;
           }
@@ -2882,7 +2941,7 @@ export function VideoPlayerModal({
       }
 
       // 2. Detect black / frozen video frames while time continues advancing mid-film (skip frame-counter checks on WebKit/Android/HLS)
-      if (isVideo && !el.paused && el.readyState >= 2) {
+      if (fallbackStep < 2 && isVideo && !el.paused && el.readyState >= 2) {
         const videoEl = el instanceof HTMLVideoElement ? el : null;
         const vFrames = getDecodedVideoFrameCount(videoEl);
         const missingVideoDims = videoEl ? videoEl.videoWidth === 0 && el.currentTime > 2.5 : false;
@@ -2964,6 +3023,36 @@ export function VideoPlayerModal({
     triggerQualityFallback,
   ]);
 
+  const hlsCallbacksRef = useRef({
+    onManifestReady: (_videoEl: HTMLVideoElement) => {},
+    onFatalError: () => {},
+  });
+  hlsCallbacksRef.current = {
+    onManifestReady: (videoEl: HTMLVideoElement) => {
+      if (
+        !userPausedRef.current &&
+        !isClosedOrUnmountedRef.current &&
+        (!watchParty || watchParty.status === 'playing')
+      ) {
+        attemptPlay(videoEl);
+      }
+    },
+    onFatalError: () => {
+      if (!media || isClosedOrUnmountedRef.current) return;
+      const resumeAt = resolveRecoveryPositionSec({
+        livePosSec: getActualCurrentTime(),
+        lastKnownPosSec: lastKnownPlaybackByMediaRef.current[media.id]?.posSec,
+        durationSec: getEffectiveDuration(),
+        transcodeStartSec,
+      });
+      internalReloadingRef.current = true;
+      setIsBuffering(true);
+      setMseHlsFailed(true);
+      setTranscodeStartSec(Math.floor(resumeAt));
+      setRetryNonce((n) => n + 1);
+    },
+  };
+
   useEffect(() => {
     if (!media || !streamUrl || !useMseHlsTransport || ticketLoading || playbackError) return;
     const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
@@ -2971,29 +3060,9 @@ export function VideoPlayerModal({
     return mountMseHlsPlayer({
       videoEl,
       src: streamUrl,
-      onManifestReady: () => {
-        if (
-          !userPausedRef.current &&
-          !isClosedOrUnmountedRef.current &&
-          (!watchParty || watchParty.status === 'playing')
-        ) {
-          attemptPlay(videoEl);
-        }
-      },
-      onFatalError: () => {
-        if (isClosedOrUnmountedRef.current) return;
-        const resumeAt = resolveRecoveryPositionSec({
-          livePosSec: getActualCurrentTime(),
-          lastKnownPosSec: lastKnownPlaybackByMediaRef.current[media.id]?.posSec,
-          durationSec: getEffectiveDuration(),
-          transcodeStartSec,
-        });
-        internalReloadingRef.current = true;
-        setIsBuffering(true);
-        setMseHlsFailed(true);
-        setTranscodeStartSec(Math.floor(resumeAt));
-        setRetryNonce((n) => n + 1);
-      },
+      controllerRef: hlsControllerRef,
+      onManifestReady: () => hlsCallbacksRef.current.onManifestReady(videoEl),
+      onFatalError: () => hlsCallbacksRef.current.onFatalError(),
     });
   }, [
     media?.id,
@@ -3002,11 +3071,6 @@ export function VideoPlayerModal({
     useMseHlsTransport,
     ticketLoading,
     playbackError,
-    attemptPlay,
-    getActualCurrentTime,
-    getEffectiveDuration,
-    transcodeStartSec,
-    watchParty?.status,
   ]);
 
   useEffect(() => {
@@ -3349,7 +3413,7 @@ export function VideoPlayerModal({
       setDuration(effectiveDur);
     }
     if (
-      el.getAttribute('src') &&
+      (el.getAttribute('src') || el.currentSrc || isUsingMseHlsRef.current) &&
       (hasMediaStartedRef.current || rawTime > 0 || el.ended) &&
       Date.now() >= seekLockUntilRef.current
     ) {
@@ -4226,7 +4290,9 @@ export function VideoPlayerModal({
               const err = e.currentTarget.error;
               if (err && err.code === MediaError.MEDIA_ERR_ABORTED) return;
               if (internalReloadingRef.current) return;
-              if (streamUrl && !isClosedOrUnmountedRef.current) triggerQualityFallback('video');
+              if (streamUrl && !isClosedOrUnmountedRef.current) {
+                triggerQualityFallback('video', undefined, true);
+              }
             }}
             onLoadedMetadata={handleLoadedMetadata}
             onDurationChange={handleDurationChange}

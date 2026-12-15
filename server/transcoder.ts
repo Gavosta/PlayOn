@@ -1752,7 +1752,7 @@ export async function serveHlsSegment(
   }
   sess.lastAccessAt = Date.now();
   const segPath = path.join(sess.dir, segmentName);
-  const segDeadline = Date.now() + 6000;
+  const segDeadline = Date.now() + 12000;
   while (!fs.existsSync(segPath) && !sess.exited && Date.now() < segDeadline) {
     await new Promise((r) => setTimeout(r, 100));
   }

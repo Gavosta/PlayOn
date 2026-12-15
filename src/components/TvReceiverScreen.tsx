@@ -228,7 +228,7 @@ interface TvReceiverScreenProps {
   onProgressUpdated?: (entry: WatchProgressEntry) => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
-  onExitTvMode: () => void;
+  onExitTvMode?: () => void;
   renderAdminView?: () => ReactNode;
 }
 
@@ -256,11 +256,10 @@ export function TvReceiverScreen({
   onExitTvMode,
   renderAdminView,
 }: TvReceiverScreenProps) {
-  const TV_GRID_PAGE_SIZE = 60;
+  const TV_GRID_PAGE_SIZE = 6;
   const [tvAdminOpen, setTvAdminOpen] = useState(false);
   const [tvViewMode, setTvViewMode] = useState<'library' | 'categories'>('library');
   const [tvSelectedCategory, setTvSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
-  const [expandedRecentShelfIds, setExpandedRecentShelfIds] = useState<Record<string, boolean>>({});
   const [sectionVisibleLimits, setSectionVisibleLimits] = useState<Record<string, number>>({});
   const getSectionLimit = (key: string) => sectionVisibleLimits[key] ?? TV_GRID_PAGE_SIZE;
   const expandSectionLimit = (key: string, nextLimit: number) =>
@@ -1512,7 +1511,7 @@ export function TvReceiverScreen({
   );
 
   useEffect(() => {
-    // Pause background cover warming while playing and cap queue on Fire TV Stick to keep UI responsive
+    // Pause background cover warming while playing and cap queue to visible 6-card slices
     if (localMedia) return;
     const urls: string[] = [];
     for (const shelf of tvRecentShelves) {
@@ -1521,11 +1520,11 @@ export function TvReceiverScreen({
         if (u) urls.push(u);
       }
     }
-    for (const item of tvNonSeriesItems.slice(0, 8)) {
+    for (const item of tvNonSeriesItems.slice(0, 6)) {
       const u = getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb');
       if (u) urls.push(u);
     }
-    for (const grp of tvSeriesGroups.slice(0, 8)) {
+    for (const grp of tvSeriesGroups.slice(0, 6)) {
       const u = getFastCoverUrl(grp.item.backdropUrl || grp.item.posterUrl, 'thumb');
       if (u) urls.push(u);
     }
@@ -2667,9 +2666,6 @@ export function TvReceiverScreen({
         <header className="flex flex-wrap items-center justify-between gap-6 pb-6 border-b border-white/10">
           <div className="space-y-2">
             <PlayOnWordmark size="lg" suffix="TV" />
-            <p className="text-sm text-[#9AA3B2]">
-              Interface 10 pieds pour Amazon Fire TV Stick, Android TV et Récepteur Cast
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
@@ -2757,13 +2753,15 @@ export function TvReceiverScreen({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onExitTvMode}
-              className="px-5 py-3 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-            >
-              Quitter le mode TV
-            </button>
+            {onExitTvMode && (
+              <button
+                type="button"
+                onClick={onExitTvMode}
+                className="px-5 py-3 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+              >
+                Quitter le mode TV
+              </button>
+            )}
           </div>
         </header>
 
@@ -2991,22 +2989,26 @@ export function TvReceiverScreen({
                                 );
                               })}
                             </div>
-                            {hasMore && (
+                            {(hasMore || catLimit > TV_GRID_PAGE_SIZE) && (
                               <div className="flex flex-wrap items-center gap-3 pt-2">
-                                <button
-                                  type="button"
-                                  onClick={() => expandSectionLimit(catKey, catLimit + TV_GRID_PAGE_SIZE)}
-                                  className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                                >
-                                  Afficher +{Math.min(TV_GRID_PAGE_SIZE, bucket.groups.length - visibleGroups.length)} ({bucket.groups.length - visibleGroups.length} restants)
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => expandSectionLimit(catKey, bucket.groups.length)}
-                                  className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                                >
-                                  Tout afficher
-                                </button>
+                                {hasMore && (
+                                  <button
+                                    type="button"
+                                    onClick={() => expandSectionLimit(catKey, catLimit + TV_GRID_PAGE_SIZE)}
+                                    className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                                  >
+                                    Afficher +{Math.min(TV_GRID_PAGE_SIZE, bucket.groups.length - visibleGroups.length)} ({bucket.groups.length - visibleGroups.length} restants)
+                                  </button>
+                                )}
+                                {catLimit > TV_GRID_PAGE_SIZE && (
+                                  <button
+                                    type="button"
+                                    onClick={() => expandSectionLimit(catKey, TV_GRID_PAGE_SIZE)}
+                                    className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                                  >
+                                    Réduire (6)
+                                  </button>
+                                )}
                               </div>
                             )}
                           </>
@@ -3017,14 +3019,18 @@ export function TvReceiverScreen({
               </div>
             ) : (
               <div className="space-y-10">
-                {tvWatchlistItems.length > 0 && (
+                {tvWatchlistItems.length > 0 && (() => {
+                  const watchlistLimit = getSectionLimit('watchlist');
+                  const visibleWatchlist = tvWatchlistItems.slice(0, watchlistLimit);
+                  const hasMoreWatchlist = tvWatchlistItems.length > visibleWatchlist.length;
+                  return (
                   <section className="space-y-4">
                     <h2 className="text-xl font-semibold flex items-center gap-2.5">
                       <Bookmark className="w-5 h-5 text-[#FB923C]" />
                       <span>À visionner prochainement</span>
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                      {tvWatchlistItems.map((entry) => {
+                      {visibleWatchlist.map((entry) => {
                         const item = entry.item;
                         const wlTitle = entry.isGroupedSeries
                           ? item.seriesName || item.title
@@ -3121,8 +3127,31 @@ export function TvReceiverScreen({
                         );
                       })}
                     </div>
+                    {(hasMoreWatchlist || watchlistLimit > TV_GRID_PAGE_SIZE) && (
+                      <div className="flex flex-wrap items-center gap-3 pt-2">
+                        {hasMoreWatchlist && (
+                          <button
+                            type="button"
+                            onClick={() => expandSectionLimit('watchlist', watchlistLimit + TV_GRID_PAGE_SIZE)}
+                            className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvWatchlistItems.length - visibleWatchlist.length)} ({tvWatchlistItems.length - visibleWatchlist.length} restants)
+                          </button>
+                        )}
+                        {watchlistLimit > TV_GRID_PAGE_SIZE && (
+                          <button
+                            type="button"
+                            onClick={() => expandSectionLimit('watchlist', TV_GRID_PAGE_SIZE)}
+                            className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            Réduire (6)
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </section>
-                )}
+                  );
+                })()}
 
                 <section className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3133,11 +3162,11 @@ export function TvReceiverScreen({
                     {tvFeatured.totalEligible > 1 && (
                       <button
                         type="button"
-                        onClick={() =>
-                          onReshuffleFeatured
-                            ? onReshuffleFeatured()
-                            : setLocalTvShuffleSeed(createRandomShuffleSeed())
-                        }
+                        onClick={() => {
+                          expandSectionLimit('featured', TV_GRID_PAGE_SIZE);
+                          if (onReshuffleFeatured) onReshuffleFeatured();
+                          else setLocalTvShuffleSeed(createRandomShuffleSeed());
+                        }}
                         className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
                       >
                         <Shuffle className="w-4 h-4 text-[#FB923C]" />
@@ -3146,9 +3175,14 @@ export function TvReceiverScreen({
                     )}
                   </div>
 
-                  {tvFeatured.items.length > 0 ? (
+                  {tvFeatured.items.length > 0 ? (() => {
+                    const featuredLimit = getSectionLimit('featured');
+                    const visibleFeatured = tvFeatured.items.slice(0, featuredLimit);
+                    const hasMoreFeatured = tvFeatured.items.length > visibleFeatured.length;
+                    return (
+                    <>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                      {tvFeatured.items.map((item) => {
+                      {visibleFeatured.map((item) => {
                         const featWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
                         return (
                           <div
@@ -3261,7 +3295,31 @@ export function TvReceiverScreen({
                         );
                       })}
                     </div>
-                  ) : (
+                    {(hasMoreFeatured || featuredLimit > TV_GRID_PAGE_SIZE) && (
+                      <div className="flex flex-wrap items-center gap-3 pt-2">
+                        {hasMoreFeatured && (
+                          <button
+                            type="button"
+                            onClick={() => expandSectionLimit('featured', featuredLimit + TV_GRID_PAGE_SIZE)}
+                            className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvFeatured.items.length - visibleFeatured.length)} ({tvFeatured.items.length - visibleFeatured.length} restants)
+                          </button>
+                        )}
+                        {featuredLimit > TV_GRID_PAGE_SIZE && (
+                          <button
+                            type="button"
+                            onClick={() => expandSectionLimit('featured', TV_GRID_PAGE_SIZE)}
+                            className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            Réduire (6)
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    </>
+                    );
+                  })() : (
                     <div className="rounded-2xl bg-[#11151E] border border-white/10 px-6 py-5 text-sm text-[#9AA3B2]">
                       Aucun film sorti en {new Date().getFullYear()} sur les 3 dernières semaines pour le moment.
                     </div>
@@ -3270,8 +3328,11 @@ export function TvReceiverScreen({
 
                 {/* Jour du Souvenir (Nov 1 – Nov 14), Halloween (Oct 1 – Nov 1), Saint-Valentin (Feb 1 – Feb 20), Temps des Fêtes (Dec 1 – Jan 31), Nouveautés Films, Nouveautés Séries & Nouvelles saisons ajoutées */}
                 {tvRecentShelves.map((shelf) => {
-                  const isExpanded = Boolean(expandedRecentShelfIds[shelf.id]);
-                  const visibleEntries = isExpanded ? shelf.entries : shelf.entries.slice(0, 24);
+                  const recentKey = `recent:${shelf.id}`;
+                  const recentLimit = getSectionLimit(recentKey);
+                  const visibleEntries = shelf.entries.slice(0, recentLimit);
+                  const hasMoreRecent = shelf.entries.length > visibleEntries.length;
+                  const canCollapseRecent = recentLimit > TV_GRID_PAGE_SIZE;
                   const isHolidayShelf = shelf.filterKind === 'holiday';
                   const isRemembranceShelf = shelf.filterKind === 'remembrance';
                   const isValentineShelf = shelf.filterKind === 'valentine';
@@ -3427,15 +3488,17 @@ export function TvReceiverScreen({
                         kind={seasonalKind}
                         title={shelf.title}
                         variant="tv"
-                        actionLabel={isExpanded ? 'Réduire' : 'Tout voir'}
+                        actionLabel={
+                          hasMoreRecent
+                            ? `Afficher +${Math.min(TV_GRID_PAGE_SIZE, shelf.entries.length - visibleEntries.length)}`
+                            : 'Réduire (6)'
+                        }
                         onAction={
-                          shelf.entries.length > 24
-                            ? () =>
-                                setExpandedRecentShelfIds((prev) => ({
-                                  ...prev,
-                                  [shelf.id]: !prev[shelf.id],
-                                }))
-                            : undefined
+                          hasMoreRecent
+                            ? () => expandSectionLimit(recentKey, recentLimit + TV_GRID_PAGE_SIZE)
+                            : canCollapseRecent
+                              ? () => expandSectionLimit(recentKey, TV_GRID_PAGE_SIZE)
+                              : undefined
                         }
                       >
                         {tvGridContent}
@@ -3456,19 +3519,29 @@ export function TvReceiverScreen({
                             Récent
                           </span>
                         </div>
-                        {shelf.entries.length > 24 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedRecentShelfIds((prev) => ({
-                                ...prev,
-                                [shelf.id]: !prev[shelf.id],
-                              }))
-                            }
-                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-semibold text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            <span>{isExpanded ? 'Réduire' : 'Tout voir'}</span>
-                          </button>
+                        {(hasMoreRecent || canCollapseRecent) && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {hasMoreRecent && (
+                              <button
+                                type="button"
+                                onClick={() => expandSectionLimit(recentKey, recentLimit + TV_GRID_PAGE_SIZE)}
+                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-semibold text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                              >
+                                <span>
+                                  Afficher +{Math.min(TV_GRID_PAGE_SIZE, shelf.entries.length - visibleEntries.length)} ({shelf.entries.length - visibleEntries.length} restants)
+                                </span>
+                              </button>
+                            )}
+                            {canCollapseRecent && (
+                              <button
+                                type="button"
+                                onClick={() => expandSectionLimit(recentKey, TV_GRID_PAGE_SIZE)}
+                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                              >
+                                <span>Réduire (6)</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                       {tvGridContent}
@@ -3601,22 +3674,26 @@ export function TvReceiverScreen({
                           );
                         })}
                       </div>
-                      {hasMoreMovies && (
+                      {(hasMoreMovies || nonSeriesLimit > TV_GRID_PAGE_SIZE) && (
                         <div className="flex flex-wrap items-center gap-3 pt-2">
-                          <button
-                            type="button"
-                            onClick={() => expandSectionLimit('non-series', nonSeriesLimit + TV_GRID_PAGE_SIZE)}
-                            className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvNonSeriesItems.length - visibleMovies.length)} ({tvNonSeriesItems.length - visibleMovies.length} restants)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => expandSectionLimit('non-series', tvNonSeriesItems.length)}
-                            className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            Tout afficher
-                          </button>
+                          {hasMoreMovies && (
+                            <button
+                              type="button"
+                              onClick={() => expandSectionLimit('non-series', nonSeriesLimit + TV_GRID_PAGE_SIZE)}
+                              className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                            >
+                              Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvNonSeriesItems.length - visibleMovies.length)} ({tvNonSeriesItems.length - visibleMovies.length} restants)
+                            </button>
+                          )}
+                          {nonSeriesLimit > TV_GRID_PAGE_SIZE && (
+                            <button
+                              type="button"
+                              onClick={() => expandSectionLimit('non-series', TV_GRID_PAGE_SIZE)}
+                              className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                            >
+                              Réduire (6)
+                            </button>
+                          )}
                         </div>
                       )}
                     </section>
@@ -3749,22 +3826,26 @@ export function TvReceiverScreen({
                           );
                         })}
                       </div>
-                      {hasMoreSeries && (
+                      {(hasMoreSeries || seriesLimit > TV_GRID_PAGE_SIZE) && (
                         <div className="flex flex-wrap items-center gap-3 pt-2">
-                          <button
-                            type="button"
-                            onClick={() => expandSectionLimit('series', seriesLimit + TV_GRID_PAGE_SIZE)}
-                            className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvSeriesGroups.length - visibleSeries.length)} ({tvSeriesGroups.length - visibleSeries.length} restants)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => expandSectionLimit('series', tvSeriesGroups.length)}
-                            className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            Tout afficher
-                          </button>
+                          {hasMoreSeries && (
+                            <button
+                              type="button"
+                              onClick={() => expandSectionLimit('series', seriesLimit + TV_GRID_PAGE_SIZE)}
+                              className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                            >
+                              Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvSeriesGroups.length - visibleSeries.length)} ({tvSeriesGroups.length - visibleSeries.length} restants)
+                            </button>
+                          )}
+                          {seriesLimit > TV_GRID_PAGE_SIZE && (
+                            <button
+                              type="button"
+                              onClick={() => expandSectionLimit('series', TV_GRID_PAGE_SIZE)}
+                              className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                            >
+                              Réduire (6)
+                            </button>
+                          )}
                         </div>
                       )}
                     </section>
