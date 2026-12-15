@@ -72,7 +72,13 @@ import {
 import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
 import { resolveAdjacentMediaItems } from '../utils/playerQueue';
-import { isAmazonFireTvApp, isPrematurePlaybackStop } from '../utils/tvPlaybackStrategy';
+import {
+  isAmazonFireTvApp,
+  isPrematurePlaybackStop,
+  resolveRecoveryPositionSec,
+  selectTvStreamTransport,
+} from '../utils/tvPlaybackStrategy';
+import { isMseHlsSupported, mountMseHlsPlayer } from '../utils/hlsPlayer';
 
 type MiniCorner = 'nw' | 'ne' | 'sw' | 'se';
 interface MiniRect {
@@ -696,6 +702,9 @@ export function VideoPlayerModal({
     clientCaps.isFireTvDevice ? '8bit' : 'auto'
   );
   const [safeMode, setSafeMode] = useState(() => clientCaps.isFireTvDevice);
+  const supportsMseHls = useMemo(() => isMseHlsSupported(), []);
+  const [mseHlsFailed, setMseHlsFailed] = useState(false);
+  const isUsingMseHlsRef = useRef(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -1728,6 +1737,7 @@ export function VideoPlayerModal({
     setVolume(initialVol);
     setMuted(initialMuted);
     setSafeMode(startInFireTvCompatibleMode);
+    setMseHlsFailed(false);
     setRetryNonce(0);
     setIsBuffering(false);
     setIsPlaying(false);
@@ -1820,15 +1830,26 @@ export function VideoPlayerModal({
   // Sync updated playerPreferences or admin transcodeSettings asynchronously if user hasn't manually overridden
   useEffect(() => {
     if (!media) return;
-    if (!userChangedQualityRef.current) {
+    if (!userChangedQualityRef.current && fallbackStep === 0) {
       const target = resolveInitialQualityForMedia(
         media,
         playerPreferences,
         transcodeSettings,
         canChangeTranscode
       );
-      setQuality((prev) => (prev === target ? prev : target));
-    } else if (media.mediaKind !== 'audio' && transcodeSettings) {
+      if (quality !== target) {
+        const currentPos = resolveRecoveryPositionSec({
+          livePosSec: getActualCurrentTime(),
+          lastKnownPosSec: lastKnownPlaybackByMediaRef.current[media.id]?.posSec,
+          durationSec: getEffectiveDuration(),
+          transcodeStartSec,
+        });
+        if (currentPos > 2 && hasMediaStartedRef.current) {
+          setTranscodeStartSec(Math.floor(currentPos));
+        }
+        setQuality(target);
+      }
+    } else if (media.mediaKind !== 'audio' && transcodeSettings && fallbackStep === 0) {
       const allowed = getAllowedVideoQualities(transcodeSettings);
       if (isVideoTranscodeQuality(quality) && !allowed.includes(quality)) {
         setQuality(resolveInitialVideoQuality(transcodeSettings));
@@ -1859,6 +1880,15 @@ export function VideoPlayerModal({
           playerPreferences
         );
         if (preferredIdx !== audioTrackIndex) {
+          const currentPos = resolveRecoveryPositionSec({
+            livePosSec: getActualCurrentTime(),
+            lastKnownPosSec: lastKnownPlaybackByMediaRef.current[media.id]?.posSec,
+            durationSec: getEffectiveDuration(),
+            transcodeStartSec,
+          });
+          if (currentPos > 2 && hasMediaStartedRef.current) {
+            setTranscodeStartSec(Math.floor(currentPos));
+          }
           setAudioTrackIndex(preferredIdx);
         }
       }
@@ -2100,7 +2130,7 @@ export function VideoPlayerModal({
   const attemptPlay = useCallback((el: HTMLMediaElement | null) => {
     if (!el) return;
     if (userPausedRef.current || isClosedOrUnmountedRef.current) return;
-    if (!el.getAttribute('src')) return;
+    if (!el.getAttribute('src') && !el.currentSrc && !isUsingMseHlsRef.current) return;
     setNeedsPlaybackGesture(false);
     const attemptToken = ++playAttemptTokenRef.current;
     const desiredMuted = mutedRef.current;
@@ -2474,6 +2504,12 @@ export function VideoPlayerModal({
         setPlaybackError('Impossible de lire ce flux local.');
         return;
       }
+      const resumeAt = resolveRecoveryPositionSec({
+        livePosSec: getActualCurrentTime(),
+        lastKnownPosSec: media ? lastKnownPlaybackByMediaRef.current[media.id]?.posSec : 0,
+        durationSec: getEffectiveDuration(),
+        transcodeStartSec,
+      });
       internalReloadingRef.current = true;
       userPausedRef.current = false;
       setIsBuffering(true);
@@ -2483,7 +2519,6 @@ export function VideoPlayerModal({
       }
       if (kind === 'audio') {
         if (snap.fallbackStep < 1) {
-          const resumeAt = getActualCurrentTime();
           setFallbackStep(1);
           setSafeMode(true);
           setTranscodeStartSec(Math.floor(resumeAt));
@@ -2497,8 +2532,6 @@ export function VideoPlayerModal({
         }
         return;
       }
-      // Preserve the user's chosen resolution ('original' stays 'original') while activating universal CPU H.264 8-bit + AAC stereo
-      const resumeAt = getActualCurrentTime();
       if (snap.fallbackStep === 0 && !snap.safeMode) {
         setFallbackStep(1);
         setSafeMode(true);
@@ -2523,7 +2556,7 @@ export function VideoPlayerModal({
         );
       }
     },
-    [getActualCurrentTime]
+    [getActualCurrentTime, getEffectiveDuration, media, transcodeStartSec]
   );
 
   const stableTicketForStream =
@@ -2532,7 +2565,9 @@ export function VideoPlayerModal({
       : streamTicket;
 
   const rawStreamQuality: TranscodeQuality =
-    fallbackStep >= 2 && quality === 'original' && media?.mediaKind !== 'audio'
+    fallbackStep >= 2 &&
+    (quality === 'original' || !userChangedQualityRef.current) &&
+    media?.mediaKind !== 'audio'
       ? pickFallbackVideoQuality(2, transcodeSettings)
       : quality;
   const effectiveStreamQuality: TranscodeQuality =
@@ -2584,11 +2619,23 @@ export function VideoPlayerModal({
         : false));
 
   const streamQuery = streamParams.toString();
-  const useAppleHlsTransport = Boolean(clientCaps.isAppleWebKit && isLiveTranscodeRequested);
+  const streamTransportMode = selectTvStreamTransport({
+    isAppleWebKit: clientCaps.isAppleWebKit,
+    isAndroidOrFireTv: clientCaps.isAndroidOrFireTv,
+    isAudio: media?.mediaKind === 'audio' || trailerMode || Boolean(offlineBlobUrl),
+    needsTranscodeStream: isLiveTranscodeRequested,
+    fallbackLevel: fallbackStep,
+    supportsMseHls,
+    mseHlsFailed,
+    forceH264Aac: safeMode || clientCaps.isFireTvDevice || (!clientCaps.supportsHevc8 && audioLayout !== '5.1' && audioLayout !== 'optic'),
+  });
+  const useAppleHlsTransport = streamTransportMode === 'apple-native-hls';
+  const useMseHlsTransport = streamTransportMode === 'mse-hls';
+  isUsingMseHlsRef.current = useMseHlsTransport;
   const activeStreamStartSec =
     transcodeStartSec > 0 && isLiveTranscodeRequested ? Math.floor(transcodeStartSec) : 0;
   const baseStreamPath =
-    useAppleHlsTransport
+    useAppleHlsTransport || useMseHlsTransport
       ? `/api/stream/${encodeURIComponent(media?.id || '')}/hls/index.m3u8`
       : `/api/stream/${encodeURIComponent(media?.id || '')}`;
   const baseStreamUrl = streamQuery ? `${baseStreamPath}?${streamQuery}` : baseStreamPath;
@@ -2606,7 +2653,7 @@ export function VideoPlayerModal({
         ? resolvedTrailerUrl
         : offlineBlobUrl || baseStreamUrl;
   const mediaElementKey = `${media?.id || 'none'}-${trailerMode ? 'trailer' : 'main'}-${
-    useAppleHlsTransport ? 'hls' : 'direct'
+    streamTransportMode
   }-r${retryNonce}${safeMode ? '-safe' : ''}`;
 
   useEffect(() => {
@@ -2674,7 +2721,7 @@ export function VideoPlayerModal({
         if (
           !isClosedOrUnmountedRef.current &&
           !hasExitedAndFlushedRef.current &&
-          el.getAttribute('src') &&
+          (el.getAttribute('src') || el.currentSrc || isUsingMseHlsRef.current) &&
           (hasMediaStartedRef.current || rawTime > 0)
         ) {
           recordLastKnownPlayback(media, pos, totalDuration, Boolean(el.ended));
@@ -2918,16 +2965,66 @@ export function VideoPlayerModal({
   ]);
 
   useEffect(() => {
-    if (!media || !streamUrl || ticketLoading || playbackError) return;
+    if (!media || !streamUrl || !useMseHlsTransport || ticketLoading || playbackError) return;
+    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    if (!videoEl) return;
+    return mountMseHlsPlayer({
+      videoEl,
+      src: streamUrl,
+      onManifestReady: () => {
+        if (
+          !userPausedRef.current &&
+          !isClosedOrUnmountedRef.current &&
+          (!watchParty || watchParty.status === 'playing')
+        ) {
+          attemptPlay(videoEl);
+        }
+      },
+      onFatalError: () => {
+        if (isClosedOrUnmountedRef.current) return;
+        const resumeAt = resolveRecoveryPositionSec({
+          livePosSec: getActualCurrentTime(),
+          lastKnownPosSec: lastKnownPlaybackByMediaRef.current[media.id]?.posSec,
+          durationSec: getEffectiveDuration(),
+          transcodeStartSec,
+        });
+        internalReloadingRef.current = true;
+        setIsBuffering(true);
+        setMseHlsFailed(true);
+        setTranscodeStartSec(Math.floor(resumeAt));
+        setRetryNonce((n) => n + 1);
+      },
+    });
+  }, [
+    media?.id,
+    mediaElementKey,
+    streamUrl,
+    useMseHlsTransport,
+    ticketLoading,
+    playbackError,
+    attemptPlay,
+    getActualCurrentTime,
+    getEffectiveDuration,
+    transcodeStartSec,
+    watchParty?.status,
+  ]);
+
+  useEffect(() => {
+    if (!media || !streamUrl || useMseHlsTransport || ticketLoading || playbackError) return;
     const el = mediaElRef.current;
     if (!el) return;
     if (!userPausedRef.current && !isClosedOrUnmountedRef.current && (!watchParty || watchParty.status === 'playing')) {
       attemptPlay(el);
     }
-  }, [media?.id, streamUrl, ticketLoading, playbackError, attemptPlay, watchParty?.status]);
+  }, [media?.id, streamUrl, useMseHlsTransport, ticketLoading, playbackError, attemptPlay, watchParty?.status]);
 
   const handlePlaybackEnded = useCallback(() => {
-    const pos = getActualCurrentTime();
+    const pos = resolveRecoveryPositionSec({
+      livePosSec: getActualCurrentTime(),
+      lastKnownPosSec: media ? lastKnownPlaybackByMediaRef.current[media.id]?.posSec : 0,
+      durationSec: getEffectiveDuration(),
+      transcodeStartSec,
+    });
     const dur = getEffectiveDuration();
     if (
       !trailerMode &&
@@ -3960,7 +4057,7 @@ export function VideoPlayerModal({
             ref={(node) => {
               mediaElRef.current = node;
             }}
-            src={streamUrl || undefined}
+            src={useMseHlsTransport ? undefined : streamUrl || undefined}
             data-transcode-start={activeStreamStartSec}
             poster={!isPlaying && !hasMediaStartedRef.current ? getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined : undefined}
             className="w-full h-full object-contain bg-black pointer-events-none"
@@ -4113,7 +4210,11 @@ export function VideoPlayerModal({
               }
               setIsPlaying(false);
               setIsBuffering(false);
-              if (el && el.getAttribute('src') && (hasMediaStartedRef.current || el.currentTime > 0 || el.ended)) {
+              if (
+                el &&
+                (el.getAttribute('src') || el.currentSrc || isUsingMseHlsRef.current) &&
+                (hasMediaStartedRef.current || el.currentTime > 0 || el.ended)
+              ) {
                 const actualPos = getActualCurrentTime();
                 const effectiveDur = getEffectiveDuration();
                 setCurrentTime(actualPos);

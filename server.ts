@@ -8886,7 +8886,7 @@ async function startServer() {
     const rawUa = String(req.headers['user-agent'] || '');
     const isLightweightClient =
       req.query.lite === '1' ||
-      /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Silk|Fire TV/i.test(rawUa);
+      /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Silk|Fire\s*TV|Fire\s*Stick|FireOS/i.test(rawUa);
 
     const effectiveQuality: TranscodeQuality =
       requestedQuality === 'original' && item.mediaKind === 'audio' && (autoTranscodeNeeded || forceSafeCpu)

@@ -912,9 +912,9 @@ function selectVideoEncoderArgs(
       '-rc-lookahead',
       '0',
       '-g',
-      '30',
+      '24',
       '-keyint_min',
-      '30',
+      '24',
       '-sc_threshold',
       '0',
       '-crf',
@@ -1511,7 +1511,7 @@ export async function startOrServeHlsPlaylist(
   const sessionKey = crypto
     .createHash('sha1')
     .update(
-      `${mediaId}|${opts.quality}|${opts.videoCodec}|${opts.bitDepth || 'auto'}|${opts.audioCodec}|${opts.audioLayout || 'auto'}|${opts.audioTrackIndex || 0}|${opts.startSec || 0}|${opts.forceSafeCpu ? 1 : 0}`
+      `${mediaId}|${opts.quality}|${opts.videoCodec}|${opts.bitDepth || 'auto'}|${opts.audioCodec}|${opts.audioLayout || 'auto'}|${opts.audioTrackIndex || 0}|${opts.startSec || 0}|${opts.forceSafeCpu ? 1 : 0}|${opts.lightweight ? 1 : 0}`
     )
     .digest('hex')
     .slice(0, 16);
@@ -1523,7 +1523,22 @@ export async function startOrServeHlsPlaylist(
   }
 
   let sess = activeHlsSessions.get(sessionKey);
-  if (!sess || (sess.exited && !fs.existsSync(sess.playlistPath))) {
+  let exitedWithoutEndlist = false;
+  if (sess && sess.exited) {
+    if (!fs.existsSync(sess.playlistPath)) {
+      exitedWithoutEndlist = true;
+    } else {
+      try {
+        const existingM3u8 = fs.readFileSync(sess.playlistPath, 'utf8');
+        if (!existingM3u8.includes('#EXT-X-ENDLIST')) {
+          exitedWithoutEndlist = true;
+        }
+      } catch {
+        exitedWithoutEndlist = true;
+      }
+    }
+  }
+  if (!sess || exitedWithoutEndlist) {
     if (sess) cleanupHlsSession(sessionKey);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), `playon-hls-${sessionKey}-`));
     const playlistPath = path.join(dir, 'index.m3u8');
@@ -1624,6 +1639,7 @@ export async function startOrServeHlsPlaylist(
 
     const proc = spawn(ffmpegBin, [...inputArgs, ...hlsArgs], {
       stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
     });
     sess = {
       id: sessionKey,

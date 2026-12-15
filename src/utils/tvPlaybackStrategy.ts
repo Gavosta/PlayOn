@@ -45,6 +45,84 @@ export function shouldUseNativeHlsTransport(opts: {
   return Boolean(opts.isAppleWebKit && opts.needsTranscodeStream && opts.fallbackLevel === 0);
 }
 
+export type TvStreamTransportMode = 'apple-native-hls' | 'mse-hls' | 'direct';
+
+/**
+ * Selects the optimal playback transport:
+ * - Apple WebKit uses native `<video src=".../hls/index.m3u8">`.
+ * - Amazon Fire TV / Fire Stick / Android WebView (non-Apple) uses `hls.js` MSE over
+ *   discrete 2s `.ts` segments when transcoding H.264/AAC, avoiding Fire OS WebView's
+ *   progressive `empty_moov` MP4 10-second reconnect/restart-from-0 bug and NuPlayer's
+ *   native HLS stall bug.
+ * - Falls back cleanly to direct `/api/stream/:id` if MSE is unavailable or fails.
+ */
+export function selectTvStreamTransport(opts: {
+  isAppleWebKit: boolean;
+  isAndroidOrFireTv: boolean;
+  isAudio: boolean;
+  needsTranscodeStream: boolean;
+  fallbackLevel: number;
+  supportsMseHls: boolean;
+  mseHlsFailed: boolean;
+  forceH264Aac?: boolean;
+}): TvStreamTransportMode {
+  if (!opts.needsTranscodeStream || opts.isAudio) {
+    return 'direct';
+  }
+  if (opts.isAppleWebKit && opts.fallbackLevel === 0) {
+    return 'apple-native-hls';
+  }
+  if (
+    !opts.isAppleWebKit &&
+    opts.isAndroidOrFireTv &&
+    opts.supportsMseHls &&
+    !opts.mseHlsFailed &&
+    opts.forceH264Aac !== false
+  ) {
+    return 'mse-hls';
+  }
+  return 'direct';
+}
+
+/**
+ * Preserves exact playback position when `<video>` resets `currentTime` to 0 upon
+ * firing `error` or premature `ended` (common around ~10s on Fire OS WebView / Silk).
+ */
+export function resolveRecoveryPositionSec(opts: {
+  livePosSec: number;
+  lastKnownPosSec?: number;
+  durationSec?: number;
+  transcodeStartSec?: number;
+}): number {
+  const safeLive = Number.isFinite(opts.livePosSec) && opts.livePosSec > 0 ? opts.livePosSec : 0;
+  const safeLast =
+    typeof opts.lastKnownPosSec === 'number' &&
+    Number.isFinite(opts.lastKnownPosSec) &&
+    opts.lastKnownPosSec > 0
+      ? opts.lastKnownPosSec
+      : 0;
+  const safeStart =
+    typeof opts.transcodeStartSec === 'number' &&
+    Number.isFinite(opts.transcodeStartSec) &&
+    opts.transcodeStartSec > 0
+      ? opts.transcodeStartSec
+      : 0;
+
+  // If live position is stuck near the stream start offset (native `currentTime` reset to 0),
+  // prefer the last actively observed playback position; otherwise keep whichever is furthest along.
+  const recovered =
+    safeLive <= safeStart + 1.5 ? Math.max(safeLive, safeLast) : Math.max(safeLive, safeLast);
+
+  const dur =
+    typeof opts.durationSec === 'number' && Number.isFinite(opts.durationSec) && opts.durationSec > 0
+      ? opts.durationSec
+      : 0;
+  if (dur > 5) {
+    return Math.max(0, Math.min(recovered, Math.max(0, dur - 1)));
+  }
+  return Math.max(0, recovered);
+}
+
 export function isPrematurePlaybackStop(opts: {
   positionSec: number;
   durationSec: number;
