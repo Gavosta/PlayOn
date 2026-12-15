@@ -1276,7 +1276,9 @@ export function MediaEditPanel({
             {browserOpen && (
               <div className="p-3 rounded-xl bg-[#11151E] border border-white/10 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <code className="text-xs font-mono text-[#FDBA74] truncate">{browseDir}</code>
+                  <code className="text-xs font-mono text-[#FDBA74] truncate">
+                    {browseDir || 'Ce PC'}
+                  </code>
                   <div className="flex items-center gap-2 shrink-0">
                     {parentDir && (
                       <button
@@ -1290,6 +1292,7 @@ export function MediaEditPanel({
                     )}
                     <button
                       type="button"
+                      disabled={!browseDir}
                       onClick={() => {
                         setPathInput(browseDir);
                         setLabelInput(
@@ -1297,7 +1300,7 @@ export function MediaEditPanel({
                         );
                         setBrowserOpen(false);
                       }}
-                      className="px-3 py-1 rounded playon-btn-primary text-xs cursor-pointer"
+                      className="px-3 py-1 rounded playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
                     >
                       Choisir ce dossier
                     </button>

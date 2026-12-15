@@ -2565,6 +2565,7 @@ export default function App() {
               progressMap={progressMap}
               watchlist={watchlist}
               favorites={favorites}
+              followedContentKeys={followedContentKeys}
               updateStatus={updateStatus}
               activeAccountId={authState.user?.id}
               activeProfileId={activeProfileId}
@@ -2590,6 +2591,7 @@ export default function App() {
               onToggleWatched={handleToggleWatched}
               onToggleWatchlist={handleToggleWatchlist}
               onToggleFavorite={handleToggleFavorite}
+              onToggleFollow={handleToggleContentFollow}
               onExitTvMode={
                 isFireTvLockedApp
                   ? undefined

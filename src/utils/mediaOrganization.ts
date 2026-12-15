@@ -2861,7 +2861,9 @@ export function buildLibraryShelves(
       shelfTitle = sourceLabel || categoryLabel;
       const normTitle = normalizeDirectoryToken(shelfTitle);
       bucketGenre = normTitle === normalizeDirectoryToken(categoryLabel) ? '' : shelfTitle;
-      id = `source::${normTitle || category}`;
+      id = item.sourceFolderId
+        ? `source::folder::${item.sourceFolderId}`
+        : `source::${normTitle || category}`;
     } else {
       const genre = getPrimaryShelfGenre(item);
       if (

@@ -48,6 +48,7 @@ import {
   isCoverEmbeddingRecoverableError,
 } from './server/imageUpload.ts';
 import { getHostRamStats, getHostStorageDisks } from './server/hostMetrics.ts';
+import { HOST_DRIVES_ROOT, listWindowsDriveRoots } from './server/hostFolderBrowser.ts';
 import { isAllowedSysNestRequest as isAllowedSysNestRoute } from './server/sysNestPermissions.ts';
 import {
   filterMusicPlaylistsByOwner,
@@ -9301,16 +9302,37 @@ async function startServer() {
 
   // Host Folder Browser & Windows Folder Manager (Admin only)
   app.get('/api/host/browse', requireAdmin, (req, res) => {
-    const requested = typeof req.query.dir === 'string' && req.query.dir.trim()
-      ? req.query.dir.trim()
-      : process.cwd();
-    const currentDir = path.resolve(requested);
+    const requested = typeof req.query.dir === 'string' ? req.query.dir.trim() : '';
+    const windowsDrivesRoot =
+      process.platform === 'win32' && (!requested || requested === HOST_DRIVES_ROOT);
+    const currentDir = windowsDrivesRoot ? '' : path.resolve(requested || path.parse(process.cwd()).root);
+    if (windowsDrivesRoot) {
+      res.json({
+        currentDir: '',
+        parentDir: null,
+        entries: listWindowsDriveRoots((root) => {
+          try {
+            return fs.statSync(root).isDirectory();
+          } catch {
+            return false;
+          }
+        }),
+        hostOs: detectHostOs(),
+      });
+      return;
+    }
     if (!fs.existsSync(currentDir) || !fs.statSync(currentDir).isDirectory()) {
       res.status(400).json({ error: 'Dossier introuvable sur l’hôte.' });
       return;
     }
 
-    const parentDir = path.dirname(currentDir);
+    const parentPath = path.dirname(currentDir);
+    const parentDir =
+      process.platform === 'win32' && parentPath === currentDir
+        ? HOST_DRIVES_ROOT
+        : parentPath !== currentDir
+          ? parentPath
+          : null;
     const entries: Array<{ name: string; path: string }> = [];
     try {
       const dirents = fs.readdirSync(currentDir, { withFileTypes: true });
@@ -9329,8 +9351,8 @@ async function startServer() {
 
     res.json({
       currentDir,
-      parentDir: parentDir !== currentDir ? parentDir : null,
-      entries: entries.slice(0, 60),
+      parentDir,
+      entries,
       hostOs: detectHostOs(),
     });
   });

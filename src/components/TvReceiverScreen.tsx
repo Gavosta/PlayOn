@@ -2,6 +2,8 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState } fr
 import {
   AlertTriangle,
   ArrowLeft,
+  Bell,
+  BellRing,
   Bookmark,
   Check,
   ChevronRight,
@@ -84,6 +86,7 @@ import {
   getInstalledClientAppInfo,
 } from '../utils/clientVersion';
 import { resolveAdjacentMediaItems } from '../utils/playerQueue';
+import { getContentFollowKey } from '../utils/contentFollow';
 import { handleTvVerticalKeyDown } from '../utils/tvRemoteNavigation';
 import {
   buildTvCompatibleStreamParams,
@@ -234,6 +237,7 @@ interface TvReceiverScreenProps {
   progressMap?: Record<string, WatchProgressEntry>;
   watchlist?: WatchlistEntry[];
   favorites?: FavoriteEntry[];
+  followedContentKeys?: Set<string>;
   updateStatus?: UpdateStatus | null;
   activeAccountId?: string;
   activeProfileId?: string;
@@ -253,6 +257,7 @@ interface TvReceiverScreenProps {
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
+  onToggleFollow?: (item: MediaItem) => void;
   onExitTvMode?: () => void;
 }
 
@@ -261,6 +266,7 @@ export function TvReceiverScreen({
   progressMap = {},
   watchlist = [],
   favorites = [],
+  followedContentKeys,
   updateStatus,
   activeAccountId,
   activeProfileId = 'default',
@@ -279,6 +285,7 @@ export function TvReceiverScreen({
   onToggleWatched,
   onToggleWatchlist,
   onToggleFavorite,
+  onToggleFollow,
   onExitTvMode,
 }: TvReceiverScreenProps) {
   const TV_CATEGORY_PAGE_SIZE = 24;
@@ -2681,6 +2688,10 @@ export function TvReceiverScreen({
   // TV Movie / Series Season Detail View (shown after pressing Stop in TV mode)
   if (tvDetail) {
     const detailIsSeries = isSeriesMediaItem(tvDetail.item);
+    const contentFollowKey = detailIsSeries ? getContentFollowKey(tvDetail.item) : null;
+    const isFollowing = Boolean(
+      contentFollowKey && followedContentKeys?.has(contentFollowKey)
+    );
     const currentSeason = tvDetail.seasonNumber ?? tvDetail.item.seasonNumber ?? 1;
     const title = detailIsSeries ? tvDetail.item.seriesName || tvDetail.item.title : tvDetail.item.title;
 
@@ -2834,6 +2845,34 @@ export function TvReceiverScreen({
                     </button>
                   );
                 })()}
+                {detailIsSeries && onToggleFollow && contentFollowKey && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleFollow(tvDetail.item)}
+                    aria-label={
+                      isFollowing
+                        ? `Ne plus suivre ${title}`
+                        : `Suivre ${title} et recevoir les nouveautés`
+                    }
+                    title={
+                      isFollowing
+                        ? 'Notifications activées pour cette série'
+                        : 'Suivre cette série et recevoir ses nouveautés'
+                    }
+                    className={`inline-flex items-center gap-2 px-5 py-3 rounded-xl border text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                      isFollowing
+                        ? 'bg-[#FB923C] border-[#FDBA74] text-[#090B10]'
+                        : 'bg-[#171C28] border-white/15 text-[#F4F5F7] hover:border-[#FB923C]'
+                    }`}
+                  >
+                    {isFollowing ? (
+                      <BellRing className="w-4 h-4" />
+                    ) : (
+                      <Bell className="w-4 h-4" />
+                    )}
+                    <span>{isFollowing ? 'Série suivie' : 'Suivre la série'}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

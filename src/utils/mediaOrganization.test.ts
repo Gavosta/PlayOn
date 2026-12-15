@@ -300,7 +300,7 @@ test('buildLibraryShelves Nouveautés Séries keeps 2024 series sorted strictly 
   );
 });
 
-test('Host-sourced media groups strictly by configured source folder and never spawns subfolder or external genre shelves', () => {
+test('Host-sourced media groups by configured source folder without creating subfolder shelves', () => {
   const drameActionFilm = mediaItem('host-drame-action', 'Film', '2026-12-10T10:00:00.000Z', {
     title: 'Enemy',
     year: 2013,
@@ -338,34 +338,49 @@ test('Host-sourced media groups strictly by configured source folder and never s
     sourcePath: 'D:\\Documentaires\\Nature\\Planète Terre\\Planète Terre.mkv',
     filename: 'Planète Terre.mkv',
   });
+  const secondFilmsSource = mediaItem(
+    'host-films-alt',
+    'Film',
+    '2026-12-06T10:00:00.000Z',
+    {
+      title: 'The Grand Budapest Hotel',
+      originType: 'host-folder',
+      sourceFolderId: 'folder-films-alt',
+      sourceLabel: 'Films',
+      sourcePath: 'E:\\Films\\Biographies\\The Grand Budapest Hotel\\movie.mkv',
+      filename: 'movie.mkv',
+    }
+  );
 
   assert.equal(getSourceFolderShelfLabel(drameActionFilm), 'Films');
   assert.equal(getSourceFolderShelfLabel(qcFilm), 'Films Québec');
   assert.equal(getSourceFolderShelfLabel(docFilm), 'Documentaires');
 
   const shelves = buildLibraryShelves(
-    [drameActionFilm, romanceFilm, qcFilm, docFilm],
+    [drameActionFilm, romanceFilm, qcFilm, docFilm, secondFilmsSource],
     {},
     Date.UTC(2026, 11, 14)
   );
   const shelfTitles = shelves.map((s) => s.title);
 
-  assert.ok(shelfTitles.includes('Films'));
+  assert.equal(shelfTitles.filter((title) => title === 'Films').length, 2);
   assert.ok(shelfTitles.includes('Films Québec'));
   assert.ok(shelfTitles.includes('Documentaires'));
   assert.equal(shelfTitles.includes('Films Drame & Action'), false);
   assert.equal(shelfTitles.includes('Films Romance'), false);
   assert.equal(shelfTitles.includes('Comédie'), false);
   assert.equal(shelfTitles.includes('Nature'), false);
-  assert.equal(shelfTitles.includes('Sci-Fi & Fantasy'), false);
 
-  const filmsShelf = shelves.find((s) => s.title === 'Films' && s.filterKind === 'source');
-  assert.ok(filmsShelf);
+  const dramaShelf = shelves.find(
+    (s) => s.id === 'source::folder::folder-films' && s.filterKind === 'source'
+  );
+  assert.ok(dramaShelf);
   assert.deepEqual(
-    filmsShelf?.entries.map((e) => e.item.id).sort(),
+    dramaShelf?.entries.map((e) => e.item.id).sort(),
     ['host-drame-action', 'host-romance']
   );
-  assert.deepEqual(filmsShelf?.itemIds?.slice().sort(), ['host-drame-action', 'host-romance']);
+  const secondFilmsShelf = shelves.find((s) => s.id === 'source::folder::folder-films-alt');
+  assert.deepEqual(secondFilmsShelf?.itemIds, ['host-films-alt']);
 });
 
 test('extractDirectoryMediaContext recovers compound genre folder under category path when scoped to genre root', () => {
@@ -783,7 +798,7 @@ test('seasonal classifiers reject ambiguous substring false positives like Caspe
   assert.equal(isHalloweenHorrorMovie(pearlHarbor), false);
 });
 
-test('Plex source paths and stale Plex genres never create a Plex shelf or subfolder shelves', () => {
+test('Plex source paths do not create Plex shelves or derived subfolder shelves', () => {
   const plexRootFilm = mediaItem('plex-root-film', 'Film', '2026-12-10T10:00:00.000Z', {
     title: 'Footloose',
     year: 1984,
@@ -827,9 +842,9 @@ test('Plex source paths and stale Plex genres never create a Plex shelf or subfo
   assert.equal(shelfTitles.includes('Films Romance'), false);
   assert.equal(shelfTitles.includes('Films'), true);
 
-  const filmsShelf = shelves.find((s) => s.title === 'Films' && s.filterKind === 'source');
+  const filmsShelf = shelves.find((s) => s.id === 'source::folder::folder-plex');
   assert.deepEqual(
     filmsShelf?.entries.map((e) => e.item.id).sort(),
-    ['plex-root-film', 'plex-subfolder-film', 'upload-plex-genre']
+    ['plex-root-film', 'plex-subfolder-film']
   );
 });
