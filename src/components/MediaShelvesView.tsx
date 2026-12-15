@@ -843,6 +843,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
   const shuffledLibraryShelves = useMemo(
     () =>
       libraryShelves.map((shelf) =>
+        shelf.filterKind === 'source' ||
         shelf.filterKind === 'genre' ||
         shelf.filterKind === 'all-series' ||
         shelf.filterKind === 'holiday' ||

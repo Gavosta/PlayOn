@@ -5,6 +5,7 @@ import {
   buildLibraryShelves,
   extractDirectoryMediaContext,
   getPrimaryShelfGenre,
+  getSourceFolderShelfLabel,
   isHalloweenHorrorMovie,
   isHalloweenSeasonActive,
   isHolidayChristmasMovie,
@@ -293,37 +294,72 @@ test('buildLibraryShelves Nouveautés Séries keeps 2024 series sorted strictly 
   );
 });
 
-test('Host-sourced films strictly follow their Host source directory and never spawn external genre shelves', () => {
-  const terminator = mediaItem('host-terminator', 'Film', '2026-12-10T10:00:00.000Z', {
-    title: 'Terminator',
-    year: 1984,
+test('Host-sourced media groups strictly by configured source folder and never spawns subfolder or external genre shelves', () => {
+  const drameActionFilm = mediaItem('host-drame-action', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Enemy',
+    year: 2013,
     originType: 'host-folder',
     sourceFolderId: 'folder-films',
     sourceLabel: 'Films',
-    sourcePath: 'D:\\Films\\Science-Fiction\\Terminator (1984)\\Terminator.mp4',
-    filename: 'Terminator.mp4',
-    // Polluted genre from an external metadata lookup
+    sourcePath: 'D:\\Films\\Films Drame & Action\\Enemy (2013)\\Enemy.mp4',
+    filename: 'Enemy.mp4',
     genre: 'Sci-Fi & Fantasy',
   });
-  const rootFilm = mediaItem('host-root-film', 'Film', '2026-12-09T10:00:00.000Z', {
-    title: 'Avatar',
-    year: 2009,
+  const romanceFilm = mediaItem('host-romance', 'Film', '2026-12-09T10:00:00.000Z', {
+    title: 'The Vow',
+    year: 2012,
     originType: 'host-folder',
     sourceFolderId: 'folder-films',
     sourceLabel: 'Films',
-    sourcePath: 'D:\\Films\\Avatar (2009)\\Avatar.mp4',
-    filename: 'Avatar.mp4',
-    genre: 'Sci-Fi & Fantasy',
+    sourcePath: 'D:\\Films\\Films Romance\\The Vow (2012)\\The Vow.mp4',
+    filename: 'The Vow.mp4',
+  });
+  const qcFilm = mediaItem('host-qc', 'Film', '2026-12-08T10:00:00.000Z', {
+    title: 'Bon Cop Bad Cop',
+    year: 2006,
+    originType: 'host-folder',
+    sourceFolderId: 'folder-qc',
+    sourceLabel: 'Films Québec',
+    sourcePath: 'D:\\Films Québec\\Comédie\\Bon Cop Bad Cop (2006)\\Bon Cop Bad Cop.mp4',
+    filename: 'Bon Cop Bad Cop.mp4',
+  });
+  const docFilm = mediaItem('host-doc', 'Documentaire', '2026-12-07T10:00:00.000Z', {
+    title: 'Planète Terre',
+    year: 2020,
+    originType: 'host-folder',
+    sourceFolderId: 'folder-docs',
+    sourceLabel: 'Documentaires',
+    sourcePath: 'D:\\Documentaires\\Nature\\Planète Terre\\Planète Terre.mkv',
+    filename: 'Planète Terre.mkv',
   });
 
-  assert.equal(getPrimaryShelfGenre(terminator), 'Science-Fiction');
-  assert.equal(getPrimaryShelfGenre(rootFilm), '');
+  assert.equal(getSourceFolderShelfLabel(drameActionFilm), 'Films');
+  assert.equal(getSourceFolderShelfLabel(qcFilm), 'Films Québec');
+  assert.equal(getSourceFolderShelfLabel(docFilm), 'Documentaires');
 
-  const shelves = buildLibraryShelves([terminator, rootFilm], {}, Date.UTC(2026, 11, 14));
+  const shelves = buildLibraryShelves(
+    [drameActionFilm, romanceFilm, qcFilm, docFilm],
+    {},
+    Date.UTC(2026, 11, 14)
+  );
   const shelfTitles = shelves.map((s) => s.title);
 
-  assert.ok(shelfTitles.includes('Science-Fiction'));
-  assert.ok(!shelfTitles.includes('Sci-Fi & Fantasy'));
+  assert.ok(shelfTitles.includes('Films'));
+  assert.ok(shelfTitles.includes('Films Québec'));
+  assert.ok(shelfTitles.includes('Documentaires'));
+  assert.equal(shelfTitles.includes('Films Drame & Action'), false);
+  assert.equal(shelfTitles.includes('Films Romance'), false);
+  assert.equal(shelfTitles.includes('Comédie'), false);
+  assert.equal(shelfTitles.includes('Nature'), false);
+  assert.equal(shelfTitles.includes('Sci-Fi & Fantasy'), false);
+
+  const filmsShelf = shelves.find((s) => s.title === 'Films' && s.filterKind === 'source');
+  assert.ok(filmsShelf);
+  assert.deepEqual(
+    filmsShelf?.entries.map((e) => e.item.id).sort(),
+    ['host-drame-action', 'host-romance']
+  );
+  assert.deepEqual(filmsShelf?.itemIds?.slice().sort(), ['host-drame-action', 'host-romance']);
 });
 
 test('extractDirectoryMediaContext recovers compound genre folder under category path when scoped to genre root', () => {
@@ -741,7 +777,7 @@ test('seasonal classifiers reject ambiguous substring false positives like Caspe
   assert.equal(isHalloweenHorrorMovie(pearlHarbor), false);
 });
 
-test('Plex source paths and stale Plex genres never create a Plex shelf and keep real subfolder shelves visible', () => {
+test('Plex source paths and stale Plex genres never create a Plex shelf or subfolder shelves', () => {
   const plexRootFilm = mediaItem('plex-root-film', 'Film', '2026-12-10T10:00:00.000Z', {
     title: 'Footloose',
     year: 1984,
@@ -758,7 +794,7 @@ test('Plex source paths and stale Plex genres never create a Plex shelf and keep
     originType: 'host-folder',
     sourceFolderId: 'folder-plex',
     sourceLabel: 'Plex',
-    sourcePath: 'D:\\Plex\\Films Québec\\Bon Cop Bad Cop (2006)\\Bon Cop Bad Cop.mkv',
+    sourcePath: 'D:\\Plex\\Films Romance\\Bon Cop Bad Cop (2006)\\Bon Cop Bad Cop.mkv',
     filename: 'Bon Cop Bad Cop.mkv',
   });
   const staleUploadPlex = mediaItem('upload-plex-genre', 'Film', '2026-12-08T10:00:00.000Z', {
@@ -768,8 +804,9 @@ test('Plex source paths and stale Plex genres never create a Plex shelf and keep
     genre: 'Plex Media',
   });
 
+  assert.equal(getSourceFolderShelfLabel(plexRootFilm), '');
+  assert.equal(getSourceFolderShelfLabel(plexSubfolderFilm), '');
   assert.equal(getPrimaryShelfGenre(plexRootFilm), '');
-  assert.equal(getPrimaryShelfGenre(plexSubfolderFilm), 'Films Québec');
   assert.equal(getPrimaryShelfGenre(staleUploadPlex), '');
 
   const shelves = buildLibraryShelves(
@@ -781,6 +818,12 @@ test('Plex source paths and stale Plex genres never create a Plex shelf and keep
 
   assert.equal(shelfTitles.includes('Plex'), false);
   assert.equal(shelfTitles.includes('Plex Media'), false);
+  assert.equal(shelfTitles.includes('Films Romance'), false);
   assert.equal(shelfTitles.includes('Films'), true);
-  assert.equal(shelfTitles.includes('Films Québec'), true);
+
+  const filmsShelf = shelves.find((s) => s.title === 'Films' && s.filterKind === 'source');
+  assert.deepEqual(
+    filmsShelf?.entries.map((e) => e.item.id).sort(),
+    ['plex-root-film', 'plex-subfolder-film', 'upload-plex-genre']
+  );
 });

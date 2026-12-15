@@ -2063,17 +2063,8 @@ export default function App() {
       if (!catOk) return false;
 
       if (selectedShelf) {
-        if (
-          selectedShelf.filterKind === 'recent-films' ||
-          selectedShelf.filterKind === 'recent-series' ||
-          selectedShelf.filterKind === 'recent-seasons' ||
-          selectedShelf.filterKind === 'all-series' ||
-          selectedShelf.filterKind === 'holiday' ||
-          selectedShelf.filterKind === 'remembrance' ||
-          selectedShelf.filterKind === 'valentine' ||
-          selectedShelf.filterKind === 'halloween'
-        ) {
-          if (!selectedShelfItemIdSet?.has(item.id)) return false;
+        if (selectedShelfItemIdSet) {
+          if (!selectedShelfItemIdSet.has(item.id)) return false;
         } else {
           const itemCat = isSeries ? 'Séries' : item.category || 'Film';
           if (itemCat !== selectedShelf.category) return false;
@@ -2218,6 +2209,7 @@ export default function App() {
           return Date.parse(b.item.createdAt || '') - Date.parse(a.item.createdAt || '');
         });
       if (
+        selectedShelf.filterKind === 'source' ||
         selectedShelf.filterKind === 'genre' ||
         selectedShelf.filterKind === 'all-series' ||
         selectedShelf.filterKind === 'holiday' ||

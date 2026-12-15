@@ -737,16 +737,25 @@ function readCatalog(): MediaItem[] {
       .map((item) => {
         const originType: MediaItem['originType'] =
           item.originType || (item.sourcePath ? 'host-folder' : 'upload');
+        const isHost = isHostFolderItem({ ...item, originType });
+        const matchedFolder = isHost
+          ? findMatchingHostFolder(item.sourcePath, item.sourceFolderId, hostFolders)
+          : undefined;
+        const sourceFolderId = matchedFolder?.id || item.sourceFolderId;
         const sourceLabel =
+          matchedFolder?.label ||
           item.sourceLabel ||
           (item.sourcePath
             ? path.basename(path.dirname(item.sourcePath)) || 'Dossier hôte'
             : 'Import manuel');
+        if (sourceFolderId !== item.sourceFolderId || sourceLabel !== item.sourceLabel) {
+          modified = true;
+        }
         let nextCategory = item.category;
         let nextGenre: string | undefined = item.genre;
-        if (isHostFolderItem({ ...item, originType })) {
+        if (isHost) {
           const hostClass = resolveHostFolderClassification(
-            { ...item, sourceLabel },
+            { ...item, sourceFolderId, sourceLabel },
             hostFolders
           );
           if (hostClass.category !== item.category || (hostClass.genre || undefined) !== (item.genre || undefined)) {
@@ -783,6 +792,7 @@ function readCatalog(): MediaItem[] {
           genre: nextGenre || undefined,
           mediaKind: item.mediaKind || 'video',
           originType,
+          sourceFolderId,
           sourceLabel,
         };
       });
@@ -2710,9 +2720,15 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
       );
       if (existingMatch) {
         let itemUpdated = false;
-        if (!existingMatch.sourceFolderId || !existingMatch.sourceLabel || !existingMatch.originType) {
-          existingMatch.sourceFolderId = folder.id;
-          existingMatch.sourceLabel = folder.label;
+        const preferredFolder =
+          findMatchingHostFolder(fullFilePath, existingMatch.sourceFolderId, folders) || folder;
+        if (
+          existingMatch.sourceFolderId !== preferredFolder.id ||
+          existingMatch.sourceLabel !== preferredFolder.label ||
+          existingMatch.originType !== 'host-folder'
+        ) {
+          existingMatch.sourceFolderId = preferredFolder.id;
+          existingMatch.sourceLabel = preferredFolder.label;
           existingMatch.originType = 'host-folder';
           itemUpdated = true;
         }

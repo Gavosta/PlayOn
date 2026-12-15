@@ -172,6 +172,13 @@ const GENERIC_ROOT_CONTAINERS = new Set([
   'plex media server',
 ]);
 
+const GENERIC_SOURCE_LABELS = new Set([
+  'dossier hote',
+  'import manuel',
+  'nouveau dossier',
+  'new folder',
+]);
+
 const WRAPPER_DIR_REGEX =
   /^(?:season|saison|series|s|disc|disque|cd|part|partie|volume|vol)\s*\d+$|^(?:extras?|bonus|featurettes?|samples?|subs?|subtitles?|sous[-_\s]?titres?|video_ts|bdmv|stream|audio|tracks?|trailers?|bande[-_\s]?annonce|2160p|1080p|720p|480p|4k|uhd|hdr|vf|vostfr|multi)$/i;
 
@@ -1631,6 +1638,7 @@ export interface LibraryShelf {
     | 'remembrance'
     | 'valentine'
     | 'halloween'
+    | 'source'
     | 'genre';
   itemIds?: string[];
   entries: LibraryShelfEntry[];
@@ -2071,6 +2079,26 @@ export function isHalloweenHorrorMovie(
   }
 
   return false;
+}
+
+export function getSourceFolderShelfLabel(
+  item: Pick<
+    MediaItem,
+    'originType' | 'sourcePath' | 'sourceFolderId' | 'sourceLabel' | 'isSample'
+  >
+): string {
+  if (!isHostFolderItem(item)) return '';
+  const raw = (item.sourceLabel || '').trim();
+  if (!raw) return '';
+  const norm = normalizeDirectoryToken(raw);
+  if (
+    !norm ||
+    GENERIC_ROOT_CONTAINERS.has(norm) ||
+    GENERIC_SOURCE_LABELS.has(norm)
+  ) {
+    return '';
+  }
+  return raw;
 }
 
 export function getPrimaryShelfGenre(
@@ -2803,8 +2831,10 @@ export function buildLibraryShelves(
     string,
     {
       id: string;
+      title: string;
       category: MediaCategory;
       genre: string;
+      filterKind: 'source' | 'genre';
       rawItems: MediaItem[];
     }
   >();
@@ -2812,35 +2842,87 @@ export function buildLibraryShelves(
   for (const item of catalog) {
     if (isSeriesCatalogEntry(item)) continue;
     const category: MediaCategory = item.category || 'Film';
-    const genre = getPrimaryShelfGenre(item);
+    const categoryLabel = SHELF_CATEGORY_LABELS[category] || category;
+    const hostItem = isHostFolderItem(item);
+
+    let shelfTitle = '';
+    let bucketGenre = '';
+    let bucketFilterKind: 'source' | 'genre' = 'source';
+    let id = '';
+
+    if (hostItem) {
+      const sourceLabel = getSourceFolderShelfLabel(item);
+      shelfTitle = sourceLabel || categoryLabel;
+      const normTitle = normalizeDirectoryToken(shelfTitle);
+      bucketGenre = normTitle === normalizeDirectoryToken(categoryLabel) ? '' : shelfTitle;
+      id = `source::${normTitle || category}`;
+    } else {
+      const genre = getPrimaryShelfGenre(item);
+      if (
+        hasSeasonalHolidayShelf &&
+        genre &&
+        HOLIDAY_GENRE_REGEX.test(normalizeHolidaySearchText(genre)) &&
+        isHolidayChristmasMovie(item)
+      ) {
+        continue;
+      }
+      if (
+        hasSeasonalValentineShelf &&
+        genre &&
+        /\b(saint valentin|st valentin|valentine|valentines)\b/.test(normalizeHolidaySearchText(genre)) &&
+        isValentineLoveMovie(item)
+      ) {
+        continue;
+      }
+      if (
+        hasSeasonalHalloweenShelf &&
+        genre &&
+        /\bhalloween\b/.test(normalizeHolidaySearchText(genre)) &&
+        isHalloweenHorrorMovie(item)
+      ) {
+        continue;
+      }
+      shelfTitle = genre || categoryLabel;
+      bucketGenre = genre;
+      bucketFilterKind = genre ? 'genre' : 'source';
+      id = genre ? `${category}::${genre}` : `source::${normalizeDirectoryToken(categoryLabel) || category}`;
+    }
+
     if (
+      hostItem &&
       hasSeasonalHolidayShelf &&
-      genre &&
-      HOLIDAY_GENRE_REGEX.test(normalizeHolidaySearchText(genre)) &&
+      HOLIDAY_GENRE_REGEX.test(normalizeHolidaySearchText(shelfTitle)) &&
       isHolidayChristmasMovie(item)
     ) {
       continue;
     }
     if (
+      hostItem &&
       hasSeasonalValentineShelf &&
-      genre &&
-      /\b(saint valentin|st valentin|valentine|valentines)\b/.test(normalizeHolidaySearchText(genre)) &&
+      /\b(saint valentin|st valentin|valentine|valentines)\b/.test(normalizeHolidaySearchText(shelfTitle)) &&
       isValentineLoveMovie(item)
     ) {
       continue;
     }
     if (
+      hostItem &&
       hasSeasonalHalloweenShelf &&
-      genre &&
-      /\bhalloween\b/.test(normalizeHolidaySearchText(genre)) &&
+      /\bhalloween\b/.test(normalizeHolidaySearchText(shelfTitle)) &&
       isHalloweenHorrorMovie(item)
     ) {
       continue;
     }
-    const id = `${category}::${genre || '_base_'}`;
+
     let bucket = buckets.get(id);
     if (!bucket) {
-      bucket = { id, category, genre, rawItems: [] };
+      bucket = {
+        id,
+        title: shelfTitle,
+        category,
+        genre: bucketGenre,
+        filterKind: bucketFilterKind,
+        rawItems: [],
+      };
       buckets.set(id, bucket);
     }
     bucket.rawItems.push(item);
@@ -2890,15 +2972,13 @@ export function buildLibraryShelves(
 
     if (entries.length === 0) continue;
 
-    const categoryLabel = SHELF_CATEGORY_LABELS[bucket.category] || bucket.category;
-    const title = bucket.genre || categoryLabel;
-
     shelves.push({
       id: bucket.id,
-      title,
+      title: bucket.title,
       category: bucket.category,
       genre: bucket.genre,
-      filterKind: 'genre',
+      filterKind: bucket.filterKind,
+      itemIds: bucket.rawItems.map((item) => item.id),
       entries,
       latestAddedAtMs: entries[0]?.addedAtMs || 0,
     });

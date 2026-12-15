@@ -78,7 +78,7 @@ import {
 import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
 import { resolveAdjacentMediaItems } from '../utils/playerQueue';
-import { isFireTvUserAgent, isPrematurePlaybackStop } from '../utils/tvPlaybackStrategy';
+import { isAmazonFireTvApp, isPrematurePlaybackStop } from '../utils/tvPlaybackStrategy';
 
 type AirPlayVideoElement = HTMLMediaElement & {
   webkitShowPlaybackTargetPicker?: () => void;
@@ -180,9 +180,15 @@ function detectClientCodecCaps(): ClientCodecCaps {
     };
   }
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const nativePlatform =
+    typeof window !== 'undefined'
+      ? (
+          window as Window & { PlayOnNative?: { getPlatform?: () => string } }
+        ).PlayOnNative?.getPlatform?.() || null
+      : null;
   const isNativeWebView =
     /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(ua);
-  const isFireTvDevice = isFireTvUserAgent(ua);
+  const isFireTvDevice = isAmazonFireTvApp({ userAgent: ua, nativePlatform });
   const isAndroidOrFireTv =
     isFireTvDevice || /PlayOnAndroid|Android/i.test(ua);
   const isAppleTouchMac =
@@ -424,6 +430,7 @@ export function VideoPlayerModal({
   const prematureEofRetriesRef = useRef(0);
 
   const clientCaps = useMemo(() => detectClientCodecCaps(), []);
+  const isFireTvApp = clientCaps.isFireTvDevice;
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
@@ -2511,14 +2518,14 @@ export function VideoPlayerModal({
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         handleSkipBy(SKIP_SECONDS);
-      } else if (e.key.toLowerCase() === 'f') {
+      } else if (!isFireTvApp && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         handleFullscreen();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [media, isMiniMode, handleClosePlayer, togglePlay, handleSkipBy, handleFullscreen]);
+  }, [media, isMiniMode, isFireTvApp, handleClosePlayer, togglePlay, handleSkipBy, handleFullscreen]);
 
   const triggerQualityFallback = useCallback(
     (kind: 'video' | 'audio', reasonLabel?: string) => {
@@ -4639,7 +4646,7 @@ export function VideoPlayerModal({
         )}
 
         {/* Center Play indicator when paused */}
-        {!isPlaying && !playbackError && !ticketLoading && (
+        {!isFireTvApp && !isPlaying && !playbackError && !ticketLoading && (
           <button
             type="button"
             onClick={togglePlay}
@@ -4741,7 +4748,7 @@ export function VideoPlayerModal({
                 </button>
               )}
 
-              {canCastTv && (
+              {canCastTv && !isFireTvApp && (
                 <button
                   type="button"
                   onClick={() => {
@@ -5148,7 +5155,7 @@ export function VideoPlayerModal({
             )}
 
             {/* Cast / Fire TV Drawer */}
-            {canCastTv && drawerTab === 'cast' && (
+            {canCastTv && !isFireTvApp && drawerTab === 'cast' && (
               <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-sm font-medium text-[#F4F5F7]">
@@ -5346,33 +5353,39 @@ export function VideoPlayerModal({
             </div>
 
             {/* Bottom Transport Bar: Volume · (-10s · Play/Pause · +10s · Stop) · Fullscreen */}
-            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+            <div
+              className={`flex flex-wrap items-center gap-2 sm:gap-4 ${
+                isFireTvApp ? 'justify-center' : 'justify-between'
+              }`}
+            >
               {/* Left: Volume */}
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  aria-label={muted ? 'Activer le son' : 'Couper le son'}
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
-                >
-                  {muted || volume === 0 ? (
-                    <VolumeX className="w-4 h-4" />
-                  ) : (
-                    <Volume2 className="w-4 h-4" />
-                  )}
-                </button>
-                <input
-                  name="player-volume"
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={muted ? 0 : volume}
-                  onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                  aria-label="Volume"
-                  className="w-16 sm:w-20 accent-[#FB923C] cursor-pointer h-1"
-                />
-              </div>
+              {!isFireTvApp && (
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    aria-label={muted ? 'Activer le son' : 'Couper le son'}
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX className="w-4 h-4" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" />
+                    )}
+                  </button>
+                  <input
+                    name="player-volume"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                    aria-label="Volume"
+                    className="w-16 sm:w-20 accent-[#FB923C] cursor-pointer h-1"
+                  />
+                </div>
+              )}
 
               {/* Center: Revenir, Reculer (-10s), Pause/Play, Avancer (+10s), Suivant, Stop */}
               <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2.5">
@@ -5464,30 +5477,32 @@ export function VideoPlayerModal({
               </div>
 
               {/* Right: Mini-window + Fullscreen */}
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={enterFloatingMode}
-                  title="Ouvrir la vidéo dans une fenêtre flottante hors de PlayOn"
-                  aria-label="Ouvrir la vidéo dans une fenêtre flottante hors de PlayOn"
-                  className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#FB923C] hover:bg-white/15 cursor-pointer"
-                >
-                  <PictureInPicture2 className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleFullscreen}
-                  title={isNativeFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
-                  aria-label={isNativeFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
-                  className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
-                >
-                  {isNativeFullscreen ? (
-                    <Minimize2 className="w-4 h-4" />
-                  ) : (
-                    <Maximize2 className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
+              {!isFireTvApp && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={enterFloatingMode}
+                    title="Ouvrir la vidéo dans une fenêtre flottante hors de PlayOn"
+                    aria-label="Ouvrir la vidéo dans une fenêtre flottante hors de PlayOn"
+                    className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#FB923C] hover:bg-white/15 cursor-pointer"
+                  >
+                    <PictureInPicture2 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleFullscreen}
+                    title={isNativeFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+                    aria-label={isNativeFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+                    className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
+                  >
+                    {isNativeFullscreen ? (
+                      <Minimize2 className="w-4 h-4" />
+                    ) : (
+                      <Maximize2 className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
 
             {disableHistory && (

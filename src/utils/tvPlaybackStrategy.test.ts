@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildTvCompatibleStreamParams,
+  isAmazonFireTvApp,
   isAppleWebKitUserAgent,
   isFireTvUserAgent,
   isPrematurePlaybackStop,
@@ -9,13 +10,35 @@ import {
 } from './tvPlaybackStrategy.ts';
 
 describe('Fire TV playback strategy', () => {
-  it('detects Fire TV APK, AFT hardware models, and Silk UAs', () => {
+  it('detects Fire TV APK, AFT hardware models, Fire Stick, and Silk UAs', () => {
     assert.equal(
       isFireTvUserAgent('Mozilla/5.0 (Linux; Android 9; AFTMM) AppleWebKit/537.36 PlayOnFireTV/1.1.160'),
       true
     );
     assert.equal(isFireTvUserAgent('Mozilla/5.0 (Linux; Android 11; AFTT) Silk/120.0'), true);
+    assert.equal(isFireTvUserAgent('Mozilla/5.0 (Linux; Android 11; Fire Stick) AppleWebKit/537.36'), true);
     assert.equal(isFireTvUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0'), false);
+    assert.equal(
+      isAmazonFireTvApp({
+        userAgent: 'Mozilla/5.0 (Linux; Android 11; WebView)',
+        nativePlatform: 'firetv',
+      }),
+      true
+    );
+    assert.equal(
+      isAmazonFireTvApp({
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) PlayOnAndroid/1.1.171',
+        nativePlatform: 'android',
+      }),
+      false
+    );
+    assert.equal(
+      isAmazonFireTvApp({
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0',
+        nativePlatform: 'windows',
+      }),
+      false
+    );
   });
 
   it('restricts native <video> HLS transport strictly to Apple WebKit', () => {

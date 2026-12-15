@@ -11,7 +11,16 @@ export interface TvClientCaps {
 }
 
 export function isFireTvUserAgent(ua: string): boolean {
-  return /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Silk|Fire TV/i.test(ua || '');
+  return /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Silk|Fire\s*TV|Fire\s*Stick|FireOS/i.test(ua || '');
+}
+
+export function isAmazonFireTvApp(opts?: {
+  userAgent?: string;
+  nativePlatform?: string | null;
+}): boolean {
+  const platform = (opts?.nativePlatform || '').trim().toLowerCase();
+  if (platform === 'firetv') return true;
+  return isFireTvUserAgent(opts?.userAgent || '');
 }
 
 export function isAppleWebKitUserAgent(ua: string, maxTouchPoints = 0): boolean {
