@@ -23,6 +23,10 @@ describe('Windows Player package', () => {
     assert.match(playerSource, /\/api\/stream\//);
     assert.match(playerSource, /System\.Web\.Script\.Serialization/);
     assert.match(playerSource, /NativeLogin\(/);
+    assert.match(playerSource, /request\.Headers\[HttpRequestHeader\.Authorization\] = "Bearer " \+ authToken/);
+    assert.match(playerSource, /authToken = ReadJsonString\(data, "token"\)/);
+    assert.match(playerSource, /string serverError = ReadJsonString\(data, "error"\)/);
+    assert.match(playerSource, /login\.AcceptButton = loginButton/);
     assert.match(playerSource, /WpfMediaElement/);
     assert.match(playerSource, /new ElementHost\(\)/);
     assert.match(playerSource, /LaunchNativeMediaPlayer\(streamUrl, item\.title\)/);

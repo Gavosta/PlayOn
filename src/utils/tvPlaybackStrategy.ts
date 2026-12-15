@@ -85,6 +85,14 @@ export function isTouchTabletOrMobileClient(opts?: {
 
 export type TvStreamTransportMode = 'apple-native-hls' | 'mse-hls' | 'direct';
 
+export function shouldForceSafeVideoTranscode(opts: {
+  safeMode: boolean;
+  isNativeAndroidWebView: boolean;
+  isVideo: boolean;
+}): boolean {
+  return opts.safeMode || (opts.isNativeAndroidWebView && opts.isVideo);
+}
+
 /**
  * Selects the optimal playback transport:
  * - Apple WebKit (iPad / iPhone / Safari) uses native `<video src=".../hls/index.m3u8">`

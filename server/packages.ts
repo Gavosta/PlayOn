@@ -2922,6 +2922,7 @@ namespace PlayOnPlayer
     {
         private readonly string baseUrl;
         private readonly CookieContainer cookies = new CookieContainer();
+        private string authToken = "";
         private readonly TextBox searchBox;
         private readonly ListView mediaList;
         private readonly StatusStrip statusStrip;
@@ -3019,6 +3020,8 @@ namespace PlayOnPlayer
             request.CookieContainer = cookies;
             request.Accept = "application/json";
             request.UserAgent = "PlayOnNativeWindows/${RELEASE_VERSION}";
+            if (!string.IsNullOrEmpty(authToken))
+                request.Headers[HttpRequestHeader.Authorization] = "Bearer " + authToken;
             return request;
         }
 
@@ -3077,18 +3080,22 @@ namespace PlayOnPlayer
                     }
                     else
                     {
-                        BeginInvoke((Action)(() => statusLabel.Text = "Erreur de connexion au serveur"));
+                        string detail = response != null
+                            ? "HTTP " + (int)response.StatusCode + " — " + response.StatusDescription
+                            : ex.Message;
+                        BeginInvoke((Action)(() => statusLabel.Text = "Erreur de connexion : " + detail));
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    BeginInvoke((Action)(() => statusLabel.Text = "Impossible de charger le catalogue"));
+                    BeginInvoke((Action)(() => statusLabel.Text = "Impossible de charger le catalogue : " + ex.Message));
                 }
             });
         }
 
         private static string ReadJsonString(Dictionary<string, object> item, string key)
         {
+            if (item == null) return "";
             object value;
             return item.TryGetValue(key, out value) && value != null ? Convert.ToString(value) : "";
         }
@@ -3113,14 +3120,15 @@ namespace PlayOnPlayer
                 loginButton.ForeColor = Color.FromArgb(9, 11, 16);
                 loginButton.FlatStyle = FlatStyle.Flat;
                 loginButton.Click += (s, e) => {
-                    if (NativeLogin(identifier.Text, password.Text))
+                    string loginError;
+                    if (NativeLogin(identifier.Text, password.Text, out loginError))
                     {
                         login.DialogResult = DialogResult.OK;
                         login.Close();
                     }
                     else
                     {
-                        MessageBox.Show(this, "Nom ou mot de passe incorrect.", "PlayOn", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        MessageBox.Show(login, loginError, "Connexion PlayOn", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                 };
                 login.Controls.Add(new Label { Text = "Nom d'utilisateur", Location = new Point(24, 16), AutoSize = true });
@@ -3128,12 +3136,17 @@ namespace PlayOnPlayer
                 login.Controls.Add(new Label { Text = "Mot de passe", Location = new Point(24, 70), AutoSize = true });
                 login.Controls.Add(password);
                 login.Controls.Add(loginButton);
-                if (login.ShowDialog(this) == DialogResult.OK) LoadCatalogAsync();
+                login.AcceptButton = loginButton;
+                if (login.ShowDialog(this) == DialogResult.OK)
+                    LoadCatalogAsync();
+                else
+                    statusLabel.Text = "Connexion annulee. Verifiez l'adresse du serveur puis reessayez.";
             }
         }
 
-        private bool NativeLogin(string identifier, string password)
+        private bool NativeLogin(string identifier, string password, out string error)
         {
+            error = "Saisissez votre identifiant et votre mot de passe.";
             if (string.IsNullOrEmpty(identifier) || string.IsNullOrEmpty(password)) return false;
             try
             {
@@ -3149,9 +3162,49 @@ namespace PlayOnPlayer
                 using (var requestStream = request.GetRequestStream())
                     requestStream.Write(bytes, 0, bytes.Length);
                 using (var response = (HttpWebResponse)request.GetResponse())
-                    return (int)response.StatusCode >= 200 && (int)response.StatusCode < 300;
+                using (var responseStream = response.GetResponseStream())
+                using (var reader = new StreamReader(responseStream))
+                {
+                    string json = reader.ReadToEnd();
+                    var data = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                    authToken = ReadJsonString(data, "token");
+                    if (string.IsNullOrEmpty(authToken))
+                    {
+                        error = "Le serveur a accepte la connexion mais n'a pas fourni de jeton. Reessayez.";
+                        return false;
+                    }
+                    return true;
+                }
             }
-            catch { return false; }
+            catch (WebException ex)
+            {
+                var response = ex.Response as HttpWebResponse;
+                if (response != null)
+                {
+                    string json = "";
+                    var responseStream = response.GetResponseStream();
+                    if (responseStream != null)
+                    {
+                        using (var reader = new StreamReader(responseStream))
+                            json = reader.ReadToEnd();
+                    }
+                    var data = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                    string serverError = ReadJsonString(data, "error");
+                    error = !string.IsNullOrEmpty(serverError)
+                        ? serverError
+                        : "Connexion refusee par le serveur (HTTP " + (int)response.StatusCode + ").";
+                }
+                else
+                {
+                    error = "Impossible de joindre le serveur : " + ex.Message;
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                error = "Erreur pendant la connexion : " + ex.Message;
+                return false;
+            }
         }
 
         private void FilterCatalog(string query)

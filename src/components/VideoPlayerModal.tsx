@@ -85,6 +85,7 @@ import {
   isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
+  shouldForceSafeVideoTranscode,
 } from '../utils/tvPlaybackStrategy';
 import {
   isMseHlsSupported,
@@ -2731,7 +2732,15 @@ export function VideoPlayerModal({
   if (audioTrackIndex > 0) streamParams.set('atrack', String(audioTrackIndex));
   if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
   if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
-  if (safeMode) streamParams.set('safe', '1');
+  if (
+    shouldForceSafeVideoTranscode({
+      safeMode,
+      isNativeAndroidWebView,
+      isVideo: media?.mediaKind !== 'audio',
+    })
+  ) {
+    streamParams.set('safe', '1');
+  }
   if (
     clientCaps.isFireTvDevice ||
     clientCaps.isTouchClient ||

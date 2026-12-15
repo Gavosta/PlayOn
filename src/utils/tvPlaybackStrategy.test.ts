@@ -10,10 +10,30 @@ import {
   isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
+  shouldForceSafeVideoTranscode,
   shouldUseNativeHlsTransport,
 } from './tvPlaybackStrategy.ts';
 
 describe('Fire TV playback strategy', () => {
+  it('forces safe transcoding for native Android video while leaving audio unchanged', () => {
+    assert.equal(
+      shouldForceSafeVideoTranscode({
+        safeMode: false,
+        isNativeAndroidWebView: true,
+        isVideo: true,
+      }),
+      true
+    );
+    assert.equal(
+      shouldForceSafeVideoTranscode({
+        safeMode: false,
+        isNativeAndroidWebView: true,
+        isVideo: false,
+      }),
+      false
+    );
+  });
+
   it('detects Fire TV APK, AFT hardware models, Fire Stick, and Silk UAs', () => {
     assert.equal(
       isFireTvUserAgent('Mozilla/5.0 (Linux; Android 9; AFTMM) AppleWebKit/537.36 PlayOnFireTV/1.1.160'),
