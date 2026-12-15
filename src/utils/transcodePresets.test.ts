@@ -4,6 +4,7 @@ import {
   DEFAULT_VIDEO_CLIENT_QUALITY,
   getVideoQualityPreset,
   resolveInitialMediaQuality,
+  resolveInitialTranscodedMediaQuality,
   resolveInitialVideoQuality,
   resolveServerStreamVideoQuality,
 } from './transcodePresets.ts';
@@ -79,6 +80,31 @@ describe('default playback video quality (1080p 12 Mbps)', () => {
         preferredAudioQuality: 'audio-lossless',
       }),
       'audio-lossless'
+    );
+  });
+
+  it('prevents saved Original video quality from bypassing the default transcode', () => {
+    assert.equal(
+      resolveInitialTranscodedMediaQuality({
+        mediaKind: 'video',
+        preferredVideoQuality: 'original',
+      }),
+      '1080p-medium'
+    );
+    assert.equal(
+      resolveInitialTranscodedMediaQuality({
+        mediaKind: 'video',
+        preferredVideoQuality: 'original',
+        settings: { allowedVideoQualities: ['720p', '480p'] },
+      }),
+      '720p'
+    );
+    assert.equal(
+      resolveInitialTranscodedMediaQuality({
+        mediaKind: 'audio',
+        preferredAudioQuality: 'original',
+      }),
+      'original'
     );
   });
 

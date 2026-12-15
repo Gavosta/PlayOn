@@ -179,5 +179,29 @@ describe('Amazon Fire TV Stick APK package', () => {
   });
 });
 
+describe('Android native video playback package', () => {
+  it('bundles ExoPlayer and validates native playback stream URLs', () => {
+    const built = buildPackageDetails({
+      target: 'android-apk',
+      serverUrl: 'https://playon.example',
+      lanUrl: 'http://192.168.1.25:3000',
+      externalUrl: 'https://playon.example',
+      serverName: 'PlayOn',
+    });
+
+    const gradle = built.entries.find((entry) => entry.name.endsWith('/app/build.gradle.kts'))?.content;
+    const activity = built.entries.find((entry) => entry.name.endsWith('/MainActivity.kt'))?.content;
+
+    assert.ok(gradle);
+    assert.ok(activity);
+    assert.match(gradle, /androidx\.media3:media3-exoplayer:1\.8\.0/);
+    assert.match(gradle, /androidx\.media3:media3-ui:1\.8\.0/);
+    assert.match(activity, /fun playWithExoPlayer\(/);
+    assert.match(activity, /isTrustedMediaStreamUrl\(url\)/);
+    assert.match(activity, /ExoPlayer\.Builder\(this\)\.build\(\)/);
+    assert.match(activity, /PlayerView\(this\)/);
+    assert.match(activity, /playon-exoplayer-event/);
+  });
+});
 
 

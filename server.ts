@@ -8964,6 +8964,8 @@ async function startServer() {
       : 'original';
 
     const isOfflineDownload = req.query.download === '1';
+    const forceClientTranscode =
+      req.query.transcode === '1' && item.mediaKind !== 'audio' && !isOfflineDownload;
     const canCallerChangeTranscode = caller ? hasClientPermission(caller, 'canChangeTranscode') : true;
     const requestedQuality: TranscodeQuality =
       item.mediaKind !== 'audio' && !isOfflineDownload
@@ -9026,7 +9028,8 @@ async function startServer() {
         Math.max(item.width, item.height) <= getVideoQualityPreset(requestedQuality).maxWidth);
     const forceDirect =
       isOfflineDownload ||
-      (req.query.direct === '1' &&
+      (!forceClientTranscode &&
+        req.query.direct === '1' &&
         directQualityAllowsSource &&
         audioTrackIndex === 0 &&
         requestedAudioLayout === 'auto' &&
@@ -9047,7 +9050,8 @@ async function startServer() {
 
     const shouldTranscode =
       !forceDirect &&
-      (forceSafeCpu ||
+      (forceClientTranscode ||
+        forceSafeCpu ||
         requestedQuality !== 'original' ||
         requestedVideoCodec !== 'auto' ||
         requestedAudioCodec !== 'auto' ||

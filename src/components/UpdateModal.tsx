@@ -117,6 +117,45 @@ export function UpdateModal({
     }
   }, [open, onRefreshCheck]);
 
+  useEffect(() => {
+    if (!open) return;
+
+    const { body, documentElement } = document;
+    const scrollX = window.scrollX;
+    const scrollY = window.scrollY;
+    const previousStyles = {
+      htmlOverflow: documentElement.style.overflow,
+      htmlScrollBehavior: documentElement.style.scrollBehavior,
+      bodyOverflow: body.style.overflow,
+      bodyPosition: body.style.position,
+      bodyTop: body.style.top,
+      bodyLeft: body.style.left,
+      bodyRight: body.style.right,
+      bodyWidth: body.style.width,
+    };
+
+    documentElement.style.overflow = 'hidden';
+    documentElement.style.scrollBehavior = 'auto';
+    body.style.overflow = 'hidden';
+    body.style.position = 'fixed';
+    body.style.top = `-${scrollY}px`;
+    body.style.left = `-${scrollX}px`;
+    body.style.right = '0';
+    body.style.width = '100%';
+
+    return () => {
+      documentElement.style.overflow = previousStyles.htmlOverflow;
+      documentElement.style.scrollBehavior = previousStyles.htmlScrollBehavior;
+      body.style.overflow = previousStyles.bodyOverflow;
+      body.style.position = previousStyles.bodyPosition;
+      body.style.top = previousStyles.bodyTop;
+      body.style.left = previousStyles.bodyLeft;
+      body.style.right = previousStyles.bodyRight;
+      body.style.width = previousStyles.bodyWidth;
+      window.scrollTo(scrollX, scrollY);
+    };
+  }, [open]);
+
   if (!open) return null;
 
   const nativeBridge =
@@ -786,12 +825,12 @@ export function UpdateModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-hidden overscroll-none"
       role="dialog"
       aria-modal="true"
       aria-label="Mises à jour directes PlayOn"
     >
-      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto playon-scroll bg-[#11151E] border border-white/10 rounded-2xl my-auto shadow-2xl">
+      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-contain playon-scroll bg-[#11151E] border border-white/10 rounded-2xl my-auto shadow-2xl">
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5">
             {hasUpdate ? (
@@ -896,7 +935,7 @@ export function UpdateModal({
             </div>
           )}
 
-          <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5 max-h-40 overflow-y-auto playon-scroll">
+          <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5 max-h-40 overflow-y-auto overscroll-contain playon-scroll">
             <p className="text-xs font-semibold text-[#F4F5F7]">
               Détails de la mise à jour · {updateStatus?.releaseName || `PlayOn v${latestVersion}`}
             </p>

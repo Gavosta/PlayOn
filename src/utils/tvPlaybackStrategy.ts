@@ -23,33 +23,6 @@ export function isAmazonFireTvApp(opts?: {
   return isFireTvUserAgent(opts?.userAgent || '');
 }
 
-export function shouldAttemptDirectMkvPlayback(opts: {
-  isVideo: boolean;
-  filename: string;
-  isOriginalQuality: boolean;
-  sourceWidth?: number;
-  sourceHeight?: number;
-  maxDimension?: number;
-  audioTrackIndex: number;
-  audioLayout: string;
-  bitDepthMode: string;
-  fallbackLevel: number;
-}): boolean {
-  return (
-    opts.isVideo &&
-    opts.filename.toLowerCase().endsWith('.mkv') &&
-    (opts.isOriginalQuality ||
-      (typeof opts.sourceWidth === 'number' &&
-        typeof opts.sourceHeight === 'number' &&
-        typeof opts.maxDimension === 'number' &&
-        Math.max(opts.sourceWidth, opts.sourceHeight) <= opts.maxDimension)) &&
-    opts.audioTrackIndex === 0 &&
-    opts.audioLayout === 'auto' &&
-    opts.bitDepthMode === 'auto' &&
-    opts.fallbackLevel === 0
-  );
-}
-
 /**
  * Returns true when running inside the Amazon Fire TV / Fire Stick app or on a
  * dedicated Fire TV / Fire Stick device (excluding Fire Tablets `KF*`), which must
@@ -116,6 +89,7 @@ export type TvStreamTransportMode = 'apple-native-hls' | 'mse-hls' | 'direct';
  * Selects the optimal playback transport:
  * - Apple WebKit (iPad / iPhone / Safari) uses native `<video src=".../hls/index.m3u8">`
  *   across quality step-downs unless native HLS itself failed (`appleHlsFailed`).
+ * - Native PlayOn Android uses progressive MP4 streams when transcoding.
  * - Non-Apple browsers (Android tablets — even in Chrome Desktop Mode — Fire TV,
  *   Chromebook/Windows tablets, and Desktop Chrome/Edge/Firefox) use `hls.js` MSE
  *   over discrete 2s `.ts` segments when transcoding H.264/AAC, buffering smoothly
@@ -125,6 +99,7 @@ export type TvStreamTransportMode = 'apple-native-hls' | 'mse-hls' | 'direct';
 export function selectTvStreamTransport(opts: {
   isAppleWebKit: boolean;
   isAndroidOrFireTv: boolean;
+  preferDirect?: boolean;
   isAudio: boolean;
   needsTranscodeStream: boolean;
   fallbackLevel: number;
@@ -134,6 +109,9 @@ export function selectTvStreamTransport(opts: {
   forceH264Aac?: boolean;
 }): TvStreamTransportMode {
   if (!opts.needsTranscodeStream || opts.isAudio) {
+    return 'direct';
+  }
+  if (opts.preferDirect) {
     return 'direct';
   }
   if (opts.isAppleWebKit && !opts.appleHlsFailed) {

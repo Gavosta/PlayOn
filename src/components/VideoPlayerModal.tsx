@@ -52,8 +52,7 @@ import {
   isVideoTranscodeQuality,
   pickFallbackVideoQuality,
   resolveEffectiveVideoQuality,
-  resolveInitialMediaQuality,
-  resolveInitialVideoQuality,
+  resolveInitialTranscodedMediaQuality,
 } from '../utils/transcodePresets';
 import {
   formatPlayerTime,
@@ -68,7 +67,10 @@ import {
   saveWatchProgress,
 } from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
-import { getPlayOnServerOrigin } from '../utils/clientVersion';
+import {
+  getPlayOnServerOrigin,
+  type PlayOnNativeBridgeInfo,
+} from '../utils/clientVersion';
 import {
   getWatchPartyPositionAt,
   shouldApplyWatchPartySeek,
@@ -83,7 +85,6 @@ import {
   isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
-  shouldAttemptDirectMkvPlayback,
 } from '../utils/tvPlaybackStrategy';
 import {
   isMseHlsSupported,
@@ -97,6 +98,14 @@ interface MiniRect {
   y: number;
   w: number;
   h: number;
+}
+
+interface NativeExoPlayerEventDetail {
+  type: 'progress' | 'ended' | 'closed';
+  positionSec: number;
+  durationSec: number;
+  isPlaying: boolean;
+  reason?: 'user' | 'error' | 'replaced' | 'destroy';
 }
 
 const MINI_RECT_STORAGE_KEY = 'playon_mini_player_rect_v1';
@@ -398,9 +407,10 @@ export function VideoPlayerModal({
   onLeaveWatchParty,
 }: VideoPlayerModalProps) {
   const mediaElRef = useRef<HTMLMediaElement | null>(null);
-  const isNativeWebView =
-    typeof navigator !== 'undefined' &&
-    /PlayOnAndroid|PlayOnFireTV/i.test(navigator.userAgent || '');
+  const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isNativeAndroidWebView = /PlayOnAndroid/i.test(userAgent);
+  const isNativeWebView = /PlayOnAndroid|PlayOnFireTV/i.test(userAgent);
+  const nativeExoStartKeyRef = useRef('');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const isApplyingRemoteSync = useRef(false);
@@ -713,7 +723,7 @@ export function VideoPlayerModal({
 
   const [quality, setQuality] = useState<TranscodeQuality>(() =>
     media
-      ? resolveInitialMediaQuality({
+      ? resolveInitialTranscodedMediaQuality({
           mediaKind: media.mediaKind,
           preferredVideoQuality: playerPreferences?.videoQuality,
           preferredAudioQuality: playerPreferences?.audioQuality,
@@ -755,10 +765,6 @@ export function VideoPlayerModal({
   const [showBufferingIndicator, setShowBufferingIndicator] = useState(false);
   const [fallbackStep, setFallbackStep] = useState(0);
   const [playbackError, setPlaybackError] = useState('');
-  const directMkvFallbackRef = useRef<{
-    mediaId: string;
-    quality: TranscodeQuality;
-  } | null>(null);
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [needsPlaybackGesture, setNeedsPlaybackGesture] = useState(false);
 
@@ -1753,7 +1759,7 @@ export function VideoPlayerModal({
       canChange: boolean
     ): TranscodeQuality => {
       if (!item) return '1080p-medium';
-      return resolveInitialMediaQuality({
+      return resolveInitialTranscodedMediaQuality({
         mediaKind: item.mediaKind,
         preferredVideoQuality: prefs?.videoQuality,
         preferredAudioQuality: prefs?.audioQuality,
@@ -1778,25 +1784,10 @@ export function VideoPlayerModal({
       initialAudioTracks,
       playerPreferences
     );
-    const shouldTryDirectMkv = shouldAttemptDirectMkvPlayback({
-      isVideo: media?.mediaKind !== 'audio',
-      filename: media?.filename || '',
-      isOriginalQuality: initialVideoQuality === 'original',
-      sourceWidth: media?.width,
-      sourceHeight: media?.height,
-      maxDimension: isVideoTranscodeQuality(initialVideoQuality)
-        ? getVideoQualityPreset(initialVideoQuality).maxWidth
-        : undefined,
-      audioTrackIndex: initialTrackIdx,
-      audioLayout: playerPreferences?.audioLayout || 'auto',
-      bitDepthMode: playerPreferences?.bitDepthMode || 'auto',
-      fallbackLevel: 0,
-    });
     const startInFireTvCompatibleMode = Boolean(
       media &&
         media.mediaKind !== 'audio' &&
-        clientCaps.isFireTvDevice &&
-        !shouldTryDirectMkv
+        clientCaps.isFireTvDevice
     );
     const initialAudioLayout: TranscodeAudioLayout =
       canChangeTranscode && playerPreferences?.audioLayout
@@ -1819,13 +1810,10 @@ export function VideoPlayerModal({
 
     userChangedQualityRef.current = false;
     userChangedAudioRef.current = false;
-    directMkvFallbackRef.current = shouldTryDirectMkv
-      ? { mediaId: media?.id || '', quality: initialVideoQuality }
-      : null;
     prematureEofRetriesRef.current = 0;
     setTrailerMode(initialTrailerMode);
     setTrailerTicket(null);
-    setQuality(shouldTryDirectMkv ? 'original' : initialVideoQuality);
+    setQuality(initialVideoQuality);
     setAudioTrackIndex(initialTrackIdx);
     setAudioLayout(initialAudioLayout);
     setBitDepthMode(initialBitDepth);
@@ -1906,13 +1894,12 @@ export function VideoPlayerModal({
       ended: false,
     };
     const needsLiveTranscode =
-      !shouldTryDirectMkv &&
-      (startInFireTvCompatibleMode ||
-        initialVideoQuality !== 'original' ||
-        initialTrackIdx > 0 ||
-        initialAudioLayout !== 'auto' ||
-        initialBitDepth !== 'auto' ||
-        isLikelyAutoTranscoded(media, clientCaps));
+      startInFireTvCompatibleMode ||
+      initialVideoQuality !== 'original' ||
+      initialTrackIdx > 0 ||
+      initialAudioLayout !== 'auto' ||
+      initialBitDepth !== 'auto' ||
+      isLikelyAutoTranscoded(media, clientCaps);
 
     if (validResume && needsLiveTranscode) {
       isLiveTranscodeRef.current = true;
@@ -1925,7 +1912,16 @@ export function VideoPlayerModal({
       setTranscodeStartSec(0);
       setCurrentTime(0);
     }
-  }, [initialTrailerMode, startFromBeginning, media?.id, disableHistory, activeAccountId, activeProfileId, clientCaps]);
+  }, [
+    initialTrailerMode,
+    startFromBeginning,
+    media?.id,
+    disableHistory,
+    activeAccountId,
+    activeProfileId,
+    clientCaps,
+    isNativeAndroidWebView,
+  ]);
 
   // Sync updated playerPreferences or admin transcodeSettings asynchronously if user hasn't manually overridden
   useEffect(() => {
@@ -1937,28 +1933,7 @@ export function VideoPlayerModal({
         transcodeSettings,
         canChangeTranscode
       );
-      if (directMkvFallbackRef.current?.mediaId === media.id) {
-        const stillEligible = shouldAttemptDirectMkvPlayback({
-          isVideo: media.mediaKind !== 'audio',
-          filename: media.filename,
-          isOriginalQuality: target === 'original',
-          sourceWidth: media.width,
-          sourceHeight: media.height,
-          maxDimension: isVideoTranscodeQuality(target)
-            ? getVideoQualityPreset(target).maxWidth
-            : undefined,
-          audioTrackIndex,
-          audioLayout: playerPreferences?.audioLayout || 'auto',
-          bitDepthMode: playerPreferences?.bitDepthMode || 'auto',
-          fallbackLevel: 0,
-        });
-        if (stillEligible) {
-          directMkvFallbackRef.current.quality = target;
-        } else {
-          directMkvFallbackRef.current = null;
-          setQuality(target);
-        }
-      } else if (quality !== target) {
+      if (quality !== target) {
         const currentPos = resolveRecoveryPositionSec({
           livePosSec: getActualCurrentTime(),
           lastKnownPosSec: lastKnownPlaybackByMediaRef.current[media.id]?.posSec,
@@ -1973,14 +1948,20 @@ export function VideoPlayerModal({
     } else if (media.mediaKind !== 'audio' && transcodeSettings && fallbackStep === 0) {
       const allowed = getAllowedVideoQualities(transcodeSettings);
       if (isVideoTranscodeQuality(quality) && !allowed.includes(quality)) {
-        setQuality(resolveInitialVideoQuality(transcodeSettings));
+        setQuality(
+          resolveInitialQualityForMedia(
+            media,
+            playerPreferences,
+            transcodeSettings,
+            canChangeTranscode
+          )
+        );
       }
     }
     if (!userChangedAudioRef.current) {
       const fireTvCompat =
         media.mediaKind !== 'audio' &&
-        clientCaps.isFireTvDevice &&
-        directMkvFallbackRef.current?.mediaId !== media.id;
+        clientCaps.isFireTvDevice;
       const targetLayout: TranscodeAudioLayout =
         canChangeTranscode && playerPreferences?.audioLayout
           ? playerPreferences.audioLayout
@@ -2025,6 +2006,7 @@ export function VideoPlayerModal({
     transcodeSettings,
     canChangeTranscode,
     resolveInitialQualityForMedia,
+    isNativeAndroidWebView,
   ]);
 
   // Adopt non-null streamTicket if initial snapshot captured null before ticket arrived
@@ -2677,11 +2659,6 @@ export function VideoPlayerModal({
         return;
       }
       if (snap.fallbackStep === 0 && !snap.safeMode) {
-        const directFallback = directMkvFallbackRef.current;
-        if (media && directFallback?.mediaId === media.id) {
-          setQuality(directFallback.quality);
-          directMkvFallbackRef.current = null;
-        }
         setFallbackStep(1);
         setSafeMode(true);
         setAudioLayout('stereo');
@@ -2723,30 +2700,30 @@ export function VideoPlayerModal({
     (quality === 'original' || !userChangedQualityRef.current) &&
     media?.mediaKind !== 'audio'
       ? pickFallbackVideoQuality(2, transcodeSettings)
-      : quality;
+      : media?.mediaKind !== 'audio' && quality === 'original'
+        ? resolveInitialQualityForMedia(media, playerPreferences, transcodeSettings, canChangeTranscode)
+        : quality;
   const effectiveStreamQuality: TranscodeQuality =
     media?.mediaKind !== 'audio' && transcodeSettings
       ? resolveEffectiveVideoQuality(rawStreamQuality, transcodeSettings)
       : rawStreamQuality;
-  const isDirectFireTvMkvAttempt =
-    shouldAttemptDirectMkvPlayback({
-      isVideo: media?.mediaKind !== 'audio',
-      filename: media?.filename || '',
-      isOriginalQuality: effectiveStreamQuality === 'original',
-      sourceWidth: media?.width,
-      sourceHeight: media?.height,
-      maxDimension: isVideoTranscodeQuality(effectiveStreamQuality)
-        ? getVideoQualityPreset(effectiveStreamQuality).maxWidth
-        : undefined,
-      audioTrackIndex,
-      audioLayout,
-      bitDepthMode,
-      fallbackLevel: fallbackStep,
-    }) && !safeMode;
+  const nativeBridge =
+    typeof window !== 'undefined'
+      ? (window as Window & { PlayOnNative?: PlayOnNativeBridgeInfo }).PlayOnNative
+      : undefined;
+  const shouldUseNativeExoPlayer = Boolean(
+    isNativeAndroidWebView &&
+      nativeBridge?.playWithExoPlayer &&
+      media?.mediaKind !== 'audio' &&
+      !trailerMode &&
+      !offlineBlobUrl
+  );
 
   const streamParams = new URLSearchParams();
   if (stableTicketForStream) streamParams.set('ticket', stableTicketForStream);
-  if (isDirectFireTvMkvAttempt) streamParams.set('direct', '1');
+  if (media?.mediaKind !== 'audio' && !trailerMode && !offlineBlobUrl) {
+    streamParams.set('transcode', '1');
+  }
   if (effectiveStreamQuality !== 'original') streamParams.set('quality', effectiveStreamQuality);
   if (audioTrackIndex > 0) streamParams.set('atrack', String(audioTrackIndex));
   if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
@@ -2774,11 +2751,10 @@ export function VideoPlayerModal({
 
   const isLiveTranscodeRequested =
     Boolean(media) &&
-    !isDirectFireTvMkvAttempt &&
     !offlineBlobUrl &&
     !trailerMode &&
     (safeMode ||
-      quality !== 'original' ||
+      effectiveStreamQuality !== 'original' ||
       audioTrackIndex > 0 ||
       audioLayout !== 'auto' ||
       bitDepthMode !== 'auto' ||
@@ -2798,6 +2774,7 @@ export function VideoPlayerModal({
   const streamTransportMode = selectTvStreamTransport({
     isAppleWebKit: clientCaps.isAppleWebKit,
     isAndroidOrFireTv: clientCaps.isAndroidOrFireTv,
+    preferDirect: isNativeAndroidWebView,
     isAudio: media?.mediaKind === 'audio' || trailerMode || Boolean(offlineBlobUrl),
     needsTranscodeStream: isLiveTranscodeRequested,
     fallbackLevel: fallbackStep,
@@ -3345,6 +3322,101 @@ export function VideoPlayerModal({
     watchParty,
   ]);
 
+  useEffect(() => {
+    if (!media || !shouldUseNativeExoPlayer) return;
+    const handleNativePlayerEvent = (event: Event) => {
+      const detail = (event as CustomEvent<NativeExoPlayerEventDetail>).detail;
+      if (!detail || !Number.isFinite(detail.positionSec)) return;
+      const position = Math.max(0, detail.positionSec);
+      const totalDuration = Number.isFinite(detail.durationSec)
+        ? Math.max(0, detail.durationSec)
+        : 0;
+      const ended = detail.type === 'ended';
+      recordLastKnownPlayback(media, position, totalDuration, ended);
+      setCurrentTime(position);
+      if (totalDuration > 0) setDuration(totalDuration);
+
+      if (detail.type === 'progress') {
+        setIsPlaying(detail.isPlaying);
+        setIsBuffering(false);
+        persistProgressForMedia(media, position, totalDuration);
+        return;
+      }
+
+      if (detail.type === 'ended') {
+        setIsPlaying(false);
+        handlePlaybackEnded();
+        return;
+      }
+
+      setIsPlaying(false);
+      persistPausedProgressForMedia(media, position, totalDuration);
+      if (detail.reason === 'error') {
+        triggerQualityFallback('video', undefined, true);
+      } else if (detail.reason === 'user') {
+        handleClosePlayer();
+      }
+    };
+
+    window.addEventListener('playon-exoplayer-event', handleNativePlayerEvent);
+    return () => {
+      window.removeEventListener('playon-exoplayer-event', handleNativePlayerEvent);
+    };
+  }, [
+    media,
+    shouldUseNativeExoPlayer,
+    handleClosePlayer,
+    handlePlaybackEnded,
+    persistPausedProgressForMedia,
+    persistProgressForMedia,
+    recordLastKnownPlayback,
+    triggerQualityFallback,
+  ]);
+
+  useEffect(() => {
+    if (!shouldUseNativeExoPlayer) {
+      nativeExoStartKeyRef.current = '';
+      return;
+    }
+    if (!media || !streamUrl || ticketLoading) return;
+    const attemptKey = `${media.id}:${streamUrl}`;
+    if (nativeExoStartKeyRef.current === attemptKey) return;
+    nativeExoStartKeyRef.current = attemptKey;
+    const nativePlayback = nativeBridge?.playWithExoPlayer;
+    if (!nativePlayback) return;
+
+    try {
+      const serverOrigin = getPlayOnServerOrigin();
+      const absoluteStreamUrl = new URL(streamUrl, `${serverOrigin}/`).toString();
+      const startPosition =
+        lastKnownPlaybackByMediaRef.current[media.id]?.posSec || transcodeStartSec;
+      const started = nativePlayback(
+        absoluteStreamUrl,
+        media.title || media.filename,
+        Math.max(0, Math.floor(startPosition * 1000))
+      );
+      if (!started) {
+        triggerQualityFallback('video', undefined, true);
+      }
+    } catch {
+      triggerQualityFallback('video', undefined, true);
+    }
+  }, [
+    media,
+    streamUrl,
+    ticketLoading,
+    shouldUseNativeExoPlayer,
+    nativeBridge,
+    transcodeStartSec,
+    triggerQualityFallback,
+  ]);
+
+  useEffect(() => {
+    if (!shouldUseNativeExoPlayer) {
+      nativeBridge?.stopExoPlayer?.();
+    }
+  }, [nativeBridge, shouldUseNativeExoPlayer]);
+
   const getMiniAspectRatio = useCallback(() => {
     const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
     return videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
@@ -3682,6 +3754,11 @@ export function VideoPlayerModal({
       window.setTimeout(() => setStreamNotice(''), 3500);
       return;
     }
+    if (media.mediaKind !== 'audio' && nextQuality === 'original') {
+      setStreamNotice('La lecture en qualité originale n’est pas disponible sur ce lecteur.');
+      window.setTimeout(() => setStreamNotice(''), 3500);
+      return;
+    }
     if (
       media.mediaKind !== 'audio' &&
       isVideoTranscodeQuality(nextQuality) &&
@@ -3694,7 +3771,6 @@ export function VideoPlayerModal({
     if (nextQuality === quality && !safeMode) return;
     internalReloadingRef.current = true;
     userChangedQualityRef.current = true;
-    directMkvFallbackRef.current = null;
     const pos = getActualCurrentTime();
     revealControls();
     setPlaybackError('');
@@ -3748,7 +3824,6 @@ export function VideoPlayerModal({
 
     internalReloadingRef.current = true;
     userChangedAudioRef.current = true;
-    directMkvFallbackRef.current = null;
     const pos = getActualCurrentTime();
     revealControls();
     setPlaybackError('');
@@ -3918,14 +3993,11 @@ export function VideoPlayerModal({
           { id: 'audio-ac3', label: 'AC3 448 kbps' },
           { id: 'audio-mp3', label: 'MP3 320 kbps' },
         ]
-      : allowedVideoQualities.map((id) => {
+      : allowedVideoQualities.filter((id) => id !== 'original').map((id) => {
           const preset = getVideoQualityPreset(id);
           return {
             id,
-            label:
-              id === 'original'
-                ? 'Lire en Qualité Originale'
-                : `${preset.title} · ${preset.bitrateLabel}`,
+            label: `${preset.title} · ${preset.bitrateLabel}`,
           };
         });
 
@@ -4317,7 +4389,7 @@ export function VideoPlayerModal({
             ref={(node) => {
               mediaElRef.current = node;
             }}
-            src={useMseHlsTransport ? undefined : streamUrl || undefined}
+            src={shouldUseNativeExoPlayer || useMseHlsTransport ? undefined : streamUrl || undefined}
             data-transcode-start={activeStreamStartSec}
             poster={!isPlaying && !hasMediaStartedRef.current ? getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined : undefined}
             className="w-full h-full object-contain bg-black pointer-events-none"

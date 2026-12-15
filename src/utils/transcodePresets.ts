@@ -268,6 +268,38 @@ export function resolveInitialMediaQuality(opts: {
   return resolveInitialVideoQuality(opts.settings);
 }
 
+export function resolveInitialTranscodedMediaQuality(opts: {
+  mediaKind?: 'video' | 'audio' | null;
+  preferredVideoQuality?: VideoTranscodeQuality;
+  preferredAudioQuality?: TranscodeQuality;
+  settings?: Partial<TranscodeSettings> | null;
+  canChangeTranscode?: boolean;
+}): TranscodeQuality {
+  const quality = resolveInitialMediaQuality(opts);
+  if (opts.mediaKind === 'audio' || quality !== 'original') {
+    return quality;
+  }
+
+  const serverDefault = resolveInitialVideoQuality(opts.settings);
+  if (serverDefault !== 'original') {
+    return serverDefault;
+  }
+
+  const allowedTranscodedQualities = getAllowedVideoQualities(opts.settings).filter(
+    (id): id is Exclude<VideoTranscodeQuality, 'original'> => id !== 'original'
+  );
+  if (allowedTranscodedQualities.includes('1080p-medium')) {
+    return DEFAULT_VIDEO_CLIENT_QUALITY;
+  }
+  return (
+    allowedTranscodedQualities.find(
+      (id) => getVideoQualityPreset(id).maxWidth <= getVideoQualityPreset(DEFAULT_VIDEO_CLIENT_QUALITY).maxWidth
+    ) ||
+    allowedTranscodedQualities[0] ||
+    DEFAULT_VIDEO_CLIENT_QUALITY
+  );
+}
+
 export function resolveEffectiveVideoQuality(
   requested: TranscodeQuality,
   settings?: Partial<TranscodeSettings> | null

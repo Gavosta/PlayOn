@@ -4568,6 +4568,14 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -4577,6 +4585,7 @@ class MainActivity : Activity() {
     private lateinit var reconnectUrlLabel: TextView
     private lateinit var reconnectStatusLabel: TextView
     private lateinit var fullscreenContainer: FrameLayout
+    private lateinit var nativePlayerContainer: FrameLayout
     private lateinit var urlInput: EditText
     private var webBundleUpdater: PlayOnWebBundleUpdater? = null
     private var webAssetLoader: WebViewAssetLoader? = null
@@ -4600,6 +4609,21 @@ class MainActivity : Activity() {
     private var pendingUpdateUrl: String? = null
     private var pendingUpdateVersion: String = ""
     private var installReceiver: BroadcastReceiver? = null
+    private var nativePlayer: ExoPlayer? = null
+    private var nativePlayerView: PlayerView? = null
+    private var nativePlayerCloseButton: Button? = null
+    private val nativePlayerProgressRunnable = object : Runnable {
+        override fun run() {
+            val player = nativePlayer ?: return
+            dispatchNativePlayerEvent(
+                "progress",
+                player.currentPosition,
+                player.duration,
+                player.isPlaying
+            )
+            mainHandler.postDelayed(this, 2000)
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -4658,6 +4682,10 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
         }
+        nativePlayerContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+        }
 
         root.addView(
             webView,
@@ -4682,6 +4710,13 @@ class MainActivity : Activity() {
         )
         root.addView(
             fullscreenContainer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            nativePlayerContainer,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -5078,6 +5113,7 @@ class MainActivity : Activity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        nativePlayerCloseButton?.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
         if (::webView.isInitialized) {
             val js =
                 "window.dispatchEvent(new CustomEvent('playon-native-pip-changed',{detail:{active:" +
@@ -5087,7 +5123,163 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dispatchNativePlayerEvent(
+        type: String,
+        positionMs: Long,
+        durationMs: Long,
+        isPlaying: Boolean,
+        reason: String? = null,
+    ) {
+        if (!::webView.isInitialized) return
+        val duration = durationMs.takeIf { it > 0L } ?: 0L
+        val reasonDetail = reason?.let { ",reason:'$it'" } ?: ""
+        val js =
+            "window.dispatchEvent(new CustomEvent('playon-exoplayer-event',{detail:{type:'$type'," +
+                "positionSec:\${positionMs.coerceAtLeast(0L) / 1000.0}," +
+                "durationSec:\${duration / 1000.0},isPlaying:$isPlaying$reasonDetail}}));"
+        webView.evaluateJavascript(js, null)
+    }
+
+    private fun isTrustedMediaStreamUrl(rawUrl: String): Boolean {
+        val uri = try { Uri.parse(rawUrl) } catch (_: Exception) { return false }
+        val scheme = uri.scheme?.lowercase() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        return (scheme == "http" || scheme == "https") &&
+            activeServerHost != null &&
+            host == activeServerHost &&
+            uri.path?.startsWith("/api/stream/") == true
+    }
+
+    private fun startNativeExoPlayer(rawUrl: String, title: String, startPositionMs: Long) {
+        stopNativeExoPlayer("replaced", false)
+        try {
+            val player = ExoPlayer.Builder(this).build()
+            nativePlayer = player
+            val playerView = PlayerView(this).apply {
+                useController = true
+                controllerAutoShow = true
+                controllerShowTimeoutMs = 5000
+                setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                setBackgroundColor(Color.BLACK)
+                this.player = player
+            }
+            val closeButton = Button(this).apply {
+                text = "Fermer"
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                setOnClickListener { stopNativeExoPlayer("user") }
+            }
+            val cookie = CookieManager.getInstance().getCookie(rawUrl)
+            val requestProperties = mutableMapOf(
+                "User-Agent" to "PlayOnAndroid/${RELEASE_VERSION}"
+            )
+            if (!cookie.isNullOrBlank()) requestProperties["Cookie"] = cookie
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent("PlayOnAndroid/${RELEASE_VERSION}")
+                .setDefaultRequestProperties(requestProperties)
+            val mediaSourceFactory = DefaultMediaSourceFactory(
+                DefaultDataSource.Factory(this, httpFactory)
+            )
+
+            nativePlayerView = playerView
+            nativePlayerCloseButton = closeButton
+            nativePlayerContainer.removeAllViews()
+            nativePlayerContainer.addView(
+                playerView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            nativePlayerContainer.addView(
+                closeButton,
+                FrameLayout.LayoutParams(dp(96), dp(48), Gravity.TOP or Gravity.END).apply {
+                    topMargin = dp(12)
+                    rightMargin = dp(12)
+                }
+            )
+            nativePlayerContainer.visibility = View.VISIBLE
+            nativePlayerContainer.bringToFront()
+
+            player.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    videoPlaybackActive = isPlaying
+                    dispatchNativePlayerEvent(
+                        "progress",
+                        player.currentPosition,
+                        player.duration,
+                        isPlaying
+                    )
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        dispatchNativePlayerEvent(
+                            "ended",
+                            player.currentPosition,
+                            player.duration,
+                            false
+                        )
+                    }
+                }
+
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        videoAspectRatio =
+                            (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio /
+                                videoSize.height.toFloat()).coerceIn(1f, 2.35f)
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    stopNativeExoPlayer("error")
+                }
+            })
+
+            val mediaItem = MediaItem.Builder()
+                .setUri(rawUrl)
+                .setMediaMetadata(
+                    androidx.media3.common.MediaMetadata.Builder()
+                        .setTitle(title)
+                        .build()
+                )
+                .build()
+            player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItem))
+            player.seekTo(startPositionMs.coerceAtLeast(0L))
+            player.prepare()
+            player.playWhenReady = true
+            videoPlaybackActive = true
+            mainHandler.removeCallbacks(nativePlayerProgressRunnable)
+            mainHandler.post(nativePlayerProgressRunnable)
+        } catch (_: Exception) {
+            stopNativeExoPlayer("error")
+        }
+    }
+
+    private fun stopNativeExoPlayer(reason: String, notifyWeb: Boolean = true) {
+        mainHandler.removeCallbacks(nativePlayerProgressRunnable)
+        val player = nativePlayer
+        val position = player?.currentPosition ?: 0L
+        val duration = player?.duration ?: 0L
+        val isPlaying = player?.isPlaying ?: false
+        nativePlayer = null
+        nativePlayerView?.player = null
+        nativePlayerView = null
+        nativePlayerCloseButton = null
+        player?.release()
+        if (::nativePlayerContainer.isInitialized) {
+            nativePlayerContainer.removeAllViews()
+            nativePlayerContainer.visibility = View.GONE
+        }
+        videoPlaybackActive = false
+        if (::webView.isInitialized) webView.visibility = View.VISIBLE
+        if (notifyWeb) {
+            dispatchNativePlayerEvent("closed", position, duration, isPlaying, reason)
+        }
+    }
+
     override fun onDestroy() {
+        stopNativeExoPlayer("destroy", false)
         cancelAutoRetry()
         unregisterInstallReceiver()
         updateExecutor.shutdownNow()
@@ -5340,6 +5532,28 @@ class MainActivity : Activity() {
                 videoPlaybackActive = active
                 videoAspectRatio = aspectRatio.toFloat().coerceIn(1f, 2.35f)
             }
+        }
+
+        @JavascriptInterface
+        fun playWithExoPlayer(url: String, title: String, startPositionMs: Double): Boolean {
+            if (!isTrustedMediaStreamUrl(url)) return false
+            val safePosition = if (startPositionMs.isFinite()) {
+                startPositionMs.coerceAtLeast(0.0).toLong()
+            } else {
+                0L
+            }
+            runOnUiThread {
+                startNativeExoPlayer(url, title.take(240), safePosition)
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun stopExoPlayer(): Boolean {
+            runOnUiThread {
+                stopNativeExoPlayer("replaced", false)
+            }
+            return true
         }
 
         @JavascriptInterface
@@ -5647,6 +5861,10 @@ class MainActivity : Activity() {
     }
 
     private fun handleBackAction() {
+        if (::nativePlayerContainer.isInitialized && nativePlayerContainer.visibility == View.VISIBLE) {
+            stopNativeExoPlayer("user")
+            return
+        }
         if (customView != null) {
             webView.webChromeClient?.onHideCustomView()
             return
@@ -5719,6 +5937,8 @@ android {
 
 dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
 }
 `;
 
@@ -5783,6 +6003,7 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
 ## Compatibilite verifiee
 - Android 7.0 a Android 15 (API 24–35, ARM64 / ARMv7 / x86_64)
 - Compatible LAN HTTP (192.168.x.x) et HTTPS fixe (Tailscale Funnel) avec bascule automatique
+- Lecture MKV via ExoPlayer natif avec transcodage de secours si le codec n'est pas pris en charge
 - Coffre hors-ligne chiffre Web Crypto / IndexedDB, upload de medias et mode plein ecran materiel
 - Projet Gradle complet + workflow GitHub Actions pour produire \`PlayOn-v${RELEASE_VERSION}-Android.apk\`
 
