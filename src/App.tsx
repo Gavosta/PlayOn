@@ -14,6 +14,7 @@ import {
 import {
   ArrowLeft,
   Bookmark,
+  Cast,
   Check,
   Clock3,
   Download,
@@ -195,6 +196,10 @@ const LazyVideoPlayerModal = lazy(async () => {
 const LazyNetworkPrivacyView = lazy(async () => {
   const module = await import('./components/NetworkPrivacyView');
   return { default: module.NetworkPrivacyView };
+});
+const LazyQuickCastModal = lazy(async () => {
+  const module = await import('./components/QuickCastModal');
+  return { default: module.QuickCastModal };
 });
 
 function AppChunkFallback({ label = 'Chargement…' }: { label?: string }) {
@@ -516,6 +521,7 @@ export default function App() {
 
   const [activeCastCode, setActiveCastCode] = useState('');
   const [pairedSession, setPairedSession] = useState<CastSessionState | null>(null);
+  const [quickCastOpen, setQuickCastOpen] = useState(false);
   const castSourceRef = useRef<EventSource | null>(null);
 
   const [watchParty, setWatchParty] = useState<WatchPartyState | null>(null);
@@ -1765,6 +1771,7 @@ export default function App() {
     if (watchParty) {
       leaveWatchParty();
     }
+    disconnectCastSession();
     await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch(() => {});
     persistAuthToken(null);
     setActiveProgressAccountId(null);
@@ -1779,9 +1786,29 @@ export default function App() {
     await loadInitialData(null);
   };
 
-  const joinCastSession = async (code: string) => {
-    const res = await fetch(`/api/cast/session/${encodeURIComponent(code)}`);
-    if (!res.ok) throw new Error('Session introuvable');
+  const disconnectCastSession = () => {
+    castSourceRef.current?.close();
+    castSourceRef.current = null;
+    setActiveCastCode('');
+    setPairedSession(null);
+  };
+
+  const joinCastSession = async (rawCode: string) => {
+    const code = rawCode.replace(/\D/g, '').slice(0, 6);
+    if (code.length !== 6) {
+      throw new Error('Code à 6 chiffres requis.');
+    }
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const res = await fetch(`/api/cast/session/${encodeURIComponent(code)}`, {
+      headers,
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || 'Session TV introuvable.');
+    }
     const state = (await res.json()) as CastSessionState;
     setActiveCastCode(code);
     setPairedSession(state);
@@ -1790,7 +1817,10 @@ export default function App() {
     const src = new EventSource(`/api/cast/events/${encodeURIComponent(code)}`);
     src.onmessage = (evt) => {
       try {
-        setPairedSession(JSON.parse(evt.data) as CastSessionState);
+        const next = JSON.parse(evt.data) as CastSessionState;
+        if (next && /^\d{6}$/.test(next.code || '')) {
+          setPairedSession(next);
+        }
       } catch {
         // Ignore
       }
@@ -1799,19 +1829,30 @@ export default function App() {
   };
 
   const sendCastCommandToCode = async (
-    code: string,
+    rawCode: string,
     action: 'load' | 'play' | 'pause' | 'seek' | 'volume' | 'mute' | 'stop',
     payload?: { mediaId?: string; positionSec?: number; volume?: number; muted?: boolean }
   ) => {
+    const code = rawCode.replace(/\D/g, '').slice(0, 6);
+    if (code.length !== 6) {
+      throw new Error('Aucune TV jumelée. Entrez le code à 6 chiffres.');
+    }
     if (code !== activeCastCode) {
       await joinCastSession(code);
     }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const res = await fetch('/api/cast/command', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
+      credentials: 'include',
+      cache: 'no-store',
       body: JSON.stringify({ code, action, ...payload }),
     });
-    if (!res.ok) throw new Error('Échec de la commande Cast');
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || 'Échec de la commande Cast.');
+    }
     const updated = (await res.json()) as CastSessionState;
     setPairedSession(updated);
   };
@@ -2562,6 +2603,7 @@ export default function App() {
           <Suspense fallback={<AppChunkFallback label="Chargement de l’interface TV…" />}>
             <LazyTvReceiverScreen
               catalog={libraryCatalog}
+              castCatalog={catalog}
               progressMap={progressMap}
               watchlist={watchlist}
               favorites={favorites}
@@ -2940,6 +2982,28 @@ export default function App() {
 
           {/* Right Action Cluster */}
           <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+            {clientPermissions.canCastTv && (
+              <button
+                type="button"
+                onClick={() => setQuickCastOpen(true)}
+                aria-label="Diffuser sur une TV ou un autre écran"
+                title={
+                  pairedSession?.receiversCount
+                    ? `Jumelé à ${pairedSession.deviceName || 'TV'} (${pairedSession.code})`
+                    : 'Diffuser sur une TV ou détecter un écran'
+                }
+                className={`relative min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                  pairedSession?.receiversCount
+                    ? 'bg-[#FB923C]/15 border border-[#FB923C]/45 text-[#FDBA74]'
+                    : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
+                }`}
+              >
+                <Cast className="w-[18px] h-[18px]" />
+                {Boolean(pairedSession?.receiversCount) && (
+                  <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#22C55E]" />
+                )}
+              </button>
+            )}
             <PWAInstallButton compact />
 
             {(effectiveAllowOffline || (clientPermissions.canDownloadOffline && vaultEntries.length > 0)) && (
@@ -3612,6 +3676,7 @@ export default function App() {
                   watchParty={watchParty}
                   defaultUserName={authState.user?.displayName || 'Hôte'}
                   onJoinSession={joinCastSession}
+                  onDisconnectSession={disconnectCastSession}
                   onSendCommand={(action, payload) =>
                     sendCastCommandToCode(activeCastCode, action, payload)
                   }
@@ -3885,6 +3950,30 @@ export default function App() {
             appMode={appMode}
             onClose={() => setUpdateModalOpen(false)}
             onRefreshCheck={() => refreshUpdates(true)}
+          />
+        </Suspense>
+      )}
+
+      {quickCastOpen && clientPermissions.canCastTv && (
+        <Suspense fallback={null}>
+          <LazyQuickCastModal
+            open={quickCastOpen}
+            onClose={() => setQuickCastOpen(false)}
+            authToken={authToken}
+            pairedSession={pairedSession}
+            activeCastCode={activeCastCode}
+            catalog={catalog}
+            network={network}
+            onJoinSession={joinCastSession}
+            onDisconnectSession={disconnectCastSession}
+            onSendCommand={(action, payload) =>
+              sendCastCommandToCode(activeCastCode, action, payload)
+            }
+            onOpenCastView={() => {
+              startTransition(() => {
+                setActiveTab('cast');
+              });
+            }}
           />
         </Suspense>
       )}
@@ -4427,10 +4516,19 @@ export default function App() {
             }}
             onStop={handleStopPlayer}
             onSwitchMedia={(next) => openMediaPlayer(next, { startFromBeginning: true })}
-            onCastToCode={(code, media) =>
-              sendCastCommandToCode(code, 'load', { mediaId: media.id })
+            onCastToCode={(code, media, positionSec) =>
+              sendCastCommandToCode(code, 'load', {
+                mediaId: media.id,
+                ...(typeof positionSec === 'number' && positionSec > 0 ? { positionSec } : {}),
+              })
             }
             activeCastCode={activeCastCode}
+            pairedSession={pairedSession}
+            onJoinCastSession={joinCastSession}
+            onDisconnectCastSession={disconnectCastSession}
+            onSendCastCommand={(action, payload) =>
+              sendCastCommandToCode(activeCastCode, action, payload)
+            }
             onVaultChanged={refreshVault}
             onCreateWatchParty={createWatchParty}
             onJoinWatchParty={joinWatchParty}

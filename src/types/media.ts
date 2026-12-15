@@ -257,12 +257,15 @@ export interface PrivacyConfig {
 export interface CastSessionState {
   code: string;
   receiversCount: number;
+  deviceName?: string;
+  deviceType?: string;
   mediaId: string | null;
   status: 'idle' | 'playing' | 'paused';
   positionSec: number;
   volume: number;
   muted: boolean;
   updatedAt: number;
+  commandSeq?: number;
 }
 
 export interface WatchPartyParticipant {

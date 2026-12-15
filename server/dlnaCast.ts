@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import { isIP } from 'node:net';
+import os from 'node:os';
 
 export interface DlnaRenderer {
   id: string;
@@ -41,6 +42,24 @@ function isPrivateAddress(host: string): boolean {
     );
   }
   return false;
+}
+
+export function getPrivateIpv4Interfaces(
+  interfacesMap: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()
+): string[] {
+  const addresses = new Set<string>();
+  for (const entries of Object.values(interfacesMap)) {
+    if (!entries) continue;
+    for (const info of entries) {
+      if (!info || info.internal) continue;
+      const isV4 = info.family === 'IPv4' || (info.family as unknown) === 4;
+      if (!isV4) continue;
+      if (isPrivateAddress(info.address)) {
+        addresses.add(info.address);
+      }
+    }
+  }
+  return [...addresses];
 }
 
 function parseLocation(response: string): string | null {
@@ -145,7 +164,9 @@ export async function discoverDlnaRenderers(timeoutMs = 3000): Promise<DlnaRende
   const locations = new Set<string>();
   const messages = [
     'urn:schemas-upnp-org:device:MediaRenderer:1',
+    'urn:schemas-upnp-org:device:MediaRenderer:2',
     'urn:schemas-upnp-org:service:AVTransport:1',
+    'upnp:rootdevice',
     'ssdp:all',
   ].map((searchTarget) =>
     Buffer.from(
@@ -161,52 +182,89 @@ export async function discoverDlnaRenderers(timeoutMs = 3000): Promise<DlnaRende
     )
   );
 
-  let discovered: string[];
-  try {
-    discovered = await new Promise<string[]>((resolve, reject) => {
+  const boundedTimeoutMs = Math.min(Math.max(timeoutMs, 500), 5000);
+  const bindAddresses = Array.from(new Set([...getPrivateIpv4Interfaces(), '0.0.0.0']));
+
+  const probeOnAddress = (bindAddress: string): Promise<{ ok: boolean; error?: unknown }> =>
+    new Promise((resolve) => {
       const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
       let finished = false;
-      const finish = (error?: Error) => {
+      let sentAny = false;
+      let burstTimer: NodeJS.Timeout | null = null;
+      const done = (ok: boolean, error?: unknown) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
+        if (burstTimer) clearTimeout(burstTimer);
         try {
           socket.close();
         } catch {
           // The socket may not have been bound yet.
         }
-        if (error) reject(error);
-        else resolve([...locations]);
+        resolve({ ok, error });
       };
-      const timer = setTimeout(() => finish(), Math.min(Math.max(timeoutMs, 500), 5000));
+      const timer = setTimeout(() => done(sentAny), boundedTimeoutMs);
 
-      socket.on('error', (error) => finish(error));
+      socket.on('error', (error) => {
+        if (!sentAny) done(false, error);
+      });
       socket.on('message', (packet) => {
         const location = parseLocation(packet.toString('utf8'));
         if (location) locations.add(location);
       });
-      socket.bind(0, () => {
+
+      const sendBurst = () => {
         for (const message of messages) {
           socket.send(message, 1900, SSDP_ADDRESS, (error) => {
-            if (error) finish(error);
+            if (!error) sentAny = true;
           });
         }
-      });
+      };
+
+      try {
+        const onBound = () => {
+          try {
+            socket.setMulticastTTL(4);
+            if (bindAddress !== '0.0.0.0') {
+              socket.setMulticastInterface(bindAddress);
+            }
+          } catch {
+            // Best effort multicast interface selection
+          }
+          sentAny = true;
+          sendBurst();
+          burstTimer = setTimeout(() => {
+            if (!finished) sendBurst();
+          }, 350);
+        };
+        if (bindAddress === '0.0.0.0') {
+          socket.bind(0, onBound);
+        } else {
+          socket.bind(0, bindAddress, onBound);
+        }
+      } catch (error) {
+        done(false, error);
+      }
     });
-  } catch (error) {
+
+  const probeOutcomes = await Promise.all(bindAddresses.map(probeOnAddress));
+  if (locations.size === 0 && probeOutcomes.every((outcome) => !outcome.ok)) {
+    const firstError = probeOutcomes.find((outcome) => outcome.error)?.error;
     const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? String(error.code)
+      typeof firstError === 'object' && firstError !== null && 'code' in firstError
+        ? String(firstError.code)
         : '';
     if (['EACCES', 'EADDRNOTAVAIL', 'ENETUNREACH', 'EPERM'].includes(code)) {
       throw new Error(
         'La recherche DLNA est bloquée par les permissions réseau ou le pare-feu de l’hôte PlayOn.'
       );
     }
-    throw error;
+    if (firstError instanceof Error) {
+      throw firstError;
+    }
   }
 
-  const results = await Promise.all(discovered.map(readRenderer));
+  const results = await Promise.all([...locations].map(readRenderer));
   const now = Date.now();
   for (const [id, renderer] of rendererTargets) {
     if (renderer.expiresAt <= now) rendererTargets.delete(id);

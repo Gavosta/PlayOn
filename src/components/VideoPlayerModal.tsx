@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   AlertTriangle,
+  Cast,
   Check,
   Copy,
   Download,
@@ -33,6 +34,7 @@ import {
 } from 'lucide-react';
 import type {
   AudioTrackInfo,
+  CastSessionState,
   MediaItem,
   MusicRepeatMode,
   TranscodeAudioLayout,
@@ -45,6 +47,7 @@ import type {
   WatchPartyState,
   WatchProgressEntry,
 } from '../types/media';
+import { QuickCastModal } from './QuickCastModal';
 import { getNextMusicTrack } from '../utils/musicLibrary';
 import {
   getAllowedVideoQualities,
@@ -352,8 +355,15 @@ interface VideoPlayerModalProps {
   onClose: () => void;
   onStop?: (media: MediaItem) => void;
   onSwitchMedia?: (next: MediaItem) => void;
-  onCastToCode: (code: string, media: MediaItem) => Promise<void>;
+  onCastToCode: (code: string, media: MediaItem, positionSec?: number) => Promise<void>;
   activeCastCode: string;
+  pairedSession?: CastSessionState | null;
+  onJoinCastSession?: (code: string) => Promise<void>;
+  onDisconnectCastSession?: () => void;
+  onSendCastCommand?: (
+    action: 'load' | 'play' | 'pause' | 'seek' | 'volume' | 'mute' | 'stop',
+    payload?: { mediaId?: string; positionSec?: number; volume?: number; muted?: boolean }
+  ) => Promise<void>;
   onVaultChanged: () => Promise<void>;
   onCreateWatchParty: (options: CreateWatchPartyOptions) => Promise<void>;
   onJoinWatchParty: (roomCode: string, userName: string) => Promise<void>;
@@ -399,8 +409,12 @@ export function VideoPlayerModal({
   onClose,
   onStop,
   onSwitchMedia,
-  onCastToCode: _onCastToCode,
-  activeCastCode: _activeCastCode,
+  onCastToCode,
+  activeCastCode,
+  pairedSession = null,
+  onJoinCastSession,
+  onDisconnectCastSession,
+  onSendCastCommand,
   onVaultChanged,
   onCreateWatchParty,
   onJoinWatchParty,
@@ -408,6 +422,7 @@ export function VideoPlayerModal({
   onSendPartyChat,
   onLeaveWatchParty,
 }: VideoPlayerModalProps) {
+  const [quickCastOpen, setQuickCastOpen] = useState(false);
   const mediaElRef = useRef<HTMLMediaElement | null>(null);
   const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   const isNativeAndroidWebView = /PlayOnAndroid/i.test(userAgent);
@@ -4910,6 +4925,32 @@ export function VideoPlayerModal({
                 </button>
               )}
 
+              {_canCastTv && !trailerMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    revealControls();
+                    setQuickCastOpen(true);
+                  }}
+                  aria-label="Diffuser sur une TV ou un autre écran"
+                  title={
+                    pairedSession?.receiversCount
+                      ? `Diffuser · Jumelé (${pairedSession.code})`
+                      : 'Diffuser sur une TV ou détecter un écran'
+                  }
+                  className={`relative inline-flex items-center justify-center min-w-[40px] min-h-[36px] px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                    pairedSession?.receiversCount
+                      ? 'bg-[#FB923C]/20 border border-[#FB923C]/50 text-[#FDBA74]'
+                      : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15 hover:border-[#FB923C]/60'
+                  }`}
+                >
+                  <Cast className="w-4 h-4" />
+                  {Boolean(pairedSession?.receiversCount) && (
+                    <span className="ml-1.5 w-2 h-2 rounded-full bg-[#22C55E]" />
+                  )}
+                </button>
+              )}
+
             </div>
           </div>
         </div>
@@ -5572,6 +5613,36 @@ export function VideoPlayerModal({
           </div>
         )}
       </div>
+
+      {quickCastOpen && _canCastTv && (
+        <QuickCastModal
+          open={quickCastOpen}
+          onClose={() => setQuickCastOpen(false)}
+          authToken={authToken}
+          pairedSession={pairedSession}
+          activeCastCode={activeCastCode}
+          catalog={catalog}
+          network={_network}
+          activeMedia={media}
+          initialPositionSec={getActualCurrentTime()}
+          onJoinSession={onJoinCastSession || (async () => {})}
+          onDisconnectSession={onDisconnectCastSession}
+          onSendCommand={onSendCastCommand}
+          onCastToCode={async (code, targetMedia, positionSec) => {
+            await onCastToCode(code, targetMedia, positionSec);
+            const el = mediaElRef.current;
+            if (el && !el.paused) {
+              userPausedRef.current = true;
+              try {
+                el.pause();
+              } catch {
+                // Ignore
+              }
+              setIsPlaying(false);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

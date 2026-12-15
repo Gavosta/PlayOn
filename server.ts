@@ -4180,7 +4180,10 @@ async function startServer() {
       !/\bgzip\b/i.test(acceptEncoding) ||
       req.path.startsWith('/api/stream/') ||
       req.path.startsWith('/api/downloads/') ||
-      req.path.startsWith('/api/covers/')
+      req.path.startsWith('/api/covers/') ||
+      req.path.startsWith('/api/cast/events/') ||
+      req.path.startsWith('/api/watch-party/events/') ||
+      req.path.startsWith('/api/announcements/stream')
     ) {
       next();
       return;
@@ -10453,7 +10456,48 @@ async function startServer() {
     }
   });
 
+  const resolveCastDeviceMeta = (
+    req: Request,
+    rawName?: unknown,
+    rawType?: unknown
+  ): { deviceName: string; deviceType: string } => {
+    const caller = getAuthenticatedUser(req);
+    const parsed = parseDeviceFromRequest(req, caller?.id || 'guest');
+    const cleanName =
+      typeof rawName === 'string' ? rawName.trim().slice(0, 48) : '';
+    const cleanType =
+      typeof rawType === 'string'
+        ? rawType.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24)
+        : '';
+    const ua = String(req.headers['user-agent'] || '');
+    const defaultName =
+      parsed.deviceType === 'firestick'
+        ? 'Fire TV Stick'
+        : /Android\s?TV|GoogleTV|SHIELD|SmartTV|Tizen|Web0S|WebOS|VIDAA/i.test(ua)
+          ? 'Téléviseur'
+          : `Écran TV (${parsed.osName !== 'Inconnu' ? parsed.osName : parsed.browserOrApp})`;
+    return {
+      deviceName: cleanName || defaultName,
+      deviceType: cleanType || parsed.deviceType,
+    };
+  };
+
+  app.get('/api/cast/sessions', requireMediaViewer, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = getAuthenticatedUser(req);
+    if (!hasClientPermission(caller, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
+    const sessions = Array.from(castSessions.values())
+      .map((record) => record.state)
+      .filter((state) => state.receiversCount > 0)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    res.json({ sessions });
+  });
+
   app.post('/api/cast/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const caller = getAuthenticatedUser(req);
     if (!hasClientPermission(caller, 'canCastTv')) {
       res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
@@ -10463,9 +10507,17 @@ async function startServer() {
       typeof req.body?.code === 'string' && /^\d{6}$/.test(req.body.code.trim())
         ? req.body.code.trim()
         : null;
+    const deviceMeta = resolveCastDeviceMeta(req, req.body?.deviceName, req.body?.deviceType);
 
     if (requestedCode && castSessions.has(requestedCode)) {
-      res.json(castSessions.get(requestedCode)!.state);
+      const existing = castSessions.get(requestedCode)!;
+      if (typeof req.body?.deviceName === 'string' && req.body.deviceName.trim()) {
+        existing.state.deviceName = deviceMeta.deviceName;
+      }
+      if (typeof req.body?.deviceType === 'string' && req.body.deviceType.trim()) {
+        existing.state.deviceType = deviceMeta.deviceType;
+      }
+      res.json(existing.state);
       return;
     }
 
@@ -10474,12 +10526,15 @@ async function startServer() {
       state: {
         code,
         receiversCount: 0,
+        deviceName: deviceMeta.deviceName,
+        deviceType: deviceMeta.deviceType,
         mediaId: null,
         status: 'idle',
         positionSec: 0,
         volume: 1,
         muted: false,
         updatedAt: Date.now(),
+        commandSeq: 0,
       },
       subscribers: new Set(),
     };
@@ -10488,6 +10543,7 @@ async function startServer() {
   });
 
   app.get('/api/cast/session/:code', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const code = String(req.params.code || '').trim();
     if (!/^\d{6}$/.test(code)) {
       res.status(400).json({ error: 'Code à 6 chiffres requis.' });
@@ -10507,25 +10563,34 @@ async function startServer() {
       res.status(400).end();
       return;
     }
+    const isReceiver = req.query.role === 'receiver';
+    const receiverMeta = isReceiver
+      ? resolveCastDeviceMeta(req, req.query.deviceName, req.query.deviceType)
+      : null;
     let record = castSessions.get(code);
     if (!record) {
       record = {
         state: {
           code,
           receiversCount: 0,
+          deviceName: receiverMeta?.deviceName,
+          deviceType: receiverMeta?.deviceType,
           mediaId: null,
           status: 'idle',
           positionSec: 0,
           volume: 1,
           muted: false,
           updatedAt: Date.now(),
+          commandSeq: 0,
         },
         subscribers: new Set(),
       };
       castSessions.set(code, record);
+    } else if (receiverMeta) {
+      record.state.deviceName = receiverMeta.deviceName;
+      record.state.deviceType = receiverMeta.deviceType;
     }
 
-    const isReceiver = req.query.role === 'receiver';
     req.socket?.setTimeout?.(0);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store, no-transform');
@@ -10557,6 +10622,7 @@ async function startServer() {
   });
 
   app.post('/api/cast/command', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const caller = getAuthenticatedUser(req);
     if (!hasClientPermission(caller, 'canCastTv')) {
       res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
@@ -10580,6 +10646,7 @@ async function startServer() {
           volume: 1,
           muted: false,
           updatedAt: Date.now(),
+          commandSeq: 0,
         },
         subscribers: new Set(),
       };
@@ -10587,24 +10654,50 @@ async function startServer() {
     }
 
     const action = String(body.action || '');
-    if (action === 'load' && typeof body.mediaId === 'string') {
+    if (action === 'sync') {
+      if (typeof body.mediaId === 'string' || body.mediaId === null) {
+        record.state.mediaId = body.mediaId;
+      }
+      if (body.status === 'idle' || body.status === 'playing' || body.status === 'paused') {
+        record.state.status = body.status;
+      }
+      if (typeof body.positionSec === 'number' && Number.isFinite(body.positionSec)) {
+        record.state.positionSec = Math.max(0, body.positionSec);
+      }
+      if (typeof body.volume === 'number' && Number.isFinite(body.volume)) {
+        record.state.volume = Math.min(1, Math.max(0, body.volume));
+      }
+      if (typeof body.muted === 'boolean') {
+        record.state.muted = body.muted;
+      }
+    } else if (action === 'load' && typeof body.mediaId === 'string') {
       record.state.mediaId = body.mediaId;
       record.state.status = 'playing';
-      record.state.positionSec = 0;
+      record.state.positionSec =
+        typeof body.positionSec === 'number' && Number.isFinite(body.positionSec)
+          ? Math.max(0, body.positionSec)
+          : 0;
+      record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else if (action === 'play') {
       record.state.status = 'playing';
+      record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else if (action === 'pause') {
       record.state.status = 'paused';
-    } else if (action === 'seek' && typeof body.positionSec === 'number') {
+      record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
+    } else if (action === 'seek' && typeof body.positionSec === 'number' && Number.isFinite(body.positionSec)) {
       record.state.positionSec = Math.max(0, body.positionSec);
-    } else if (action === 'volume' && typeof body.volume === 'number') {
+      record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
+    } else if (action === 'volume' && typeof body.volume === 'number' && Number.isFinite(body.volume)) {
       record.state.volume = Math.min(1, Math.max(0, body.volume));
+      record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else if (action === 'mute' && typeof body.muted === 'boolean') {
       record.state.muted = body.muted;
+      record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else if (action === 'stop') {
       record.state.status = 'idle';
       record.state.mediaId = null;
       record.state.positionSec = 0;
+      record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else {
       res.status(400).json({ error: 'Commande Cast non reconnue.' });
       return;
