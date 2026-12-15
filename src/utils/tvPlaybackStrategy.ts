@@ -85,6 +85,10 @@ export function isTouchTabletOrMobileClient(opts?: {
 
 export type TvStreamTransportMode = 'apple-native-hls' | 'mse-hls' | 'direct';
 
+export function getPlaybackStallRecoveryMs(isHlsStream: boolean): number {
+  return isHlsStream ? 18_000 : 10_000;
+}
+
 export function shouldForceSafeVideoTranscode(opts: {
   safeMode: boolean;
   isNativeAndroidWebView: boolean;

@@ -19,7 +19,13 @@ describe('Windows Player package', () => {
     assert.match(playerSource, /^using System\.Collections\.Generic;$/m);
     assert.match(playerSource, /class NativePlayerForm/);
     assert.match(playerSource, /class NativeMediaPlayerForm : Form/);
+    assert.match(playerSource, /MaxJsonLength = 50 \* 1024 \* 1024/);
     assert.match(playerSource, /\/api\/media/);
+    assert.match(playerSource, /\/api\/family\/profiles/);
+    assert.match(playerSource, /class NativeFamilyProfile/);
+    assert.match(playerSource, /Qui regarde \?/);
+    assert.match(playerSource, /Gérer les profils/);
+    assert.match(playerSource, /Changer de profil/);
     assert.match(playerSource, /\/api\/stream\//);
     assert.match(playerSource, /System\.Web\.Script\.Serialization/);
     assert.match(playerSource, /NativeLogin\(/);

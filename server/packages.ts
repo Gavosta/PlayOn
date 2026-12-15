@@ -2779,6 +2779,16 @@ using Microsoft.Win32;
 
 namespace PlayOnPlayer
 {
+    class NativeFamilyProfile
+    {
+        public string id;
+        public string name;
+        public string username;
+        public string linkedUsername;
+        public string avatarColor;
+        public bool hasPin;
+    }
+
     class NativeMediaItem
     {
         public string id;
@@ -2928,7 +2938,12 @@ namespace PlayOnPlayer
         private readonly StatusStrip statusStrip;
         private readonly ToolStripStatusLabel statusLabel;
         private readonly List<NativeMediaItem> allMedia = new List<NativeMediaItem>();
+        private readonly List<NativeFamilyProfile> familyProfiles = new List<NativeFamilyProfile>();
+        private readonly Panel catalogPanel;
+        private readonly Panel profilePickerPanel;
+        private readonly FlowLayoutPanel profileFlow;
         private NativeMediaPlayerForm nativeMediaPlayer;
+        private string activeProfileName = "";
 
         public NativePlayerForm(string serverUrl)
         {
@@ -2940,6 +2955,14 @@ namespace PlayOnPlayer
             ForeColor = Color.FromArgb(244, 245, 247);
             Icon = LoadPlayOnIcon();
             MinimumSize = new Size(960, 540);
+
+            catalogPanel = new Panel();
+            catalogPanel.Dock = DockStyle.Fill;
+            FlowLayoutPanel pickerFlow;
+            profilePickerPanel = BuildProfilePickerPanel(out pickerFlow);
+            profileFlow = pickerFlow;
+            profilePickerPanel.Dock = DockStyle.Fill;
+            profilePickerPanel.Visible = false;
 
             var topBar = new Panel();
             topBar.Dock = DockStyle.Top;
@@ -2968,9 +2991,19 @@ namespace PlayOnPlayer
             refreshButton.BackColor = Color.FromArgb(38, 45, 62);
             refreshButton.Click += (s, e) => LoadCatalogAsync();
 
+            var profileButton = new Button();
+            profileButton.Text = "Changer de profil";
+            profileButton.Location = new Point(750, 20);
+            profileButton.Size = new Size(140, 34);
+            profileButton.FlatStyle = FlatStyle.Flat;
+            profileButton.ForeColor = Color.FromArgb(244, 245, 247);
+            profileButton.BackColor = Color.FromArgb(38, 45, 62);
+            profileButton.Click += (s, e) => ShowProfilePicker(familyProfiles);
+
             topBar.Controls.Add(title);
             topBar.Controls.Add(searchBox);
             topBar.Controls.Add(refreshButton);
+            topBar.Controls.Add(profileButton);
 
             mediaList = new ListView();
             mediaList.Dock = DockStyle.Fill;
@@ -2994,10 +3027,308 @@ namespace PlayOnPlayer
             statusLabel.ForeColor = Color.FromArgb(154, 163, 178);
             statusStrip.Items.Add(statusLabel);
 
-            Controls.Add(mediaList);
-            Controls.Add(statusStrip);
-            Controls.Add(topBar);
-            Shown += (s, e) => LoadCatalogAsync();
+            catalogPanel.Controls.Add(mediaList);
+            catalogPanel.Controls.Add(statusStrip);
+            catalogPanel.Controls.Add(topBar);
+            Controls.Add(catalogPanel);
+            Controls.Add(profilePickerPanel);
+            Shown += (s, e) => LoadProfilesAsync();
+        }
+
+        private Panel BuildProfilePickerPanel(out FlowLayoutPanel profiles)
+        {
+            var panel = new Panel();
+            panel.BackColor = Color.FromArgb(7, 9, 12);
+
+            var content = new Panel();
+            content.Size = new Size(620, 430);
+            content.Anchor = AnchorStyles.None;
+            panel.Controls.Add(content);
+            panel.Resize += (s, e) => {
+                content.Left = Math.Max(0, (panel.ClientSize.Width - content.Width) / 2);
+                content.Top = Math.Max(0, (panel.ClientSize.Height - content.Height) / 2);
+            };
+
+            var logo = new Label();
+            logo.Text = "PlayOn";
+            logo.Font = new Font("Segoe UI", 42, FontStyle.Bold);
+            logo.ForeColor = Color.White;
+            logo.TextAlign = ContentAlignment.MiddleCenter;
+            logo.Location = new Point(0, 24);
+            logo.Size = new Size(620, 70);
+
+            var subtitle = new Label();
+            subtitle.Text = "SERVEUR HOTE WINDOWS";
+            subtitle.Font = new Font("Consolas", 10, FontStyle.Bold);
+            subtitle.ForeColor = Color.FromArgb(154, 163, 178);
+            subtitle.TextAlign = ContentAlignment.MiddleCenter;
+            subtitle.Location = new Point(0, 105);
+            subtitle.Size = new Size(620, 24);
+
+            var accent = new Panel();
+            accent.BackColor = Color.FromArgb(251, 146, 60);
+            accent.Location = new Point(230, 145);
+            accent.Size = new Size(160, 3);
+
+            var prompt = new Label();
+            prompt.Text = "Qui regarde ?";
+            prompt.Font = new Font("Segoe UI", 11, FontStyle.Bold);
+            prompt.ForeColor = Color.FromArgb(154, 163, 178);
+            prompt.TextAlign = ContentAlignment.MiddleCenter;
+            prompt.Location = new Point(0, 174);
+            prompt.Size = new Size(620, 28);
+
+            profiles = new FlowLayoutPanel();
+            profiles.FlowDirection = FlowDirection.LeftToRight;
+            profiles.WrapContents = true;
+            profiles.AutoScroll = true;
+            profiles.Location = new Point(20, 214);
+            profiles.Size = new Size(580, 150);
+            profiles.BackColor = Color.Transparent;
+            profiles.Padding = new Padding(6);
+
+            var manageProfiles = new LinkLabel();
+            manageProfiles.Name = "manageProfiles";
+            manageProfiles.Text = "Gérer les profils";
+            manageProfiles.Font = new Font("Segoe UI", 9);
+            manageProfiles.LinkColor = Color.FromArgb(154, 163, 178);
+            manageProfiles.ActiveLinkColor = Color.FromArgb(251, 146, 60);
+            manageProfiles.VisitedLinkColor = Color.FromArgb(154, 163, 178);
+            manageProfiles.TextAlign = ContentAlignment.MiddleCenter;
+            manageProfiles.Location = new Point(0, 382);
+            manageProfiles.Size = new Size(620, 28);
+            manageProfiles.LinkClicked += (s, e) => {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(baseUrl + "/?mode=client") { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(panel, "Impossible d'ouvrir la gestion des profils : " + ex.Message, "PlayOn", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
+
+            content.Controls.AddRange(new Control[] { logo, subtitle, accent, prompt, profiles, manageProfiles });
+            return panel;
+        }
+
+        private static JavaScriptSerializer CreateJsonSerializer()
+        {
+            return new JavaScriptSerializer { MaxJsonLength = 50 * 1024 * 1024, RecursionLimit = 100 };
+        }
+
+        private void LoadProfilesAsync()
+        {
+            statusLabel.Text = "Chargement des profils...";
+            ThreadPool.QueueUserWorkItem(_ => {
+                try
+                {
+                    var request = CreateRequest(baseUrl + "/api/family/profiles", "GET");
+                    using (var response = (HttpWebResponse)request.GetResponse())
+                    using (var stream = response.GetResponseStream())
+                    using (var reader = new StreamReader(stream))
+                    {
+                        string json = reader.ReadToEnd();
+                        var data = CreateJsonSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                        object profilesObject;
+                        if (data == null || !data.TryGetValue("profiles", out profilesObject))
+                            profilesObject = new object[0];
+                        var profileArray = profilesObject as object[];
+                        var profiles = new List<NativeFamilyProfile>();
+                        if (profileArray != null)
+                        {
+                            foreach (object profileObject in profileArray)
+                            {
+                                var profileData = profileObject as Dictionary<string, object>;
+                                if (profileData == null) continue;
+                                var profile = new NativeFamilyProfile();
+                                profile.id = ReadJsonString(profileData, "id");
+                                profile.name = ReadJsonString(profileData, "name");
+                                profile.username = ReadJsonString(profileData, "username");
+                                profile.linkedUsername = ReadJsonString(profileData, "linkedUsername");
+                                profile.avatarColor = ReadJsonString(profileData, "avatarColor");
+                                object hasPin;
+                                profile.hasPin = profileData.TryGetValue("hasPin", out hasPin) && hasPin != null && Convert.ToBoolean(hasPin);
+                                if (!string.IsNullOrEmpty(profile.id)) profiles.Add(profile);
+                            }
+                        }
+                        BeginInvoke((Action)(() => {
+                            familyProfiles.Clear();
+                            familyProfiles.AddRange(profiles);
+                            ShowProfilePicker(familyProfiles);
+                        }));
+                    }
+                }
+                catch (WebException ex)
+                {
+                    var response = ex.Response as HttpWebResponse;
+                    if (response != null && (int)response.StatusCode == 401)
+                    {
+                        BeginInvoke((Action)(() => PromptNativeLogin()));
+                    }
+                    else
+                    {
+                        string detail = response != null
+                            ? "HTTP " + (int)response.StatusCode + " — " + response.StatusDescription
+                            : ex.Message;
+                        BeginInvoke((Action)(() => MessageBox.Show(this, "Impossible de charger les profils : " + detail, "PlayOn", MessageBoxButtons.OK, MessageBoxIcon.Error)));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    BeginInvoke((Action)(() => MessageBox.Show(this, "Impossible de charger les profils : " + ex.Message, "PlayOn", MessageBoxButtons.OK, MessageBoxIcon.Error)));
+                }
+            });
+        }
+
+        private void ShowProfilePicker(List<NativeFamilyProfile> profiles)
+        {
+            profileFlow.Controls.Clear();
+            foreach (NativeFamilyProfile profile in profiles)
+            {
+                var card = new Panel();
+                card.Size = new Size(108, 126);
+                card.Margin = new Padding(6);
+                card.BackColor = Color.Transparent;
+
+                var bubble = new Button();
+                string username = !string.IsNullOrEmpty(profile.username)
+                    ? profile.username
+                    : (!string.IsNullOrEmpty(profile.linkedUsername) ? profile.linkedUsername : profile.name);
+                bubble.Text = string.IsNullOrEmpty(username) ? "?" : username.Substring(0, 1).ToUpperInvariant();
+                bubble.Font = new Font("Segoe UI", 22, FontStyle.Bold);
+                bubble.ForeColor = Color.FromArgb(9, 11, 16);
+                bubble.BackColor = ParseProfileColor(profile.avatarColor);
+                bubble.FlatStyle = FlatStyle.Flat;
+                bubble.FlatAppearance.BorderSize = 1;
+                bubble.FlatAppearance.BorderColor = Color.FromArgb(100, 255, 255, 255);
+                bubble.Size = new Size(76, 76);
+                bubble.Location = new Point(16, 2);
+                bubble.Tag = profile;
+                bubble.Click += (s, e) => SelectProfile((NativeFamilyProfile)((Button)s).Tag);
+
+                var name = new Label();
+                name.Text = string.IsNullOrEmpty(profile.name) ? username : profile.name;
+                name.Font = new Font("Segoe UI", 9);
+                name.ForeColor = Color.FromArgb(232, 234, 237);
+                name.TextAlign = ContentAlignment.MiddleCenter;
+                name.AutoEllipsis = true;
+                name.Location = new Point(0, 84);
+                name.Size = new Size(108, 30);
+
+                card.Controls.Add(bubble);
+                card.Controls.Add(name);
+                profileFlow.Controls.Add(card);
+            }
+
+            if (profiles.Count == 0)
+            {
+                MessageBox.Show(this, "Aucun profil n'est disponible pour ce compte.", "PlayOn", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                statusLabel.Text = "Aucun profil disponible.";
+                return;
+            }
+
+            profilePickerPanel.Visible = true;
+            catalogPanel.Visible = false;
+            profilePickerPanel.BringToFront();
+        }
+
+        private static Color ParseProfileColor(string value)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(value)) return ColorTranslator.FromHtml(value);
+            }
+            catch { }
+            return Color.FromArgb(251, 146, 60);
+        }
+
+        private void SelectProfile(NativeFamilyProfile profile)
+        {
+            if (!profile.hasPin)
+            {
+                ActivateProfile(profile);
+                return;
+            }
+
+            using (var pinDialog = new Form())
+            {
+                pinDialog.Text = "Code NIP";
+                pinDialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                pinDialog.StartPosition = FormStartPosition.CenterParent;
+                pinDialog.MaximizeBox = false;
+                pinDialog.MinimizeBox = false;
+                pinDialog.Size = new Size(350, 160);
+                pinDialog.BackColor = Color.FromArgb(17, 21, 30);
+                pinDialog.ForeColor = Color.FromArgb(244, 245, 247);
+                var pin = new TextBox { Location = new Point(20, 42), Size = new Size(290, 28), UseSystemPasswordChar = true };
+                var verify = new Button { Text = "Continuer", Location = new Point(20, 82), Size = new Size(290, 34) };
+                verify.BackColor = Color.FromArgb(251, 146, 60);
+                verify.ForeColor = Color.FromArgb(9, 11, 16);
+                verify.FlatStyle = FlatStyle.Flat;
+                verify.Click += (s, e) => {
+                    string error;
+                    if (VerifyProfilePin(profile, pin.Text, out error))
+                    {
+                        pinDialog.DialogResult = DialogResult.OK;
+                        pinDialog.Close();
+                    }
+                    else
+                    {
+                        MessageBox.Show(pinDialog, error, "Code NIP", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        pin.SelectAll();
+                        pin.Focus();
+                    }
+                };
+                pinDialog.Controls.Add(new Label { Text = "Entrez le code NIP de " + profile.name, Location = new Point(20, 18), AutoSize = true });
+                pinDialog.Controls.Add(pin);
+                pinDialog.Controls.Add(verify);
+                pinDialog.AcceptButton = verify;
+                if (pinDialog.ShowDialog(this) == DialogResult.OK) ActivateProfile(profile);
+            }
+        }
+
+        private bool VerifyProfilePin(NativeFamilyProfile profile, string pin, out string error)
+        {
+            error = "Code NIP incorrect.";
+            try
+            {
+                var request = CreateRequest(baseUrl + "/api/family/profiles/" + Uri.EscapeDataString(profile.id) + "/verify-pin", "POST");
+                request.ContentType = "application/json";
+                byte[] bytes = Encoding.UTF8.GetBytes(CreateJsonSerializer().Serialize(new Dictionary<string, object> { { "pin", pin ?? "" } }));
+                request.ContentLength = bytes.Length;
+                using (var requestStream = request.GetRequestStream()) requestStream.Write(bytes, 0, bytes.Length);
+                using (var response = (HttpWebResponse)request.GetResponse())
+                {
+                    return response.StatusCode == HttpStatusCode.OK;
+                }
+            }
+            catch (WebException ex)
+            {
+                var response = ex.Response as HttpWebResponse;
+                if (response != null)
+                {
+                    using (var responseStream = response.GetResponseStream())
+                    using (var reader = new StreamReader(responseStream))
+                    {
+                        var data = CreateJsonSerializer().DeserializeObject(reader.ReadToEnd()) as Dictionary<string, object>;
+                        string serverError = ReadJsonString(data, "error");
+                        if (!string.IsNullOrEmpty(serverError)) error = serverError;
+                    }
+                }
+                else error = "Impossible de vérifier le code NIP : " + ex.Message;
+                return false;
+            }
+        }
+
+        private void ActivateProfile(NativeFamilyProfile profile)
+        {
+            activeProfileName = string.IsNullOrEmpty(profile.name) ? profile.username : profile.name;
+            profilePickerPanel.Visible = false;
+            catalogPanel.Visible = true;
+            catalogPanel.BringToFront();
+            Text = "PlayOn — " + activeProfileName;
+            LoadCatalogAsync();
         }
 
         private Icon LoadPlayOnIcon()
@@ -3037,7 +3368,7 @@ namespace PlayOnPlayer
                     using (var reader = new StreamReader(stream))
                     {
                         string json = reader.ReadToEnd();
-                        var serializer = new JavaScriptSerializer();
+                        var serializer = CreateJsonSerializer();
                         var data = serializer.DeserializeObject(json) as Dictionary<string, object>;
                         object itemsObject;
                         if (data == null || !data.TryGetValue("items", out itemsObject)) itemsObject = new object[0];
@@ -3138,7 +3469,7 @@ namespace PlayOnPlayer
                 login.Controls.Add(loginButton);
                 login.AcceptButton = loginButton;
                 if (login.ShowDialog(this) == DialogResult.OK)
-                    LoadCatalogAsync();
+                    LoadProfilesAsync();
                 else
                     statusLabel.Text = "Connexion annulee. Verifiez l'adresse du serveur puis reessayez.";
             }
@@ -3152,7 +3483,7 @@ namespace PlayOnPlayer
             {
                 var request = CreateRequest(baseUrl + "/api/auth/login", "POST");
                 request.ContentType = "application/json";
-                var payload = new JavaScriptSerializer().Serialize(new Dictionary<string, object> {
+                var payload = CreateJsonSerializer().Serialize(new Dictionary<string, object> {
                     { "identifier", identifier },
                     { "password", password },
                     { "deviceType", "windows-native" }
@@ -3166,7 +3497,7 @@ namespace PlayOnPlayer
                 using (var reader = new StreamReader(responseStream))
                 {
                     string json = reader.ReadToEnd();
-                    var data = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                    var data = CreateJsonSerializer().DeserializeObject(json) as Dictionary<string, object>;
                     authToken = ReadJsonString(data, "token");
                     if (string.IsNullOrEmpty(authToken))
                     {
@@ -3188,7 +3519,7 @@ namespace PlayOnPlayer
                         using (var reader = new StreamReader(responseStream))
                             json = reader.ReadToEnd();
                     }
-                    var data = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                    var data = CreateJsonSerializer().DeserializeObject(json) as Dictionary<string, object>;
                     string serverError = ReadJsonString(data, "error");
                     error = !string.IsNullOrEmpty(serverError)
                         ? serverError
@@ -3251,7 +3582,7 @@ namespace PlayOnPlayer
                     using (var reader = new StreamReader(stream))
                     {
                         string json = reader.ReadToEnd();
-                        var data = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                        var data = CreateJsonSerializer().DeserializeObject(json) as Dictionary<string, object>;
                         object ticketObject;
                         if (data == null || !data.TryGetValue("ticket", out ticketObject)) return;
                         string ticket = Convert.ToString(ticketObject);

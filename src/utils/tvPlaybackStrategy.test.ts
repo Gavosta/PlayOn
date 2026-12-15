@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildTvCompatibleStreamParams,
+  getPlaybackStallRecoveryMs,
   isAmazonFireTvApp,
   isAppleWebKitUserAgent,
   isFireTvUserAgent,
@@ -15,6 +16,11 @@ import {
 } from './tvPlaybackStrategy.ts';
 
 describe('Fire TV playback strategy', () => {
+  it('recovers direct playback stalls sooner than HLS stalls', () => {
+    assert.equal(getPlaybackStallRecoveryMs(false), 10_000);
+    assert.equal(getPlaybackStallRecoveryMs(true), 18_000);
+  });
+
   it('forces safe transcoding for native Android video while leaving audio unchanged', () => {
     assert.equal(
       shouldForceSafeVideoTranscode({

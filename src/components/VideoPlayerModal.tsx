@@ -81,6 +81,7 @@ import { isSeriesMediaItem } from './MediaDetailView';
 import { resolveAdjacentMediaItems } from '../utils/playerQueue';
 import {
   isAmazonFireTvApp,
+  getPlaybackStallRecoveryMs,
   isPrematurePlaybackStop,
   isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
@@ -2686,7 +2687,7 @@ export function VideoPlayerModal({
         internalReloadingRef.current = false;
         setIsBuffering(false);
         setPlaybackError(
-          'Le lecteur n’a pas pu décoder ce flux vidéo/audio. Vérifiez que FFmpeg est bien présent sur le serveur Hôte.'
+          'La lecture n’a pas pu être rétablie après plusieurs tentatives. Vérifiez la connexion au serveur Hôte et ses journaux de transcodage.'
         );
       }
     },
@@ -3052,11 +3053,11 @@ export function VideoPlayerModal({
             softNudgeAttemptedAtRef.current = now;
             if (hlsControllerRef.current) {
               hlsControllerRef.current.nudge();
-            } else if (el.paused) {
+            } else {
               void el.play().catch(() => {});
             }
           }
-          const stallThresholdMs = isHlsStream ? 26_000 : 14_000;
+          const stallThresholdMs = getPlaybackStallRecoveryMs(isHlsStream);
           const stallBlipLimit = isHlsStream ? 12 : 8;
           if (
             stalledForMs >= stallThresholdMs ||
@@ -3364,7 +3365,6 @@ export function VideoPlayerModal({
       setIsPlaying(false);
       persistPausedProgressForMedia(media, position, totalDuration);
       if (detail.reason === 'error') {
-        setNativeExoPlayerFailed(true);
         triggerQualityFallback('video', undefined, true);
       } else if (detail.reason === 'user') {
         handleClosePlayer();

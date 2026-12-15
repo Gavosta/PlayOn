@@ -1237,6 +1237,12 @@ export function streamTranscodedMedia(
           error: stderrText.trim() || `Échec transcodage audio (code ${code ?? -1}).`,
         });
       } else if (!res.writableEnded) {
+        if (code !== 0) {
+          console.error(
+            `[PlayOn] FFmpeg audio stream ended after sending data (code ${code ?? -1}):`,
+            stderrText.trim() || 'no stderr output'
+          );
+        }
         res.end();
       }
       finishOnce();
@@ -1451,6 +1457,12 @@ export function streamTranscodedMedia(
           error: stderrText.trim() || `Échec transcodage vidéo (code ${code ?? -1}).`,
         });
       } else if (!res.writableEnded) {
+        if (code !== 0) {
+          console.error(
+            `[PlayOn] FFmpeg video stream ended after sending data (code ${code ?? -1}):`,
+            stderrText.trim() || 'no stderr output'
+          );
+        }
         res.end();
       }
       finishOnce();
