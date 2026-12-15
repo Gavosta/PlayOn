@@ -303,6 +303,36 @@ jobs:
           }
           $hostDir = (Resolve-Path "build\release-sources\windows-server").Path
           $clientDir = (Resolve-Path "build\release-sources\windows").Path
+          $wpfReferenceNames = @(
+            "WindowsFormsIntegration.dll",
+            "PresentationCore.dll",
+            "PresentationFramework.dll",
+            "WindowsBase.dll",
+            "System.Xaml.dll"
+          )
+          $referenceAssemblyRoot = Join-Path ${env:ProgramFiles(x86)} "Reference Assemblies\Microsoft\Framework\.NETFramework"
+          $referenceAssemblyCandidates = @()
+          if (Test-Path $referenceAssemblyRoot) {
+            $referenceAssemblyCandidates += Get-ChildItem -Path $referenceAssemblyRoot -Directory |
+              Sort-Object { [version]$_.Name.TrimStart('v') } -Descending |
+              ForEach-Object { $_.FullName }
+          }
+          $runtimeWpfDirectory = Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\WPF"
+          if (Test-Path $runtimeWpfDirectory) {
+            $referenceAssemblyCandidates += $runtimeWpfDirectory
+          }
+          $wpfReferenceDirectory = $referenceAssemblyCandidates | Where-Object {
+            $candidate = $_
+            (@($wpfReferenceNames | Where-Object { -not (Test-Path (Join-Path $candidate $_)) })).Count -eq 0
+          } | Select-Object -First 1
+          if (-not $wpfReferenceDirectory) {
+            throw "Could not locate the .NET Framework WPF reference assemblies required by PlayOnPlayer.cs."
+          }
+          $playerReferenceArgs = @(
+            "-reference:System.Windows.Forms.dll",
+            "-reference:System.Drawing.dll",
+            "-reference:System.Web.Extensions.dll"
+          ) + ($wpfReferenceNames | ForEach-Object { "-reference:$(Join-Path $wpfReferenceDirectory $_)" })
 
           Push-Location $hostDir
           try {
@@ -314,7 +344,7 @@ jobs:
 
           Push-Location $clientDir
           try {
-            & $csc -nologo -codepage:65001 -target:winexe -win32icon:playon.ico -out:PlayOn-Player.exe -reference:System.Windows.Forms.dll -reference:System.Drawing.dll -reference:System.Web.Extensions.dll -reference:WindowsFormsIntegration.dll -reference:PresentationCore.dll -reference:PresentationFramework.dll -reference:WindowsBase.dll -reference:System.Xaml.dll PlayOnPlayer.cs
+            & $csc -nologo -codepage:65001 -target:winexe -win32icon:playon.ico -out:PlayOn-Player.exe @playerReferenceArgs PlayOnPlayer.cs
             if ($LASTEXITCODE -ne 0) { throw "csc.exe failed for PlayOnPlayer.cs (exit $LASTEXITCODE)" }
           } finally {
             Pop-Location

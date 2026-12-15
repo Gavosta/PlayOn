@@ -34,14 +34,23 @@ describe('Windows Player package', () => {
     assert.match(buildScript, /WindowsFormsIntegration\.dll/);
     assert.match(buildScript, /PresentationFramework\.dll/);
     assert.match(buildScript, /System\.Xaml\.dll/);
+    assert.match(buildScript, /set WPFREF=%%D/);
+    assert.match(buildScript, /\/reference:"%WPFREF%\\PresentationFramework\.dll"/);
     const releaseWorkflow = fs.readFileSync(
       new URL('../.github/workflows/release.yml', import.meta.url),
       'utf8'
     );
-    assert.match(
-      releaseWorkflow,
-      /-reference:WindowsFormsIntegration\.dll.*-reference:PresentationCore\.dll.*-reference:PresentationFramework\.dll.*PlayOnPlayer\.cs/
-    );
+    assert.match(releaseWorkflow, /\$referenceAssemblyRoot = Join-Path/);
+    assert.match(releaseWorkflow, /@playerReferenceArgs PlayOnPlayer\.cs/);
+    for (const reference of [
+      'WindowsFormsIntegration.dll',
+      'PresentationCore.dll',
+      'PresentationFramework.dll',
+      'WindowsBase.dll',
+      'System.Xaml.dll',
+    ]) {
+      assert.ok(releaseWorkflow.includes(reference));
+    }
     assert.doesNotMatch(playerSource, /(^|[^a-zA-Z0-9_])\$@?"/m);
     assert.doesNotMatch(playerSource, /\?\./);
     assert.doesNotMatch(playerSource, /\bout\s+var\b/);

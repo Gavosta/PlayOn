@@ -4441,10 +4441,16 @@ namespace PlayOnPlayer
 title Compilation PlayOn-Player.exe
 set CSC=%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe
 if not exist "%CSC%" set CSC=%SystemRoot%\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe
+for /f "usebackq delims=" %%D in (\`powershell -NoProfile -Command "$root = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Reference Assemblies\\Microsoft\\Framework\\.NETFramework'; Get-ChildItem -LiteralPath $root -Directory | Sort-Object { [version]$_.Name.TrimStart('v') } -Descending | Where-Object { Test-Path (Join-Path $_.FullName 'WindowsFormsIntegration.dll') } | Select-Object -First 1 -ExpandProperty FullName"\`) do set WPFREF=%%D
+if not defined WPFREF set WPFREF=%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\WPF
+if not exist "%WPFREF%\\WindowsFormsIntegration.dll" (
+  echo [Erreur] Assemblies de reference WPF introuvables.
+  exit /b 1
+)
 if exist "%~dp0playon.ico" (
-  "%CSC%" /target:winexe /win32icon:"%~dp0playon.ico" /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:WindowsFormsIntegration.dll /reference:PresentationCore.dll /reference:PresentationFramework.dll /reference:WindowsBase.dll /reference:System.Xaml.dll "%~dp0PlayOnPlayer.cs"
+  "%CSC%" /target:winexe /win32icon:"%~dp0playon.ico" /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:"%WPFREF%\\WindowsFormsIntegration.dll" /reference:"%WPFREF%\\PresentationCore.dll" /reference:"%WPFREF%\\PresentationFramework.dll" /reference:"%WPFREF%\\WindowsBase.dll" /reference:"%WPFREF%\\System.Xaml.dll" "%~dp0PlayOnPlayer.cs"
 ) else (
-  "%CSC%" /target:winexe /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:WindowsFormsIntegration.dll /reference:PresentationCore.dll /reference:PresentationFramework.dll /reference:WindowsBase.dll /reference:System.Xaml.dll "%~dp0PlayOnPlayer.cs"
+  "%CSC%" /target:winexe /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:"%WPFREF%\\WindowsFormsIntegration.dll" /reference:"%WPFREF%\\PresentationCore.dll" /reference:"%WPFREF%\\PresentationFramework.dll" /reference:"%WPFREF%\\WindowsBase.dll" /reference:"%WPFREF%\\System.Xaml.dll" "%~dp0PlayOnPlayer.cs"
 )
 if %errorlevel%==0 (
   echo [OK] PlayOn-Player.exe cree avec succes !
