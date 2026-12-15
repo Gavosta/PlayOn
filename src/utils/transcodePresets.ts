@@ -275,7 +275,8 @@ export function resolveEffectiveVideoQuality(
   if (
     requested === 'audio-lossless' ||
     requested === 'audio-aac' ||
-    requested === 'audio-ac3'
+    requested === 'audio-ac3' ||
+    requested === 'audio-mp3'
   ) {
     return requested;
   }
@@ -303,7 +304,8 @@ export function resolveServerStreamVideoQuality(opts: {
   if (
     opts.requested === 'audio-lossless' ||
     opts.requested === 'audio-aac' ||
-    opts.requested === 'audio-ac3'
+    opts.requested === 'audio-ac3' ||
+    opts.requested === 'audio-mp3'
   ) {
     return opts.requested;
   }

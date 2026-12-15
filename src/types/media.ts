@@ -31,7 +31,20 @@ export type TranscodeQuality =
   | VideoTranscodeQuality
   | 'audio-lossless'
   | 'audio-aac'
-  | 'audio-ac3';
+  | 'audio-ac3'
+  | 'audio-mp3';
+
+export type MusicRepeatMode = 'off' | 'all' | 'one';
+
+export interface MusicPlaylist {
+  id: string;
+  name: string;
+  description: string;
+  trackIds: string[];
+  createdAt: number;
+  updatedAt: number;
+  artworkUrl?: string;
+}
 
 export type TranscodeVideoCodec = 'auto' | 'h264' | 'h265';
 export type TranscodeBitDepth = 'auto' | '8bit' | '10bit';
@@ -83,6 +96,7 @@ export interface TranscodeSettings {
 
 export interface ClientPermissions {
   canWatchMedia: boolean;
+  canAccessMusic: boolean;
   canDownloadOffline: boolean;
   canCastTv: boolean;
   canUseWatchParty: boolean;
@@ -395,7 +409,7 @@ export interface LibraryNotification {
 
 export interface UserPlayerPreferences {
   videoQuality?: VideoTranscodeQuality;
-  audioQuality?: 'original' | 'audio-lossless' | 'audio-aac' | 'audio-ac3';
+  audioQuality?: 'original' | 'audio-lossless' | 'audio-aac' | 'audio-ac3' | 'audio-mp3';
   audioLayout?: TranscodeAudioLayout;
   bitDepthMode?: TranscodeBitDepth;
   preferredAudioLanguage?: string;

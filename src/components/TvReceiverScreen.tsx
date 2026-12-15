@@ -1954,6 +1954,7 @@ export function TvReceiverScreen({
             { id: 'audio-lossless', label: 'Lossless (FLAC)' },
             { id: 'audio-aac', label: 'AAC 320 kbps' },
             { id: 'audio-ac3', label: 'AC3 448 kbps' },
+            { id: 'audio-mp3', label: 'MP3 320 kbps' },
           ]
         : allowedTvVideoQualities.map((id) => ({
             id,
@@ -2463,7 +2464,8 @@ export function TvReceiverScreen({
                         opt.id === 'original' ||
                         opt.id === 'audio-lossless' ||
                         opt.id === 'audio-aac' ||
-                        opt.id === 'audio-ac3'
+                        opt.id === 'audio-ac3' ||
+                        opt.id === 'audio-mp3'
                       ) {
                         onUpdatePlayerPreferences?.({ audioQuality: opt.id });
                       }

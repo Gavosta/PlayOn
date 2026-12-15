@@ -46,6 +46,7 @@ import type {
   LibraryNotification,
   MediaCategory,
   MediaItem,
+  MusicRepeatMode,
   NetworkStatus,
   PrivacyConfig,
   PublicUser,
@@ -56,6 +57,7 @@ import type {
   WatchProgressEntry,
 } from './types/media';
 import { getPlayOnServerOrigin } from './utils/clientVersion';
+import { buildMusicPlaybackQueue } from './utils/musicLibrary';
 import { handleTvVerticalKeyDown } from './utils/tvRemoteNavigation';
 
 import {
@@ -488,6 +490,9 @@ export default function App() {
   );
 
   const [playingMedia, setPlayingMedia] = useState<MediaItem | null>(null);
+  const [musicPlaybackQueue, setMusicPlaybackQueue] = useState<MediaItem[]>([]);
+  const [musicShuffleEnabled, setMusicShuffleEnabled] = useState(false);
+  const [musicRepeatMode, setMusicRepeatMode] = useState<MusicRepeatMode>('off');
   const [playingTicket, setPlayingTicket] = useState<string | null>(null);
   const [playingTicketLoading, setPlayingTicketLoading] = useState(false);
   const [playTrailerInitial, setPlayTrailerInitial] = useState(false);
@@ -1513,6 +1518,7 @@ export default function App() {
     if (!u || isAdmin) {
       return {
         canWatchMedia: true,
+        canAccessMusic: Boolean(u && u.role === 'admin'),
         canDownloadOffline: true,
         canCastTv: true,
         canUseWatchParty: true,
@@ -1525,6 +1531,7 @@ export default function App() {
     const p = u.permissions;
     return {
       canWatchMedia: p?.canWatchMedia !== false,
+      canAccessMusic: u.role === 'admin' || p?.canAccessMusic === true,
       canDownloadOffline: p?.canDownloadOffline !== false,
       canCastTv: p?.canCastTv !== false,
       canUseWatchParty: p?.canUseWatchParty !== false,
@@ -1547,10 +1554,17 @@ export default function App() {
   useEffect(() => {
     if (activeTab === 'discover' && !clientPermissions.canSeeDiscover) {
       setActiveTab('home');
+    } else if (activeTab === 'music' && !clientPermissions.canAccessMusic) {
+      setActiveTab('home');
     } else if (activeTab === 'cast' && !clientPermissions.canCastTv) {
       setActiveTab('home');
     }
-  }, [activeTab, clientPermissions.canSeeDiscover, clientPermissions.canCastTv]);
+  }, [
+    activeTab,
+    clientPermissions.canAccessMusic,
+    clientPermissions.canSeeDiscover,
+    clientPermissions.canCastTv,
+  ]);
 
   const vaultIdSet = useMemo(
     () => new Set(vaultEntries.map((entry) => entry.mediaId)),
@@ -1602,6 +1616,29 @@ export default function App() {
     setPlayingTicketLoading(false);
   }, [fetchStreamTicket]);
 
+  const handlePlayMusic = useCallback(
+    (
+      item: MediaItem,
+      queue: MediaItem[],
+      _shuffle: boolean,
+      repeatMode: MusicRepeatMode
+    ) => {
+      setMusicPlaybackQueue(queue);
+      setMusicShuffleEnabled(_shuffle);
+      setMusicRepeatMode(repeatMode);
+      void openMediaPlayer(item, false);
+    },
+    [openMediaPlayer]
+  );
+
+  const handleMusicShuffleChange = (enabled: boolean) => {
+    setMusicShuffleEnabled(enabled);
+    if (!playingMedia || playingMedia.mediaKind !== 'audio') return;
+    setMusicPlaybackQueue((queue) =>
+      buildMusicPlaybackQueue(queue, playingMedia.id, enabled)
+    );
+  };
+
   const openMediaDetail = useCallback((item: MediaItem, seasonNumber?: number) => {
     startTransition(() => {
       setActiveCollectionId(null);
@@ -1624,6 +1661,7 @@ export default function App() {
     setPlayingTicketLoading(false);
     setPlayTrailerInitial(false);
     setPlayStartFromBeginning(false);
+    setMusicPlaybackQueue([]);
     setActiveCollectionId(null);
     if (stoppedMedia.mediaKind === 'audio' && stoppedMedia.category === 'Musique') {
       setDetailContext(null);
@@ -2850,7 +2888,7 @@ export default function App() {
               {(
                 [
                   ['home', 'Bibliothèque'],
-                  ['music', 'Musique'],
+                  ...(clientPermissions.canAccessMusic ? ([['music', 'Musique']] as Array<[AppTab, string]>) : []),
                   ...(clientPermissions.canCastTv ? ([['cast', 'Diffusion TV']] as Array<[AppTab, string]>) : []),
                   ...(clientPermissions.canSeeDiscover ? ([['discover', 'Apps']] as Array<[AppTab, string]>) : []),
                   ['network', 'Admin'],
@@ -3542,7 +3580,12 @@ export default function App() {
               <Suspense fallback={<AppChunkFallback label="Chargement de la musique…" />}>
                 <LazyMusicLibraryView
                   catalog={catalog}
-                  onPlay={(item) => void openMediaPlayer(item, false)}
+                  authToken={authToken}
+                  shuffle={musicShuffleEnabled}
+                  onShuffleChange={setMusicShuffleEnabled}
+                  repeatMode={musicRepeatMode}
+                  onRepeatModeChange={setMusicRepeatMode}
+                  onPlay={handlePlayMusic}
                   isAdmin={isAdmin}
                   onConfigureStreamBridge={handleOpenStreamBridgeSettings}
                 />
@@ -3624,7 +3667,9 @@ export default function App() {
         {(
           [
             ['home', 'Bibliothèque', Home],
-            ['music', 'Musique', Music2],
+            ...(clientPermissions.canAccessMusic
+              ? ([['music', 'Musique', Music2]] as Array<[AppTab, string, typeof Home]>)
+              : []),
             ...(clientPermissions.canCastTv
               ? ([['cast', 'TV', Tv]] as Array<[AppTab, string, typeof Home]>)
               : []),
@@ -3780,6 +3825,11 @@ export default function App() {
           <LazyVideoPlayerModal
             media={playingMedia}
             catalog={catalog}
+            musicQueue={musicPlaybackQueue}
+            musicShuffleEnabled={musicShuffleEnabled}
+            musicRepeatMode={musicRepeatMode}
+            onMusicShuffleChange={handleMusicShuffleChange}
+            onMusicRepeatModeChange={setMusicRepeatMode}
             network={network}
             watchPartyConnection={watchPartyConnection}
             initialTrailerMode={playTrailerInitial}
@@ -3816,6 +3866,7 @@ export default function App() {
               setPlayingTicketLoading(false);
               setPlayTrailerInitial(false);
               setPlayStartFromBeginning(false);
+              setMusicPlaybackQueue([]);
               if (!effectiveDisableHistory) {
                 window.setTimeout(() => {
                   void refreshProgress();

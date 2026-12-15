@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MediaItem } from '../types/media';
-import { filterAndSortMusicTracks, filterMediaLibraryCatalog } from './musicLibrary';
+import {
+  buildMusicPlaybackQueue,
+  filterAndSortMusicTracks,
+  filterMediaLibraryCatalog,
+  getNextMusicTrack,
+} from './musicLibrary';
 
 function track(id: string, title: string, details: Partial<MediaItem> = {}): MediaItem {
   return {
@@ -65,4 +70,26 @@ test('main media library excludes the music category regardless of media kind', 
     filterMediaLibraryCatalog(catalog).map((item) => item.id),
     ['film']
   );
+});
+
+test('builds a music queue from the selected track and supports deterministic shuffle', () => {
+  const catalog = [track('a', 'A'), track('b', 'B'), track('c', 'C')];
+
+  assert.deepEqual(
+    buildMusicPlaybackQueue(catalog, 'b', false).map((item) => item.id),
+    ['b', 'a', 'c']
+  );
+  assert.deepEqual(
+    buildMusicPlaybackQueue(catalog, 'b', true, () => 0).map((item) => item.id),
+    ['b', 'c', 'a']
+  );
+});
+
+test('advances, stops or wraps a music queue according to repeat mode', () => {
+  const queue = [track('a', 'A'), track('b', 'B')];
+
+  assert.equal(getNextMusicTrack(queue, 'a', 'off')?.id, 'b');
+  assert.equal(getNextMusicTrack(queue, 'b', 'off'), null);
+  assert.equal(getNextMusicTrack(queue, 'b', 'all')?.id, 'a');
+  assert.equal(getNextMusicTrack(queue, 'missing', 'all'), null);
 });

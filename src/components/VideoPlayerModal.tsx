@@ -20,7 +20,9 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  Repeat,
   Send,
+  Shuffle,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
@@ -32,6 +34,7 @@ import {
 import type {
   AudioTrackInfo,
   MediaItem,
+  MusicRepeatMode,
   TranscodeAudioLayout,
   TranscodeBitDepth,
   TranscodeQuality,
@@ -42,6 +45,7 @@ import type {
   WatchPartyState,
   WatchProgressEntry,
 } from '../types/media';
+import { getNextMusicTrack } from '../utils/musicLibrary';
 import {
   getAllowedVideoQualities,
   getVideoQualityPreset,
@@ -304,6 +308,11 @@ function isLikelyAutoTranscoded(item: MediaItem, caps?: ClientCodecCaps): boolea
 interface VideoPlayerModalProps {
   media: MediaItem | null;
   catalog?: MediaItem[];
+  musicQueue?: MediaItem[];
+  musicShuffleEnabled?: boolean;
+  musicRepeatMode?: MusicRepeatMode;
+  onMusicShuffleChange?: (enabled: boolean) => void;
+  onMusicRepeatModeChange?: (mode: MusicRepeatMode) => void;
   network: NetworkStatus | null;
   watchPartyConnection?: 'idle' | 'connected' | 'reconnecting' | 'disconnected';
   initialTrailerMode?: boolean;
@@ -349,6 +358,11 @@ interface VideoPlayerModalProps {
 export function VideoPlayerModal({
   media,
   catalog = [],
+  musicQueue = [],
+  musicShuffleEnabled = false,
+  musicRepeatMode = 'off',
+  onMusicShuffleChange,
+  onMusicRepeatModeChange,
   network: _network,
   watchPartyConnection = 'idle',
   initialTrailerMode = false,
@@ -825,6 +839,24 @@ export function VideoPlayerModal({
     () => resolveAdjacentMediaItems(media, catalog),
     [catalog, media]
   );
+  const activeMusicQueue =
+    media?.mediaKind === 'audio'
+      ? musicQueue.filter((item) => item.mediaKind === 'audio' && item.category === 'Musique')
+      : [];
+  const musicQueueIndex = activeMusicQueue.findIndex((item) => item.id === media?.id);
+  const hasActiveMusicQueue = musicQueueIndex >= 0;
+  const previousMusicTrack =
+    musicQueueIndex > 0
+      ? activeMusicQueue[musicQueueIndex - 1]
+      : musicRepeatMode === 'all' && activeMusicQueue.length > 1
+        ? activeMusicQueue[activeMusicQueue.length - 1]
+        : null;
+  const nextMusicTrack =
+    media?.mediaKind === 'audio'
+      ? getNextMusicTrack(activeMusicQueue, media.id, musicRepeatMode)
+      : null;
+  const previousPlayerItem = hasActiveMusicQueue ? previousMusicTrack : previousPlaylistItem;
+  const nextPlayerItem = hasActiveMusicQueue ? nextMusicTrack : nextPlaylistItem;
 
   const nextSeriesEpisode =
     media && isSeriesMediaItem(media) ? nextPlaylistItem : null;
@@ -2374,7 +2406,9 @@ export function VideoPlayerModal({
 
   const handlePreviousMedia = useCallback(() => {
     revealControls();
-    if (!trailerMode && previousPlaylistItem && onSwitchMedia) {
+    const previousItem =
+      hasActiveMusicQueue ? previousMusicTrack : previousPlaylistItem;
+    if (!trailerMode && previousItem && onSwitchMedia) {
       try {
         stopAndSaveBeforeExit(true);
       } catch {
@@ -2382,19 +2416,22 @@ export function VideoPlayerModal({
       }
       if (watchParty) {
         onSyncWatchParty({
-          mediaId: previousPlaylistItem.id,
+          mediaId: previousItem.id,
           status: 'playing',
           positionSec: 0,
         }).catch(() => {});
       }
-      onSwitchMedia(previousPlaylistItem);
+      onSwitchMedia(previousItem);
       return;
     }
     handleSeek(0);
   }, [
     handleSeek,
+    media?.mediaKind,
+    hasActiveMusicQueue,
     onSwitchMedia,
     onSyncWatchParty,
+    previousMusicTrack,
     previousPlaylistItem,
     revealControls,
     stopAndSaveBeforeExit,
@@ -2404,7 +2441,9 @@ export function VideoPlayerModal({
 
   const handleNextMedia = useCallback(() => {
     revealControls();
-    if (trailerMode || !nextPlaylistItem || !onSwitchMedia) return;
+    const nextItem =
+      hasActiveMusicQueue ? nextMusicTrack : nextPlaylistItem;
+    if (trailerMode || !nextItem || !onSwitchMedia) return;
     try {
       stopAndSaveBeforeExit(true);
     } catch {
@@ -2412,13 +2451,16 @@ export function VideoPlayerModal({
     }
     if (watchParty) {
       onSyncWatchParty({
-        mediaId: nextPlaylistItem.id,
+        mediaId: nextItem.id,
         status: 'playing',
         positionSec: 0,
       }).catch(() => {});
     }
-    onSwitchMedia(nextPlaylistItem);
+    onSwitchMedia(nextItem);
   }, [
+    media?.mediaKind,
+    hasActiveMusicQueue,
+    nextMusicTrack,
     nextPlaylistItem,
     onSwitchMedia,
     onSyncWatchParty,
@@ -2465,11 +2507,11 @@ export function VideoPlayerModal({
       });
       ms.setActionHandler(
         'previoustrack',
-        previousPlaylistItem ? () => handlePreviousMedia() : null
+        previousPlayerItem ? () => handlePreviousMedia() : null
       );
       ms.setActionHandler(
         'nexttrack',
-        nextPlaylistItem ? () => handleNextMedia() : null
+        nextPlayerItem ? () => handleNextMedia() : null
       );
     } catch {
       // Ignore unsupported mediaSession actions
@@ -2501,8 +2543,8 @@ export function VideoPlayerModal({
     handlePreviousMedia,
     handleSeek,
     handleStopPlayer,
-    nextPlaylistItem,
-    previousPlaylistItem,
+    nextPlayerItem,
+    previousPlayerItem,
   ]);
 
   useEffect(() => {
@@ -2563,6 +2605,13 @@ export function VideoPlayerModal({
           setTranscodeStartSec(Math.floor(resumeAt));
           setRetryNonce((n) => n + 1);
           setQuality('audio-aac');
+          setPlaybackError('');
+        } else if (snap.fallbackStep < 2) {
+          setFallbackStep(2);
+          setSafeMode(true);
+          setTranscodeStartSec(Math.floor(resumeAt));
+          setRetryNonce((n) => n + 1);
+          setQuality('audio-mp3');
           setPlaybackError('');
         } else {
           internalReloadingRef.current = false;
@@ -3169,16 +3218,46 @@ export function VideoPlayerModal({
         positionSec: 0,
       }).catch(() => {});
       onSwitchMedia?.(nextSeriesEpisode);
+      return;
+    }
+    if (!trailerMode && media?.mediaKind === 'audio' && hasActiveMusicQueue) {
+      if (musicRepeatMode === 'one') {
+        const audio = mediaElRef.current;
+        if (audio) {
+          audio.currentTime = 0;
+          userPausedRef.current = false;
+          attemptPlay(audio);
+        }
+        return;
+      }
+      if (nextMusicTrack && onSwitchMedia) {
+        isClosedOrUnmountedRef.current = true;
+        hasExitedAndFlushedRef.current = true;
+        teardownMediaElement();
+        sendPlaybackStop(media.id);
+        if (watchParty) {
+          onSyncWatchParty({
+            mediaId: nextMusicTrack.id,
+            status: 'playing',
+            positionSec: 0,
+          }).catch(() => {});
+        }
+        onSwitchMedia(nextMusicTrack);
+      }
     }
   }, [
+    attemptPlay,
     fallbackStep,
     getActualCurrentTime,
     getEffectiveDuration,
+    hasActiveMusicQueue,
     media,
+    musicRepeatMode,
     nextSeriesEpisode,
-    offlineBlobUrl,
+    nextMusicTrack,
     onSwitchMedia,
     onSyncWatchParty,
+    offlineBlobUrl,
     persistProgress,
     recordLastKnownPlayback,
     safeMode,
@@ -3566,7 +3645,8 @@ export function VideoPlayerModal({
         nextQuality === 'original' ||
         nextQuality === 'audio-lossless' ||
         nextQuality === 'audio-aac' ||
-        nextQuality === 'audio-ac3'
+        nextQuality === 'audio-ac3' ||
+        nextQuality === 'audio-mp3'
       ) {
         onUpdatePlayerPreferences?.({ audioQuality: nextQuality }, true);
       }
@@ -3756,6 +3836,7 @@ export function VideoPlayerModal({
           { id: 'audio-lossless', label: 'Lossless (FLAC)' },
           { id: 'audio-aac', label: 'AAC 320 kbps' },
           { id: 'audio-ac3', label: 'AC3 448 kbps' },
+          { id: 'audio-mp3', label: 'MP3 320 kbps' },
         ]
       : allowedVideoQualities.map((id) => {
           const preset = getVideoQualityPreset(id);
@@ -5160,17 +5241,71 @@ export function VideoPlayerModal({
 
               {/* Center: Revenir, Pause/Play, Suivant, Stop */}
               <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2.5">
+                {media?.mediaKind === 'audio' && hasActiveMusicQueue && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onMusicShuffleChange?.(!musicShuffleEnabled)}
+                      aria-label={`Lecture aléatoire ${musicShuffleEnabled ? 'activée' : 'désactivée'}`}
+                      aria-pressed={musicShuffleEnabled}
+                      title={`Lecture aléatoire ${musicShuffleEnabled ? 'activée' : 'désactivée'}`}
+                      className={`flex h-10 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors ${
+                        musicShuffleEnabled
+                          ? 'bg-[#FB923C]/20 text-[#FDBA74]'
+                          : 'bg-white/10 text-[#F4F5F7] hover:bg-white/20'
+                      }`}
+                    >
+                      <Shuffle className="h-4 w-4" />
+                      <span className="hidden sm:inline">Aléatoire</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onMusicRepeatModeChange?.(
+                          musicRepeatMode === 'off'
+                            ? 'all'
+                            : musicRepeatMode === 'all'
+                              ? 'one'
+                              : 'off'
+                        )
+                      }
+                      aria-label={`Répétition ${
+                        musicRepeatMode === 'off'
+                          ? 'désactivée'
+                          : musicRepeatMode === 'all'
+                            ? 'de toute la file'
+                            : 'd’un morceau'
+                      }`}
+                      aria-pressed={musicRepeatMode !== 'off'}
+                      title={`Répétition : ${
+                        musicRepeatMode === 'off'
+                          ? 'désactivée'
+                          : musicRepeatMode === 'all'
+                            ? 'toute la file'
+                            : 'un morceau'
+                      }`}
+                      className={`flex h-10 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors ${
+                        musicRepeatMode !== 'off'
+                          ? 'bg-[#FB923C]/20 text-[#FDBA74]'
+                          : 'bg-white/10 text-[#F4F5F7] hover:bg-white/20'
+                      }`}
+                    >
+                      <Repeat className="h-4 w-4" />
+                      <span>{musicRepeatMode === 'one' ? '1' : ''}</span>
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={handlePreviousMedia}
                   aria-label={
-                    !trailerMode && previousPlaylistItem
-                      ? `Revenir : ${previousPlaylistItem.title}`
+                    !trailerMode && previousPlayerItem
+                      ? `Revenir : ${previousPlayerItem.title}`
                       : 'Revenir au début'
                   }
                   title={
-                    !trailerMode && previousPlaylistItem
-                      ? `Revenir : ${previousPlaylistItem.title}`
+                    !trailerMode && previousPlayerItem
+                      ? `Revenir : ${previousPlayerItem.title}`
                       : 'Revenir au début'
                   }
                   className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
@@ -5196,15 +5331,15 @@ export function VideoPlayerModal({
                 <button
                   type="button"
                   onClick={handleNextMedia}
-                  disabled={trailerMode || !nextPlaylistItem || !onSwitchMedia}
+                  disabled={trailerMode || !nextPlayerItem || !onSwitchMedia}
                   aria-label={
-                    !trailerMode && nextPlaylistItem
-                      ? `Suivant : ${nextPlaylistItem.title}`
+                    !trailerMode && nextPlayerItem
+                      ? `Suivant : ${nextPlayerItem.title}`
                       : 'Aucun média suivant'
                   }
                   title={
-                    !trailerMode && nextPlaylistItem
-                      ? `Suivant : ${nextPlaylistItem.title}`
+                    !trailerMode && nextPlayerItem
+                      ? `Suivant : ${nextPlayerItem.title}`
                       : 'Aucun média suivant'
                   }
                   className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:hover:bg-white/10 disabled:cursor-not-allowed"

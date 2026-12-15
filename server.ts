@@ -49,6 +49,10 @@ import {
 } from './server/imageUpload.ts';
 import { getHostRamStats, getHostStorageDisks } from './server/hostMetrics.ts';
 import { isAllowedSysNestRequest as isAllowedSysNestRoute } from './server/sysNestPermissions.ts';
+import {
+  filterMusicPlaylistsByOwner,
+  isMusicPlaylistOwnedBy,
+} from './server/musicPlaylists.ts';
 import { getContentFollowKey } from './src/utils/contentFollow.ts';
 import {
   buildCastReceiverHtml,
@@ -849,6 +853,7 @@ interface StreamBridgeIntegrationConfig {
 
 interface StreamBridgePlaylist {
   id: string;
+  ownerUserId?: string;
   name: string;
   description: string;
   trackIds: string[];
@@ -1697,6 +1702,7 @@ function canUserAccessMediaItem(
 
 const DEFAULT_CLIENT_PERMISSIONS: ClientPermissions = {
   canWatchMedia: true,
+  canAccessMusic: false,
   canDownloadOffline: true,
   canCastTv: true,
   canUseWatchParty: true,
@@ -1711,6 +1717,7 @@ function normalizeClientPermissions(
 ): ClientPermissions {
   return {
     canWatchMedia: input?.canWatchMedia !== false,
+    canAccessMusic: input?.canAccessMusic === true,
     canDownloadOffline: input?.canDownloadOffline !== false,
     canCastTv: input?.canCastTv !== false,
     canUseWatchParty: input?.canUseWatchParty !== false,
@@ -1725,6 +1732,9 @@ function hasClientPermission(
   user: PublicUser | null,
   perm: keyof ClientPermissions
 ): boolean {
+  if (perm === 'canAccessMusic') {
+    return user?.role === 'admin' || user?.permissions?.canAccessMusic === true;
+  }
   if (!user || user.role === 'admin') return true;
   if (!user.permissions) return true;
   return user.permissions[perm] !== false;
@@ -5626,6 +5636,10 @@ async function startServer() {
             typeof rawPerms.canWatchMedia === 'boolean'
               ? rawPerms.canWatchMedia
               : currentPerms.canWatchMedia,
+          canAccessMusic:
+            typeof rawPerms.canAccessMusic === 'boolean'
+              ? rawPerms.canAccessMusic
+              : currentPerms.canAccessMusic,
           canDownloadOffline:
             typeof rawPerms.canDownloadOffline === 'boolean'
               ? rawPerms.canDownloadOffline
@@ -7069,7 +7083,15 @@ async function startServer() {
     pruneMissingHostMediaIfDue();
     const catalog = readCatalog();
 
-    const visible = catalog.filter((item) => canUserAccessMediaItem(user, item, settings));
+    const visible = catalog.filter(
+      (item) =>
+        canUserAccessMediaItem(user, item, settings) &&
+        !(
+          item.mediaKind === 'audio' &&
+          item.category === 'Musique' &&
+          !hasClientPermission(user, 'canAccessMusic')
+        )
+    );
 
     res.json({ items: visible });
   });
@@ -7093,6 +7115,14 @@ async function startServer() {
     }
     if (!hasClientPermission(user, 'canWatchMedia')) {
       res.status(403).json({ error: 'La lecture de médias est désactivée pour votre compte.' });
+      return;
+    }
+    if (
+      mediaItem.category === 'Musique' &&
+      mediaItem.mediaKind === 'audio' &&
+      !hasClientPermission(user, 'canAccessMusic')
+    ) {
+      res.status(403).json({ error: 'L’accès à la musique est désactivé pour ce compte.' });
       return;
     }
     if (!user) {
@@ -8914,6 +8944,7 @@ async function startServer() {
     'audio-lossless',
     'audio-aac',
     'audio-ac3',
+    'audio-mp3',
   ]);
 
   const parseStreamTranscodeRequest = (
@@ -9083,6 +9114,14 @@ async function startServer() {
       res.status(403).send('Playback disabled by administrator for this account');
       return null;
     }
+    if (
+      item.category === 'Musique' &&
+      item.mediaKind === 'audio' &&
+      !hasClientPermission(caller, 'canAccessMusic')
+    ) {
+      res.status(403).send('Music access disabled by administrator for this account');
+      return null;
+    }
 
     const folders = readHostFolders();
     const filePath = resolveMediaFilePath(item, folders);
@@ -9154,14 +9193,15 @@ async function startServer() {
           item.mediaKind === 'audio' ||
           parsed.transcodeOptions.quality === 'audio-lossless' ||
           parsed.transcodeOptions.quality === 'audio-aac' ||
-          parsed.transcodeOptions.quality === 'audio-ac3';
+          parsed.transcodeOptions.quality === 'audio-ac3' ||
+          parsed.transcodeOptions.quality === 'audio-mp3';
         let contentType = 'video/mp4';
         if (isAudio) {
           if (parsed.transcodeOptions.quality === 'audio-lossless' || parsed.transcodeOptions.audioCodec === 'lossless') {
             contentType = 'audio/flac';
           } else if (parsed.transcodeOptions.quality === 'audio-ac3' || parsed.transcodeOptions.audioCodec === 'ac3') {
             contentType = 'audio/ac3';
-          } else if (parsed.transcodeOptions.audioCodec === 'mp3') {
+          } else if (parsed.transcodeOptions.quality === 'audio-mp3' || parsed.transcodeOptions.audioCodec === 'mp3') {
             contentType = 'audio/mpeg';
           } else if (parsed.transcodeOptions.audioCodec === 'opus') {
             contentType = 'audio/webm';
@@ -9611,8 +9651,9 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/integrations/streambridge', requireAdmin, (_req, res) => {
+  app.get('/api/admin/integrations/streambridge', requireAdmin, (req, res) => {
     const config = getStreamBridgeIntegrationConfig();
+    const admin = getAuthenticatedUser(req);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       configured: Boolean(config),
@@ -9624,6 +9665,12 @@ async function startServer() {
       sharedPlaylistCount: readJsonStore<StreamBridgePlaylist[]>(
         STREAMBRIDGE_PLAYLISTS_PATH,
         []
+      ).filter(
+        (playlist) =>
+          Boolean(
+            admin?.id &&
+              isMusicPlaylistOwnedBy(playlist, admin.id, config?.ownerUserId)
+          )
       ).length,
     });
   });
@@ -9780,15 +9827,185 @@ async function startServer() {
       res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
       return;
     }
+    const config = getStreamBridgeIntegrationConfig();
+    if (!config) {
+      res.status(401).json({ error: 'Le compte administrateur du pont n’est plus actif.' });
+      return;
+    }
+    const playlists = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, [])
+      .filter((playlist) =>
+        isMusicPlaylistOwnedBy(playlist, config.ownerUserId, config.ownerUserId)
+      )
+      .map(({ ownerUserId: _ownerUserId, ...playlist }) => playlist);
     res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      playlists: readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []),
-    });
+    res.json({ playlists });
+  });
+
+  app.get('/api/music/playlists', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (
+      !user ||
+      !hasClientPermission(user, 'canAccessMusic') ||
+      !hasClientPermission(user, 'canWatchMedia')
+    ) {
+      res.status(403).json({ error: 'L’accès à la musique est désactivé pour ce compte.' });
+      return;
+    }
+    const settings = readSettings();
+    const visibleTrackIds = new Set(
+      readCatalog()
+        .filter(
+          (item) =>
+            item.mediaKind === 'audio' &&
+            item.category === 'Musique' &&
+            canUserAccessMediaItem(user, item, settings)
+        )
+        .map((item) => item.id)
+    );
+    const legacyOwnerId = getStreamBridgeIntegrationConfig()?.ownerUserId;
+    const playlists = filterMusicPlaylistsByOwner(
+      readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []),
+      user.id,
+      legacyOwnerId
+    )
+      .map((playlist) => ({
+        ...playlist,
+        trackIds: playlist.trackIds.filter((id) => visibleTrackIds.has(id)),
+      }))
+      .map(({ ownerUserId: _ownerUserId, ...playlist }) => playlist)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ playlists });
+  });
+
+  app.put('/api/music/playlists', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (
+      !hasClientPermission(user, 'canAccessMusic') ||
+      !hasClientPermission(user, 'canWatchMedia')
+    ) {
+      res.status(403).json({ error: 'L’accès à la musique est désactivé pour ce compte.' });
+      return;
+    }
+    if (!user) {
+      res.status(401).json({ error: 'Connectez-vous pour enregistrer une playlist privée.' });
+      return;
+    }
+    const raw = req.body?.playlist;
+    if (
+      !raw ||
+      typeof raw.id !== 'string' ||
+      !/^[a-zA-Z0-9_-]{1,120}$/.test(raw.id) ||
+      typeof raw.name !== 'string' ||
+      !raw.name.trim() ||
+      raw.name.length > 120 ||
+      typeof raw.description !== 'string' ||
+      raw.description.length > 500 ||
+      !Array.isArray(raw.trackIds) ||
+      raw.trackIds.length > 10000 ||
+      raw.trackIds.some((id: unknown) => typeof id !== 'string' || id.length > 180)
+    ) {
+      res.status(400).json({ error: 'La playlist contient des données invalides.' });
+      return;
+    }
+
+    const settings = readSettings();
+    const visibleTrackIds = new Set(
+      readCatalog()
+        .filter(
+          (item) =>
+            item.mediaKind === 'audio' &&
+            item.category === 'Musique' &&
+            canUserAccessMediaItem(user, item, settings)
+        )
+        .map((item) => item.id)
+    );
+    const trackIds = [...new Set<string>(raw.trackIds)];
+    if (trackIds.some((id) => !visibleTrackIds.has(id))) {
+      res.status(400).json({ error: 'La playlist contient un morceau indisponible.' });
+      return;
+    }
+
+    const now = Date.now();
+    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
+    const legacyOwnerId = getStreamBridgeIntegrationConfig()?.ownerUserId;
+    const existingId = current.find((playlist) => playlist.id === raw.id);
+    const previous = current.find(
+      (playlist) =>
+        playlist.id === raw.id &&
+        isMusicPlaylistOwnedBy(playlist, user.id, legacyOwnerId)
+    );
+    if (existingId && !previous) {
+      res.status(409).json({ error: 'Cet identifiant de playlist est déjà utilisé.' });
+      return;
+    }
+    const playlist: StreamBridgePlaylist = {
+      id: raw.id,
+      ownerUserId: user.id,
+      name: raw.name.trim(),
+      description: raw.description.trim(),
+      trackIds,
+      createdAt: previous?.createdAt || now,
+      updatedAt: now,
+      ...(typeof raw.artworkUrl === 'string' && raw.artworkUrl.startsWith('https://')
+        ? { artworkUrl: raw.artworkUrl.slice(0, 2048) }
+        : {}),
+    };
+    const playlists = [
+      playlist,
+      ...current.filter((entry) => entry !== existingId),
+    ].sort((a, b) => b.updatedAt - a.updatedAt);
+    const sharedTrackCount = playlists.reduce(
+      (total, entry) => total + entry.trackIds.length,
+      0
+    );
+    if (playlists.length > 500 || sharedTrackCount > 100000) {
+      res.status(413).json({ error: 'Le volume des playlists partagées dépasse la limite autorisée.' });
+      return;
+    }
+    fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
+    res.json({ playlist });
+  });
+
+  app.delete('/api/music/playlists/:id', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (
+      !hasClientPermission(user, 'canAccessMusic') ||
+      !hasClientPermission(user, 'canWatchMedia')
+    ) {
+      res.status(403).json({ error: 'L’accès à la musique est désactivé pour ce compte.' });
+      return;
+    }
+    if (!user) {
+      res.status(401).json({ error: 'Connectez-vous pour gérer vos playlists privées.' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{1,120}$/.test(id)) {
+      res.status(400).json({ error: 'Identifiant de playlist invalide.' });
+      return;
+    }
+    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
+    const legacyOwnerId = getStreamBridgeIntegrationConfig()?.ownerUserId;
+    const playlists = current.filter(
+      (playlist) =>
+        playlist.id !== id ||
+        !isMusicPlaylistOwnedBy(playlist, user.id, legacyOwnerId)
+    );
+    if (playlists.length !== current.length) {
+      fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
+    }
+    res.json({ deleted: playlists.length !== current.length });
   });
 
   app.put('/api/integrations/streambridge/playlists', (req, res) => {
     if (!isStreamBridgeIntegrationRequest(req)) {
       res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const config = getStreamBridgeIntegrationConfig();
+    if (!config) {
+      res.status(401).json({ error: 'Le compte administrateur du pont n’est plus actif.' });
       return;
     }
     const incoming = req.body?.playlists;
@@ -9798,7 +10015,11 @@ async function startServer() {
     }
 
     const now = Date.now();
-    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
+    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, [])
+      .map((playlist) => ({
+        ...playlist,
+        ownerUserId: playlist.ownerUserId || config.ownerUserId,
+      }));
     const playlistMap = new Map(current.map((playlist) => [playlist.id, playlist]));
     for (const raw of incoming) {
       if (
@@ -9818,8 +10039,16 @@ async function startServer() {
         return;
       }
       const previous = playlistMap.get(raw.id);
+      if (
+        previous &&
+        !isMusicPlaylistOwnedBy(previous, config.ownerUserId, config.ownerUserId)
+      ) {
+        res.status(409).json({ error: 'Une playlist privée utilise déjà cet identifiant.' });
+        return;
+      }
       playlistMap.set(raw.id, {
         id: raw.id,
+        ownerUserId: config.ownerUserId,
         name: raw.name.trim(),
         description: raw.description.trim(),
         trackIds: [...new Set<string>(raw.trackIds)],
@@ -9843,12 +10072,21 @@ async function startServer() {
 
     const playlists = sharedPlaylists.sort((a, b) => b.updatedAt - a.updatedAt);
     fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
-    res.json({ playlists });
+    res.json({
+      playlists: playlists
+        .filter((playlist) => playlist.ownerUserId === config.ownerUserId)
+        .map(({ ownerUserId: _ownerUserId, ...playlist }) => playlist),
+    });
   });
 
   app.delete('/api/integrations/streambridge/playlists/:id', (req, res) => {
     if (!isStreamBridgeIntegrationRequest(req)) {
       res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const config = getStreamBridgeIntegrationConfig();
+    if (!config) {
+      res.status(401).json({ error: 'Le compte administrateur du pont n’est plus actif.' });
       return;
     }
     const id = String(req.params.id || '');
@@ -9857,7 +10095,11 @@ async function startServer() {
       return;
     }
     const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
-    const playlists = current.filter((playlist) => playlist.id !== id);
+    const playlists = current.filter(
+      (playlist) =>
+        playlist.id !== id ||
+        !isMusicPlaylistOwnedBy(playlist, config.ownerUserId, config.ownerUserId)
+    );
     if (playlists.length !== current.length) {
       fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
     }

@@ -1,15 +1,38 @@
-import { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Music2, Play, Search } from 'lucide-react';
-import type { MediaItem } from '../types/media';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Music2,
+  Play,
+  Plus,
+  RefreshCw,
+  Repeat,
+  Search,
+  Shuffle,
+  Trash2,
+} from 'lucide-react';
+import type { MediaItem, MusicPlaylist, MusicRepeatMode } from '../types/media';
 import { getFastCoverUrl } from '../utils/format';
 import {
+  buildMusicPlaybackQueue,
   filterAndSortMusicTracks,
   type MusicSortDirection,
 } from '../utils/musicLibrary';
 
 interface MusicLibraryViewProps {
   catalog: MediaItem[];
-  onPlay: (item: MediaItem) => void;
+  authToken: string | null;
+  shuffle: boolean;
+  onShuffleChange: (enabled: boolean) => void;
+  repeatMode: MusicRepeatMode;
+  onRepeatModeChange: (mode: MusicRepeatMode) => void;
+  onPlay: (
+    item: MediaItem,
+    queue: MediaItem[],
+    shuffle: boolean,
+    repeatMode: MusicRepeatMode
+  ) => void;
   isAdmin: boolean;
   onConfigureStreamBridge: () => void;
 }
@@ -23,12 +46,22 @@ function formatBitrate(bitrateKbps?: number): string {
 
 export function MusicLibraryView({
   catalog,
+  authToken,
+  shuffle,
+  onShuffleChange,
+  repeatMode,
+  onRepeatModeChange,
   onPlay,
   isAdmin,
   onConfigureStreamBridge,
 }: MusicLibraryViewProps) {
   const [query, setQuery] = useState('');
   const [sortDirection, setSortDirection] = useState<MusicSortDirection>('asc');
+  const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(new Set());
+  const [playlistName, setPlaylistName] = useState('');
+  const [playlists, setPlaylists] = useState<MusicPlaylist[]>([]);
+  const [playlistError, setPlaylistError] = useState('');
+  const [isSavingPlaylist, setIsSavingPlaylist] = useState(false);
   const tracks = useMemo(
     () => filterAndSortMusicTracks(catalog, query, sortDirection),
     [catalog, query, sortDirection]
@@ -39,6 +72,118 @@ export function MusicLibraryView({
         .length,
     [catalog]
   );
+
+  const playlistRequest = useCallback(
+    async (url: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (authToken) headers.set('Authorization', `Bearer ${authToken}`);
+      if (init?.body) headers.set('Content-Type', 'application/json');
+      const response = await fetch(url, {
+        ...init,
+        headers,
+        credentials: 'same-origin',
+      });
+      if (!response.ok) {
+        const result = (await response.json().catch(() => null)) as
+          | { error?: string }
+          | null;
+        throw new Error(result?.error || 'Impossible de synchroniser les playlists.');
+      }
+      return response.json() as Promise<{ playlists?: MusicPlaylist[]; playlist?: MusicPlaylist }>;
+    },
+    [authToken]
+  );
+
+  const refreshPlaylists = useCallback(async () => {
+    try {
+      const result = await playlistRequest('/api/music/playlists');
+      setPlaylists(result.playlists || []);
+      setPlaylistError('');
+    } catch (error) {
+      setPlaylistError(
+        error instanceof Error ? error.message : 'Impossible de charger les playlists.'
+      );
+    }
+  }, [playlistRequest]);
+
+  useEffect(() => {
+    void refreshPlaylists();
+  }, [refreshPlaylists]);
+
+  const startPlayback = (queue: MediaItem[], firstTrackId: string) => {
+    const playbackQueue = buildMusicPlaybackQueue(
+      queue,
+      firstTrackId,
+      shuffle
+    );
+    const firstTrack = playbackQueue[0];
+    if (firstTrack) onPlay(firstTrack, playbackQueue, shuffle, repeatMode);
+  };
+
+  const createPlaylist = async () => {
+    const name = playlistName.trim();
+    if (!name || selectedTrackIds.size === 0) return;
+    const trackIds = filterAndSortMusicTracks(catalog, '', sortDirection)
+      .filter((track) => selectedTrackIds.has(track.id))
+      .map((track) => track.id);
+    if (trackIds.length === 0) return;
+    setIsSavingPlaylist(true);
+    setPlaylistError('');
+    try {
+      const generatedId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replace(/-/g, '')
+          : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+      const result = await playlistRequest('/api/music/playlists', {
+        method: 'PUT',
+        body: JSON.stringify({
+          playlist: {
+            id: `playlist_${generatedId}`,
+            name,
+            description: '',
+            trackIds,
+          },
+        }),
+      });
+      if (result.playlist) {
+        const savedPlaylist = result.playlist;
+        setPlaylists((current) => [savedPlaylist, ...current]);
+      }
+      setPlaylistName('');
+      setSelectedTrackIds(new Set());
+    } catch (error) {
+      setPlaylistError(
+        error instanceof Error ? error.message : 'Impossible d’enregistrer la playlist.'
+      );
+    } finally {
+      setIsSavingPlaylist(false);
+    }
+  };
+
+  const deletePlaylist = async (playlist: MusicPlaylist) => {
+    setPlaylistError('');
+    try {
+      await playlistRequest(`/api/music/playlists/${encodeURIComponent(playlist.id)}`, {
+        method: 'DELETE',
+      });
+      setPlaylists((current) => current.filter((entry) => entry.id !== playlist.id));
+    } catch (error) {
+      setPlaylistError(
+        error instanceof Error ? error.message : 'Impossible de supprimer la playlist.'
+      );
+    }
+  };
+
+  const getPlaylistTracks = (playlist: MusicPlaylist) => {
+    const byId = new Map(
+      catalog
+        .filter((item) => item.mediaKind === 'audio' && item.category === 'Musique')
+        .map((item) => [item.id, item])
+    );
+    return playlist.trackIds
+      .map((trackId) => byId.get(trackId))
+      .filter((track): track is MediaItem => Boolean(track));
+  };
 
   return (
     <section className="mx-auto w-full max-w-7xl space-y-5">
@@ -83,13 +228,49 @@ export function MusicLibraryView({
             )}
             {sortDirection === 'asc' ? 'A → Z' : 'Z → A'}
           </button>
+          <button
+            type="button"
+            onClick={() => onShuffleChange(!shuffle)}
+            aria-pressed={shuffle}
+            className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border px-3 text-sm ${
+              shuffle
+                ? 'border-[#FB923C]/60 bg-[#FB923C]/10 text-[#FDBA74]'
+                : 'border-white/10 bg-[#11151E] text-[#D1D5DB]'
+            }`}
+          >
+            <Shuffle className="h-4 w-4" />
+            Aléatoire {shuffle ? 'activé' : 'désactivé'}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onRepeatModeChange(
+                repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off'
+              )
+            }
+            aria-label={`Répétition : ${
+              repeatMode === 'off'
+                ? 'désactivée'
+                : repeatMode === 'all'
+                  ? 'toute la file'
+                  : 'un morceau'
+            }`}
+            className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border px-3 text-sm ${
+              repeatMode !== 'off'
+                ? 'border-[#FB923C]/60 bg-[#FB923C]/10 text-[#FDBA74]'
+                : 'border-white/10 bg-[#11151E] text-[#D1D5DB]'
+            }`}
+          >
+            <Repeat className="h-4 w-4" />
+            {repeatMode === 'off' ? 'Répéter : non' : repeatMode === 'all' ? 'Répéter tout' : 'Répéter 1'}
+          </button>
         </div>
       </header>
 
       <aside className="flex flex-col gap-3 rounded-2xl border border-[#FB923C]/20 bg-[#11151E] p-4 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm leading-relaxed text-[#9AA3B2]">
-          StreamBridge peut lire les morceaux de cette bibliothèque et synchroniser les playlists
-          sans copier les fichiers audio.
+          Les playlists sont partagées avec StreamBridge : les changements faits dans l’un sont
+          disponibles dans l’autre, sans copier les fichiers audio.
         </p>
         {isAdmin && (
           <button
@@ -102,8 +283,86 @@ export function MusicLibraryView({
         )}
       </aside>
 
+      <section className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#11151E] p-4">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-[#F4F5F7]">Playlists partagées</h2>
+          <button
+            type="button"
+            onClick={() => void refreshPlaylists()}
+            className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-white/10 px-3 text-xs text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Synchroniser StreamBridge
+          </button>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input
+            value={playlistName}
+            onChange={(event) => setPlaylistName(event.target.value)}
+            maxLength={120}
+            placeholder="Nom de la nouvelle playlist"
+            aria-label="Nom de la nouvelle playlist"
+            className="min-h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-[#090B10] px-3 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:border-[#FB923C] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => void createPlaylist()}
+            disabled={!playlistName.trim() || selectedTrackIds.size === 0 || isSavingPlaylist}
+            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#FB923C] px-4 text-sm font-semibold text-[#090B10] hover:bg-[#FDBA74] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Plus className="h-4 w-4" />
+            Créer avec {selectedTrackIds.size} morceau{selectedTrackIds.size === 1 ? '' : 'x'}
+          </button>
+        </div>
+        {playlistError && (
+          <p role="alert" className="text-sm text-red-300">{playlistError}</p>
+        )}
+        {playlists.length > 0 && (
+          <ul className="divide-y divide-white/[0.06]">
+            {playlists.map((playlist) => {
+              const playlistTracks = getPlaylistTracks(playlist);
+              return (
+                <li
+                  key={playlist.id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-[#F4F5F7]">
+                      {playlist.name}
+                    </p>
+                    <p className="text-xs text-[#9AA3B2]">
+                      {playlistTracks.length} morceau{playlistTracks.length === 1 ? '' : 'x'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => startPlayback(playlistTracks, playlistTracks[0]?.id || '')}
+                      disabled={playlistTracks.length === 0}
+                      className="inline-flex min-h-9 items-center gap-2 rounded-lg bg-[#FB923C]/15 px-3 text-sm text-[#FDBA74] hover:bg-[#FB923C]/25 disabled:opacity-40"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      Lire
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deletePlaylist(playlist)}
+                      aria-label={`Supprimer la playlist ${playlist.name}`}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg text-[#9AA3B2] hover:bg-white/10 hover:text-red-300"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
       <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#11151E]">
-        <div className="hidden grid-cols-[64px_minmax(12rem,2fr)_minmax(8rem,1.2fr)_minmax(8rem,1.2fr)_minmax(7rem,1fr)_minmax(5rem,0.7fr)_72px] items-center gap-3 border-b border-white/[0.08] px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-[#6B7280] md:grid">
+        <div className="hidden grid-cols-[32px_64px_minmax(12rem,2fr)_minmax(8rem,1.2fr)_minmax(8rem,1.2fr)_minmax(7rem,1fr)_minmax(5rem,0.7fr)_72px_40px] items-center gap-3 border-b border-white/[0.08] px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-[#6B7280] md:grid">
+          <span className="sr-only">Sélection</span>
           <span>Cover art</span>
           <span>Titre</span>
           <span>Artiste</span>
@@ -111,6 +370,7 @@ export function MusicLibraryView({
           <span>Genre</span>
           <span>Débit</span>
           <span className="sr-only">Lecture</span>
+          <span className="sr-only">Playlist</span>
         </div>
 
         {tracks.length > 0 ? (
@@ -120,8 +380,34 @@ export function MusicLibraryView({
               return (
                 <li
                   key={track.id}
-                  className="grid grid-cols-[48px_minmax(0,1fr)_40px] items-center gap-3 px-3 py-3 sm:px-4 md:grid-cols-[64px_minmax(12rem,2fr)_minmax(8rem,1.2fr)_minmax(8rem,1.2fr)_minmax(7rem,1fr)_minmax(5rem,0.7fr)_72px]"
+                  className="grid grid-cols-[32px_48px_minmax(0,1fr)_40px] items-center gap-3 px-3 py-3 sm:px-4 md:grid-cols-[32px_64px_minmax(12rem,2fr)_minmax(8rem,1.2fr)_minmax(8rem,1.2fr)_minmax(7rem,1fr)_minmax(5rem,0.7fr)_72px_40px]"
                 >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedTrackIds((current) => {
+                        const next = new Set(current);
+                        if (next.has(track.id)) next.delete(track.id);
+                        else next.add(track.id);
+                        return next;
+                      })
+                    }
+                    aria-label={`${selectedTrackIds.has(track.id) ? 'Retirer' : 'Ajouter'} ${track.title} ${
+                      selectedTrackIds.has(track.id) ? 'de' : 'à'
+                    } la sélection`}
+                    aria-pressed={selectedTrackIds.has(track.id)}
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                      selectedTrackIds.has(track.id)
+                        ? 'bg-[#FB923C]/20 text-[#FDBA74]'
+                        : 'text-[#6B7280] hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    {selectedTrackIds.has(track.id) ? (
+                      <Check className="h-4 w-4" />
+                    ) : (
+                      <Plus className="h-4 w-4" />
+                    )}
+                  </button>
                   <div className="relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-lg bg-[#090B10] text-[#FB923C] md:h-14 md:w-14">
                     <Music2 className="h-6 w-6" />
                     {coverUrl && (
@@ -160,12 +446,13 @@ export function MusicLibraryView({
                   </span>
                   <button
                     type="button"
-                    onClick={() => onPlay(track)}
+                    onClick={() => startPlayback(tracks, track.id)}
                     aria-label={`Lire ${track.title}`}
                     className="flex h-10 w-10 items-center justify-center rounded-full bg-[#FB923C]/15 text-[#FDBA74] hover:bg-[#FB923C] hover:text-[#090B10] md:ml-auto"
                   >
                     <Play className="h-4 w-4 fill-current" />
                   </button>
+                  <span className="hidden md:block" />
                 </li>
               );
             })}

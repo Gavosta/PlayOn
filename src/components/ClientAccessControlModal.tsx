@@ -44,6 +44,7 @@ const ALL_CATEGORIES: MediaCategory[] = [
 
 const DEFAULT_CLIENT_PERMISSIONS: ClientPermissions = {
   canWatchMedia: true,
+  canAccessMusic: false,
   canDownloadOffline: true,
   canCastTv: true,
   canUseWatchParty: true,
@@ -56,6 +57,7 @@ const DEFAULT_CLIENT_PERMISSIONS: ClientPermissions = {
 function resolvePermissionsState(perms?: ClientPermissions | null): ClientPermissions {
   return {
     canWatchMedia: perms?.canWatchMedia !== false,
+    canAccessMusic: perms?.canAccessMusic === true,
     canDownloadOffline: perms?.canDownloadOffline !== false,
     canCastTv: perms?.canCastTv !== false,
     canUseWatchParty: perms?.canUseWatchParty !== false,
@@ -975,7 +977,12 @@ export function ClientAccessControlModal({
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setPermissions({ ...DEFAULT_CLIENT_PERMISSIONS })}
+                  onClick={() =>
+                    setPermissions({
+                      ...DEFAULT_CLIENT_PERMISSIONS,
+                      canAccessMusic: true,
+                    })
+                  }
                   className="px-2.5 py-1 rounded-lg bg-[#11151E] border border-white/10 text-[11px] text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
                 >
                   Tout autoriser
@@ -985,6 +992,7 @@ export function ClientAccessControlModal({
                   onClick={() =>
                     setPermissions({
                       canWatchMedia: true,
+                      canAccessMusic: false,
                       canDownloadOffline: false,
                       canCastTv: false,
                       canUseWatchParty: false,
@@ -1003,6 +1011,7 @@ export function ClientAccessControlModal({
                   onClick={() =>
                     setPermissions({
                       canWatchMedia: false,
+                      canAccessMusic: false,
                       canDownloadOffline: false,
                       canCastTv: false,
                       canUseWatchParty: false,
@@ -1025,8 +1034,14 @@ export function ClientAccessControlModal({
                   {
                     key: 'canWatchMedia',
                     icon: Play,
-                    title: 'Lire les vidéos & musiques',
-                    desc: 'Autorise le lancement et le streaming des médias.',
+                    title: 'Lire les vidéos et médias autorisés',
+                    desc: 'Autorise la lecture des médias; l’onglet Musique se règle séparément.',
+                  },
+                  {
+                    key: 'canAccessMusic',
+                    icon: Music,
+                    title: 'Accéder à l’onglet Musique',
+                    desc: 'Affiche la musique et les playlists propres à ce compte.',
                   },
                   {
                     key: 'canDownloadOffline',

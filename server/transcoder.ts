@@ -691,6 +691,56 @@ export interface TranscodeStreamOptions {
   clientCaps?: ClientStreamCapabilities;
 }
 
+export function buildAudioOnlyAacOutputArgs(
+  audioTrackIndex: number,
+  audioLayout?: TranscodeAudioLayout
+): string[] {
+  const channels = audioLayout === '5.0' ? 5 : audioLayout === '5.1' ? 6 : 2;
+  return [
+    '-vn',
+    '-map',
+    `0:a:${audioTrackIndex}?`,
+    '-c:a',
+    'aac',
+    '-ac',
+    String(channels),
+    '-ar',
+    '48000',
+    '-b:a',
+    channels >= 5 ? '512k' : '320k',
+    '-avoid_negative_ts',
+    'make_zero',
+    '-flush_packets',
+    '1',
+    '-f',
+    'mp4',
+    '-frag_duration',
+    '1000000',
+    '-min_frag_duration',
+    '500000',
+    '-movflags',
+    'frag_keyframe+empty_moov+default_base_moof',
+  ];
+}
+
+export function buildAudioOnlyMp3OutputArgs(audioTrackIndex: number): string[] {
+  return [
+    '-vn',
+    '-map',
+    `0:a:${audioTrackIndex}?`,
+    '-c:a',
+    'libmp3lame',
+    '-ac',
+    '2',
+    '-ar',
+    '48000',
+    '-b:a',
+    '320k',
+    '-f',
+    'mp3',
+  ];
+}
+
 function getScaleFilter(
   quality: TranscodeQuality,
   lightweight = false,
@@ -1076,7 +1126,8 @@ export function streamTranscodedMedia(
     opts.mediaKind === 'audio' ||
     opts.quality === 'audio-lossless' ||
     opts.quality === 'audio-aac' ||
-    opts.quality === 'audio-ac3';
+    opts.quality === 'audio-ac3' ||
+    opts.quality === 'audio-mp3';
   const audioIdx = Math.max(0, Math.floor(opts.audioTrackIndex ?? 0));
 
   const buildInputArgs = (noAccurateSeek = false, relaxedProbe = false) => {
@@ -1114,33 +1165,14 @@ export function streamTranscodedMedia(
       const ch = opts.audioLayout === '5.0' ? 5 : opts.audioLayout === '5.1' || opts.audioLayout === 'optic' ? Math.min(Math.max(opts.sourceAudioChannels || 2, 2), 6) : 2;
       audioArgs = ['-vn', '-map', `0:a:${audioIdx}?`, '-c:a', 'ac3', '-ac', String(ch), '-ar', '48000', '-b:a', ch >= 5 ? '448k' : '320k', '-f', 'ac3'];
       contentType = 'audio/ac3';
-    } else if (!opts.forceSafeCpu && opts.audioCodec === 'mp3') {
-      audioArgs = ['-vn', '-map', `0:a:${audioIdx}?`, '-c:a', 'libmp3lame', '-ac', '2', '-ar', '48000', '-b:a', '320k', '-f', 'mp3'];
+    } else if (opts.quality === 'audio-mp3' || (!opts.forceSafeCpu && opts.audioCodec === 'mp3')) {
+      audioArgs = buildAudioOnlyMp3OutputArgs(audioIdx);
       contentType = 'audio/mpeg';
     } else if (!opts.forceSafeCpu && opts.audioCodec === 'opus') {
       audioArgs = ['-vn', '-map', `0:a:${audioIdx}?`, '-c:a', 'libopus', '-ar', '48000', '-b:a', '192k', '-f', 'webm'];
       contentType = 'audio/webm';
     } else {
-      const ch = opts.audioLayout === '5.0' ? 5 : opts.audioLayout === '5.1' ? 6 : 2;
-      audioArgs = [
-        '-vn',
-        '-map',
-        `0:a:${audioIdx}?`,
-        '-c:a',
-        'aac',
-        '-ac',
-        String(ch),
-        '-ar',
-        '48000',
-        '-b:a',
-        ch >= 5 ? '512k' : '320k',
-        '-avoid_negative_ts',
-        'make_zero',
-        '-f',
-        'mp4',
-        '-movflags',
-        'frag_keyframe+empty_moov+default_base_moof',
-      ];
+      audioArgs = buildAudioOnlyAacOutputArgs(audioIdx, opts.audioLayout);
       contentType = 'audio/mp4';
     }
 
