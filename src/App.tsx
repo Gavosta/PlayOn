@@ -1755,8 +1755,8 @@ export default function App() {
     setAuthModalOpen(false);
     clearAuthQueryParamsFromUrl();
     setPartyUserName(user.displayName);
-    const { profilesCount } = await loadInitialData(token);
-    if (wasBlocked && profilesCount > 1) {
+    await loadInitialData(token);
+    if (wasBlocked) {
       setSplashOpen(true);
     }
   };
