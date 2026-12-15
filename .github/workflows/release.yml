@@ -314,7 +314,7 @@ jobs:
 
           Push-Location $clientDir
           try {
-            & $csc -nologo -codepage:65001 -target:winexe -win32icon:playon.ico -out:PlayOn-Player.exe -reference:System.Windows.Forms.dll -reference:System.Drawing.dll PlayOnPlayer.cs
+            & $csc -nologo -codepage:65001 -target:winexe -win32icon:playon.ico -out:PlayOn-Player.exe -reference:System.Windows.Forms.dll -reference:System.Drawing.dll -reference:System.Web.Extensions.dll -reference:WindowsFormsIntegration.dll -reference:PresentationCore.dll -reference:PresentationFramework.dll -reference:WindowsBase.dll -reference:System.Xaml.dll PlayOnPlayer.cs
             if ($LASTEXITCODE -ne 0) { throw "csc.exe failed for PlayOnPlayer.cs (exit $LASTEXITCODE)" }
           } finally {
             Pop-Location

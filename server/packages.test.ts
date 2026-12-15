@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import { buildPackageDetails } from './packages.ts';
 
@@ -33,6 +34,14 @@ describe('Windows Player package', () => {
     assert.match(buildScript, /WindowsFormsIntegration\.dll/);
     assert.match(buildScript, /PresentationFramework\.dll/);
     assert.match(buildScript, /System\.Xaml\.dll/);
+    const releaseWorkflow = fs.readFileSync(
+      new URL('../.github/workflows/release.yml', import.meta.url),
+      'utf8'
+    );
+    assert.match(
+      releaseWorkflow,
+      /-reference:WindowsFormsIntegration\.dll.*-reference:PresentationCore\.dll.*-reference:PresentationFramework\.dll.*PlayOnPlayer\.cs/
+    );
     assert.doesNotMatch(playerSource, /(^|[^a-zA-Z0-9_])\$@?"/m);
     assert.doesNotMatch(playerSource, /\?\./);
     assert.doesNotMatch(playerSource, /\bout\s+var\b/);
