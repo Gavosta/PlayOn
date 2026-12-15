@@ -202,11 +202,15 @@ export function buildTvCompatibleStreamParams(opts: {
   fallbackLevel: 0 | 1 | 2;
   transcodeStartSec: number;
   retryNonce: number;
+  audioTrackIndex?: number;
   caps: Pick<TvClientCaps, 'supportsHevc8' | 'supportsHevc10' | 'supportsAc3' | 'supportsEac3'>;
 }): URLSearchParams {
   const params = new URLSearchParams();
   if (opts.ticket) params.set('ticket', opts.ticket);
   if (opts.quality !== 'original') params.set('quality', opts.quality);
+  if (typeof opts.audioTrackIndex === 'number' && opts.audioTrackIndex > 0) {
+    params.set('atrack', String(Math.floor(opts.audioTrackIndex)));
+  }
   params.set('lite', '1');
 
   const enforceSafe = opts.safeMode || opts.fallbackLevel >= 1;

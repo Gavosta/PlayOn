@@ -1154,19 +1154,156 @@ export function mergeServerPlayerPreferences(
   return { merged, localIsNewer: false };
 }
 
-export function normalizeAudioLangCode(lang?: string, label?: string): string | undefined {
-  const raw = `${lang || ''} ${label || ''}`.toLowerCase();
+const AUDIO_LANG_DISPLAY_NAMES: Record<string, string> = {
+  fr: 'Français',
+  en: 'Anglais',
+  es: 'Espagnol',
+  de: 'Allemand',
+  it: 'Italien',
+  ja: 'Japonais',
+  pt: 'Portugais',
+  ko: 'Coréen',
+  ru: 'Russe',
+  ar: 'Arabe',
+  zh: 'Chinois',
+  hi: 'Hindi',
+  nl: 'Néerlandais',
+  pl: 'Polonais',
+  tr: 'Turc',
+  sv: 'Suédois',
+  no: 'Norvégien',
+  da: 'Danois',
+  fi: 'Finnois',
+  el: 'Grec',
+  he: 'Hébreu',
+  th: 'Thaï',
+  vi: 'Vietnamien',
+};
+
+function matchExplicitAudioLangCode(rawText: string): string | undefined {
+  const raw = rawText.toLowerCase();
   if (!raw.trim()) return undefined;
-  if (/\b(fre|fra|fr|french|français|francais|vf|vff|vfq|truefrench)\b/.test(raw)) return 'fr';
-  if (/\b(eng|en|english|anglais|vo|vostfr|original)\b/.test(raw)) return 'en';
+  if (/\b(fre|fra|fr|french|français|francais|vf|vff|vfq|truefrench|vfi)\b/.test(raw)) return 'fr';
+  if (/\b(eng|en|english|anglais)\b/.test(raw)) return 'en';
   if (/\b(spa|es|spanish|espagnol|castellano)\b/.test(raw)) return 'es';
   if (/\b(ger|deu|de|german|allemand)\b/.test(raw)) return 'de';
   if (/\b(ita|it|italian|italien)\b/.test(raw)) return 'it';
   if (/\b(jpn|ja|japanese|japonais)\b/.test(raw)) return 'ja';
   if (/\b(por|pt|portuguese|portugais)\b/.test(raw)) return 'pt';
-  if (/\b(kor|ko|korean|coréen)\b/.test(raw)) return 'ko';
-  const cleaned = (lang || '').trim().toLowerCase().slice(0, 8);
-  return cleaned || undefined;
+  if (/\b(kor|ko|korean|coréen|coreen)\b/.test(raw)) return 'ko';
+  if (/\b(rus|ru|russian|russe)\b/.test(raw)) return 'ru';
+  if (/\b(ara|ar|arabic|arabe)\b/.test(raw)) return 'ar';
+  if (/\b(chi|zho|zh|chinese|chinois|mandarin|cantonese)\b/.test(raw)) return 'zh';
+  if (/\b(hin|hi|hindi)\b/.test(raw)) return 'hi';
+  if (/\b(dut|nld|nl|dutch|néerlandais|neerlandais)\b/.test(raw)) return 'nl';
+  if (/\b(pol|pl|polish|polonais)\b/.test(raw)) return 'pl';
+  if (/\b(tur|tr|turkish|turc)\b/.test(raw)) return 'tr';
+  if (/\b(swe|sv|swedish|suédois|suedois)\b/.test(raw)) return 'sv';
+  if (/\b(nor|nb|nn|no|norwegian|norvégien|norvegien)\b/.test(raw)) return 'no';
+  if (/\b(dan|da|danish|danois)\b/.test(raw)) return 'da';
+  if (/\b(fin|fi|finnish|finnois)\b/.test(raw)) return 'fi';
+  if (/\b(gre|ell|el|greek|grec)\b/.test(raw)) return 'el';
+  if (/\b(heb|he|hebrew|hébreu|hebreu)\b/.test(raw)) return 'he';
+  if (/\b(tha|th|thai|thaï)\b/.test(raw)) return 'th';
+  if (/\b(vie|vi|vietnamese|vietnamien)\b/.test(raw)) return 'vi';
+  return undefined;
+}
+
+export function normalizeAudioLangCode(lang?: string, label?: string): string | undefined {
+  const fromLang = lang ? matchExplicitAudioLangCode(lang) : undefined;
+  if (fromLang) return fromLang;
+
+  const cleanedLang = (lang || '').trim().toLowerCase();
+  if (cleanedLang && cleanedLang !== 'und' && cleanedLang !== 'unk' && cleanedLang !== 'unknown') {
+    return cleanedLang.slice(0, 8);
+  }
+
+  if (label) {
+    const fromLabel = matchExplicitAudioLangCode(label);
+    if (fromLabel) return fromLabel;
+    if (/\b(vo|vostfr|original)\b/i.test(label)) return 'en';
+  }
+  return undefined;
+}
+
+export function getAudioLanguageDisplayName(
+  lang?: string,
+  label?: string
+): string | undefined {
+  const code = normalizeAudioLangCode(lang, label);
+  if (!code) return undefined;
+  if (AUDIO_LANG_DISPLAY_NAMES[code]) {
+    return AUDIO_LANG_DISPLAY_NAMES[code];
+  }
+  return code.toUpperCase();
+}
+
+export function formatAudioTrackButtonLabel(
+  track: AudioTrackInfo | undefined,
+  allTracks: AudioTrackInfo[] = []
+): string {
+  if (!track) return 'Audio';
+  const langName = getAudioLanguageDisplayName(track.language, track.title || track.label);
+  const title = (track.title || '').trim();
+  const sameLangCount = langName
+    ? allTracks.filter(
+        (t) => getAudioLanguageDisplayName(t.language, t.title || t.label) === langName
+      ).length
+    : 0;
+
+  if (langName) {
+    if (
+      sameLangCount > 1 &&
+      title &&
+      title.toLowerCase() !== langName.toLowerCase() &&
+      title.toLowerCase() !== (track.language || '').trim().toLowerCase()
+    ) {
+      return `${langName} (${title})`;
+    }
+    return langName;
+  }
+  if (title) return title;
+  return `Piste ${track.audioIndex + 1}`;
+}
+
+export function formatAudioTrackOptionText(
+  track: AudioTrackInfo,
+  allTracks: AudioTrackInfo[] = []
+): { primary: string; detail?: string } {
+  const langName = getAudioLanguageDisplayName(track.language, track.title || track.label);
+  const title = (track.title || '').trim();
+  const sameLangCount = langName
+    ? allTracks.filter(
+        (t) => getAudioLanguageDisplayName(t.language, t.title || t.label) === langName
+      ).length
+    : 0;
+
+  const titleIsDistinctFromLang = Boolean(
+    title &&
+      (!langName || title.toLowerCase() !== langName.toLowerCase()) &&
+      title.toLowerCase() !== (track.language || '').trim().toLowerCase()
+  );
+
+  let primary: string;
+  if (langName) {
+    primary =
+      sameLangCount > 1 && titleIsDistinctFromLang ? `${langName} · ${title}` : langName;
+  } else if (title) {
+    primary = title;
+  } else {
+    primary = `Piste ${track.audioIndex + 1}`;
+  }
+
+  const codecInfo = [track.codec, track.channelLayout].filter(Boolean).join(' ');
+  const detailParts = [
+    langName && sameLangCount <= 1 && titleIsDistinctFromLang ? title : '',
+    codecInfo,
+  ].filter(Boolean);
+
+  return {
+    primary,
+    detail: detailParts.length > 0 ? detailParts.join(' · ') : undefined,
+  };
 }
 
 export function resolvePreferredAudioTrackIndex(
@@ -1191,7 +1328,7 @@ export function resolvePreferredAudioTrackIndex(
     const targetLang = normalizeAudioLangCode(prefs.preferredAudioLanguage, prefs.preferredAudioLanguage);
     if (targetLang) {
       const matched = tracks.find(
-        (t) => normalizeAudioLangCode(t.language, t.label) === targetLang
+        (t) => normalizeAudioLangCode(t.language, t.title || t.label) === targetLang
       );
       if (matched) return matched.audioIndex;
     }
@@ -1199,4 +1336,5 @@ export function resolvePreferredAudioTrackIndex(
 
   return 0;
 }
+
 
