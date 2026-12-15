@@ -3,6 +3,10 @@ import { normalizeSearchText } from './search';
 
 export type MusicSortDirection = 'asc' | 'desc';
 
+export function filterMediaLibraryCatalog(catalog: MediaItem[]): MediaItem[] {
+  return catalog.filter((item) => item.category !== 'Musique');
+}
+
 export function filterAndSortMusicTracks(
   catalog: MediaItem[],
   query: string,

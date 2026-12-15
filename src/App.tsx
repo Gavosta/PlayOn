@@ -132,6 +132,7 @@ import {
   getInstalledClientAppInfo,
 } from './utils/clientVersion';
 import { isLockedFireTvApp } from './utils/tvPlaybackStrategy';
+import { filterMediaLibraryCatalog } from './utils/musicLibrary';
 
 const LazyAuthGatePanel = lazy(async () => {
   const module = await import('./components/AuthGatePanel');
@@ -2057,10 +2058,7 @@ export default function App() {
   };
 
   const libraryCatalog = useMemo(
-    () =>
-      catalog.filter(
-        (item) => item.category !== 'Musique' || item.mediaKind !== 'audio'
-      ),
+    () => filterMediaLibraryCatalog(catalog),
     [catalog]
   );
 
@@ -2075,7 +2073,7 @@ export default function App() {
       }
     }
     for (const entry of vaultEntries) {
-      if (entry.media.category === 'Musique' && entry.media.mediaKind === 'audio') continue;
+      if (entry.media.category === 'Musique') continue;
       if (!seen.has(entry.media.id)) {
         seen.add(entry.media.id);
         merged.push(entry.media);
@@ -2525,7 +2523,7 @@ export default function App() {
         ) : (
           <Suspense fallback={<AppChunkFallback label="Chargement de l’interface TV…" />}>
             <LazyTvReceiverScreen
-              catalog={catalog}
+              catalog={libraryCatalog}
               progressMap={progressMap}
               watchlist={watchlist}
               favorites={favorites}

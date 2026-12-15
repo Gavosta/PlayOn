@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MediaItem } from '../types/media';
-import { filterAndSortMusicTracks } from './musicLibrary';
+import { filterAndSortMusicTracks, filterMediaLibraryCatalog } from './musicLibrary';
 
 function track(id: string, title: string, details: Partial<MediaItem> = {}): MediaItem {
   return {
@@ -51,5 +51,18 @@ test('music library search matches artist, album and genre and sorts in either d
   assert.deepEqual(
     filterAndSortMusicTracks(catalog, 'pop', 'asc').map((item) => item.id),
     ['two']
+  );
+});
+
+test('main media library excludes the music category regardless of media kind', () => {
+  const catalog = [
+    track('music-audio', 'Piste audio'),
+    track('music-video', 'Clip', { mediaKind: 'video' }),
+    track('film', 'Film', { category: 'Film', mediaKind: 'video' }),
+  ];
+
+  assert.deepEqual(
+    filterMediaLibraryCatalog(catalog).map((item) => item.id),
+    ['film']
   );
 });

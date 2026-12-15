@@ -1475,12 +1475,19 @@ export function TvReceiverScreen({
     };
   }, []);
 
-  const handleTvSelectCard = useCallback((item: MediaItem, seasonNumber?: number) => {
-    setTvDetail({
-      item,
-      seasonNumber: seasonNumber ?? (isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined),
-    });
-  }, []);
+  const handleTvSelectCard = useCallback(
+    (item: MediaItem, seasonNumber?: number) => {
+      if (seasonNumber || isSeriesMediaItem(item)) {
+        setTvDetail({
+          item,
+          seasonNumber: seasonNumber ?? item.seasonNumber ?? 1,
+        });
+        return;
+      }
+      startLocalTvPlayback(item, false);
+    },
+    [startLocalTvPlayback]
+  );
 
   const tvDetailSeasons = useMemo(() => {
     if (!tvDetail || !isSeriesMediaItem(tvDetail.item)) return [];
@@ -1773,7 +1780,6 @@ export function TvReceiverScreen({
       { category: 'Séries', label: 'Séries' },
       { category: 'Documentaire', label: 'Documentaires' },
       { category: 'Animation', label: 'Animation' },
-      { category: 'Musique', label: 'Musique & Audio' },
       { category: 'Podcast', label: 'Podcasts' },
       { category: 'Personnel', label: 'Vidéos personnelles' },
     ];
@@ -3161,6 +3167,10 @@ export function TvReceiverScreen({
               </button>
             </div>
 
+            <p className="text-sm text-[#9AA3B2]">
+              Sélectionnez une jaquette pour lancer un film. Pour une série, sélectionnez sa jaquette pour choisir une saison ou un épisode.
+            </p>
+
             {tvViewMode === 'categories' ? (
               <div className="space-y-8">
                 <div className="flex flex-wrap items-center gap-2">
@@ -3238,6 +3248,7 @@ export function TvReceiverScreen({
                                     priority={idx < 8}
                                     seriesGroup={grp.isGroupedSeries ? grp : undefined}
                                     actionAsSeriesGroup={grp.isGroupedSeries}
+                                    tvNavigation
                                     onSelectItem={handleTvSelectCard}
                                     onToggleWatchedItem={onToggleWatched}
                                     onToggleWatchlistItem={onToggleWatchlist}
@@ -3344,6 +3355,7 @@ export function TvReceiverScreen({
                               }
                             : undefined
                         }
+                        tvNavigation
                         onSelectItem={handleTvSelectCard}
                         onToggleWatchedItem={onToggleWatched}
                         onToggleWatchlistItem={onToggleWatchlist}
@@ -3381,13 +3393,11 @@ export function TvReceiverScreen({
                             : 15;
                         const coverSrc = item.posterUrl || item.backdropUrl;
                         const episodeLabel = formatSeasonEpisodeOnly(item);
-                        const inWatchlist = isMediaInCollectionLookup(watchlistLookup, item, false);
-                        const isFav = isMediaInCollectionLookup(favoritesLookup, item, false);
 
                         return (
                           <div
                             key={`tv-continue-${item.id}`}
-                            className="group/card relative w-[calc((100%-1.25rem)/3)] sm:w-36 md:w-44 shrink-0 snap-start space-y-1.5"
+                            className="group/card relative w-[calc((100%-1rem)/2)] sm:w-48 md:w-56 shrink-0 snap-start space-y-1.5"
                           >
                             <div className="relative aspect-[2/3] w-full rounded-md sm:rounded-xl overflow-hidden bg-[#151923] border border-white/[0.06] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
                               <button
@@ -3420,7 +3430,7 @@ export function TvReceiverScreen({
                                   </div>
                                 )}
 
-                                <div className="pointer-events-none hidden sm:flex absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity items-center justify-center">
+                                <div className="pointer-events-none hidden sm:flex absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 transition-opacity items-center justify-center">
                                   <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
                                     <Play className="w-5 h-5 fill-current ml-0.5" />
                                   </span>
@@ -3432,76 +3442,9 @@ export function TvReceiverScreen({
                                   </div>
                                 </div>
                               </button>
-
-                              {onToggleWatchlist && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleWatchlist(item, false);
-                                  }}
-                                  aria-label={
-                                    inWatchlist
-                                      ? `Retirer ${item.title} de À visionner prochainement`
-                                      : `Ajouter ${item.title} à visionner prochainement`
-                                  }
-                                  className={`absolute top-1.5 left-1.5 z-10 w-7 h-7 rounded-md flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                                    inWatchlist
-                                      ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                                      : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
-                                  }`}
-                                >
-                                  {inWatchlist ? (
-                                    <Bookmark className="w-3.5 h-3.5 fill-current" />
-                                  ) : (
-                                    <Plus className="w-4 h-4 stroke-[2.5]" />
-                                  )}
-                                </button>
-                              )}
-
-                              {onToggleWatched && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleWatched(item, false, true);
-                                  }}
-                                  aria-label={`Non vu : marquer ${item.title} comme vu`}
-                                  title="Non vu · cliquer pour marquer comme vu"
-                                  className="inline-flex absolute top-1.5 right-1.5 z-20 w-8 h-8 rounded-full items-center justify-center bg-[#090B10]/85 border-2 border-white/80 text-white hover:bg-[#22C55E] hover:border-white transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 active:scale-95 cursor-pointer"
-                                >
-                                  <Eye className="w-4 h-4 stroke-[2.5]" />
-                                </button>
-                              )}
-
-                              {onToggleFavorite && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleFavorite(item, false);
-                                  }}
-                                  aria-label={
-                                    isFav
-                                      ? `Retirer ${item.title} des Favoris`
-                                      : `Ajouter ${item.title} aux Favoris`
-                                  }
-                                  className={`absolute bottom-2 right-1.5 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                                    isFav
-                                      ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
-                                      : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB7185] hover:text-[#FB7185]'
-                                  }`}
-                                >
-                                  <FavoriteHeartIcon active={isFav} className="w-4 h-4" />
-                                </button>
-                              )}
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => startLocalTvPlayback(item, false)}
-                              className="w-full text-left px-0.5 space-y-0.5 cursor-pointer focus-visible:outline-none"
-                            >
+                            <div className="w-full text-left px-0.5 space-y-0.5">
                               <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors leading-tight">
                                 {item.title}
                               </p>
@@ -3510,7 +3453,7 @@ export function TvReceiverScreen({
                                   {episodeLabel}
                                 </p>
                               )}
-                            </button>
+                            </div>
                           </div>
                         );
                       }}
@@ -3556,6 +3499,7 @@ export function TvReceiverScreen({
                           priority={idx < 5}
                           seriesGroup={seriesGroup}
                           actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
+                          tvNavigation
                           onSelectItem={handleTvSelectCard}
                           onToggleWatchedItem={onToggleWatched}
                           onToggleWatchlistItem={onToggleWatchlist}
@@ -3601,6 +3545,7 @@ export function TvReceiverScreen({
                           priority={idx < 5}
                           seriesGroup={seriesGroup}
                           actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
+                          tvNavigation
                           onSelectItem={handleTvSelectCard}
                           onToggleWatchedItem={onToggleWatched}
                           onToggleWatchlistItem={onToggleWatchlist}
@@ -3654,6 +3599,7 @@ export function TvReceiverScreen({
                               isFavorite={isMediaInCollectionLookup(favoritesLookup, item, false)}
                               priority={idx < 5}
                               featured
+                              tvNavigation
                               onSelectItem={handleTvSelectCard}
                               onToggleWatchedItem={onToggleWatched}
                               onToggleWatchlistItem={onToggleWatchlist}
@@ -3720,6 +3666,7 @@ export function TvReceiverScreen({
                             )}
                             priority={idx < 5}
                             featured
+                            tvNavigation
                             onSelectItem={handleTvSelectCard}
                             onToggleWatchedItem={onToggleWatched}
                             onToggleWatchlistItem={onToggleWatchlist}
@@ -3754,11 +3701,7 @@ export function TvReceiverScreen({
                       {isFeaturedShelf && (
                         <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/20 blur-3xl" />
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setTvSelectedShelf(shelf)}
-                        className="relative w-full text-left group/header cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB923C] rounded-xl block"
-                      >
+                      <div className="relative w-full text-left rounded-xl block">
                         <div className="flex items-center justify-between gap-2">
                           <span className="min-w-0">
                             <span className="flex items-center gap-2">
@@ -3766,7 +3709,7 @@ export function TvReceiverScreen({
                                 <Sparkles className="h-4 w-4 shrink-0 text-[#FDBA74]" />
                               )}
                               <span
-                                className={`truncate font-bold tracking-tight text-[#F4F5F7] transition-colors group-hover/header:text-[#FB923C] ${
+                                className={`truncate font-bold tracking-tight text-[#F4F5F7] ${
                                   isFeaturedShelf ? 'text-lg sm:text-2xl' : 'text-[17px] sm:text-xl'
                                 }`}
                               >
@@ -3779,9 +3722,8 @@ export function TvReceiverScreen({
                               )}
                             </span>
                           </span>
-                          <ChevronRight className="w-5 h-5 text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors shrink-0" />
                         </div>
-                      </button>
+                      </div>
 
                       <div className="relative">
                         <ProgressiveShelfRow
@@ -3836,6 +3778,7 @@ export function TvReceiverScreen({
                                       }
                                     : undefined
                                 }
+                                tvNavigation
                                 onSelectItem={handleTvSelectCard}
                                 onToggleWatchedItem={onToggleWatched}
                                 onToggleWatchlistItem={onToggleWatchlist}

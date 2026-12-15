@@ -338,6 +338,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   seriesGroup,
   seasonSpotlight,
   fluidWidth = false,
+  tvNavigation = false,
   actionAsSeriesGroup,
   onClick,
   onSelectItem,
@@ -363,6 +364,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   seriesGroup?: Pick<DisplayMediaGroup, 'isGroupedSeries' | 'episodeCount' | 'seasonCount'>;
   seasonSpotlight?: { seasonNumber: number; episodeCount: number };
   fluidWidth?: boolean;
+  tvNavigation?: boolean;
   actionAsSeriesGroup?: boolean;
   onClick?: () => void;
   onSelectItem?: (item: MediaItem, seasonNumber?: number) => void;
@@ -379,10 +381,10 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
   const isSeasonSpotlight = Boolean(seasonSpotlight);
   const effectiveSeriesAction = actionAsSeriesGroup ?? (isGroupedSeries || isSeasonSpotlight);
-  const hasWatchlistAction = Boolean(onToggleWatchlist || onToggleWatchlistItem);
-  const hasWatchedAction = Boolean(onToggleWatched || onToggleWatchedItem);
-  const hasFavoriteAction = Boolean(onToggleFavorite || onToggleFavoriteItem);
-  const hasFollowAction = Boolean(onToggleFollow || onToggleFollowItem);
+  const hasWatchlistAction = !tvNavigation && Boolean(onToggleWatchlist || onToggleWatchlistItem);
+  const hasWatchedAction = !tvNavigation && Boolean(onToggleWatched || onToggleWatchedItem);
+  const hasFavoriteAction = !tvNavigation && Boolean(onToggleFavorite || onToggleFavoriteItem);
+  const hasFollowAction = !tvNavigation && Boolean(onToggleFollow || onToggleFollowItem);
   const effectiveDur = item.durationSec || durationSec || 0;
   const episodeLabel = isGroupedSeries || isSeasonSpotlight ? '' : formatSeriesEpisodeLabel(item);
   const rawCoverUrl = item.posterUrl || item.backdropUrl || '';
@@ -423,6 +425,16 @@ export const MediaPosterCard = memo(function MediaPosterCard({
 
   const displayTitle =
     isGroupedSeries || isSeasonSpotlight ? item.seriesName || item.title : item.title;
+  const isTvSeriesItem =
+    item.category === 'Séries' ||
+    Boolean(item.seriesName?.trim()) ||
+    item.seasonNumber !== undefined ||
+    item.episodeNumber !== undefined;
+  const selectActionLabel = tvNavigation
+    ? isTvSeriesItem
+      ? `Choisir ${displayTitle}`
+      : `Lire ${displayTitle}`
+    : `Ouvrir ${displayTitle}`;
 
   const metadataLine =
     isSeasonSpotlight && seasonSpotlight
@@ -454,6 +466,8 @@ export const MediaPosterCard = memo(function MediaPosterCard({
           ? 'w-full'
           : featured
             ? 'w-[calc((100%-0.75rem)/2)] sm:w-48 md:w-56 shrink-0 snap-start'
+            : tvNavigation
+              ? 'w-[calc((100%-1rem)/2)] sm:w-48 md:w-56 shrink-0 snap-start'
           : 'w-[calc((100%-1.25rem)/3)] sm:w-36 md:w-44 shrink-0 snap-start'
       }`}
     >
@@ -465,7 +479,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
         <button
           type="button"
           onClick={handleOpen}
-          aria-label={`Ouvrir ${displayTitle}`}
+          aria-label={selectActionLabel}
           className="block w-full h-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FB923C]"
         >
           {coverSrc && !coverFailed ? (
@@ -517,7 +531,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
             </div>
           )}
 
-          <div className="pointer-events-none hidden sm:flex absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity items-center justify-center">
+          <div className="pointer-events-none hidden sm:flex absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 transition-opacity items-center justify-center">
             <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center shadow-xl">
               <Play className="w-5 h-5 fill-current ml-0.5" />
             </span>
@@ -688,20 +702,33 @@ export const MediaPosterCard = memo(function MediaPosterCard({
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={handleOpen}
-        className="w-full text-left px-0.5 space-y-0.5 cursor-pointer focus-visible:outline-none"
-      >
-        <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors leading-tight">
-          {displayTitle}
-        </p>
-        {metadataLine && (
-          <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
-            {metadataLine}
+      {tvNavigation ? (
+        <div className="w-full px-0.5 space-y-0.5">
+          <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate leading-tight">
+            {displayTitle}
           </p>
-        )}
-      </button>
+          {metadataLine && (
+            <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
+              {metadataLine}
+            </p>
+          )}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={handleOpen}
+          className="w-full text-left px-0.5 space-y-0.5 cursor-pointer focus-visible:outline-none"
+        >
+          <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors leading-tight">
+            {displayTitle}
+          </p>
+          {metadataLine && (
+            <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
+              {metadataLine}
+            </p>
+          )}
+        </button>
+      )}
     </div>
   );
 });
@@ -938,7 +965,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
             Aucun média indexé sur votre serveur
           </h2>
           <p className="text-xs sm:text-sm text-[#9AA3B2] max-w-lg mx-auto">
-            Ouvrez l’onglet Admin pour sélectionner vos dossiers locaux ou importer des films, séries, documentaires et musiques, puis cliquez sur « Synchroniser tout le catalogue ».
+            Ouvrez l’onglet Admin pour sélectionner vos dossiers locaux ou importer des films, séries et documentaires, puis cliquez sur « Synchroniser tout le catalogue ».
           </p>
         </section>
       )}
