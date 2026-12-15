@@ -2990,7 +2990,7 @@ namespace PlayOnPlayer
             {
                 DialogResult result = MessageBox.Show(
                     this,
-                    "Impossible de démarrer l'interface PlayOn intégrée. Vérifiez que Microsoft Edge WebView2 Runtime est installé.\r\n\r\n" + ex.Message + "\r\n\r\nOuvrir PlayOn dans le navigateur par défaut ?",
+                    "Impossible de démarrer l'interface PlayOn intégrée. Vérifiez que Microsoft Edge WebView2 Runtime est installé.\\r\\n\\r\\n" + ex.Message + "\\r\\n\\r\\nOuvrir PlayOn dans le navigateur par défaut ?",
                     "PlayOn Player",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Error

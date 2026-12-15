@@ -23,6 +23,7 @@ describe('Windows Player package', () => {
     assert.match(playerSource, /new WebView2\(\)/);
     assert.match(playerSource, /await webView\.EnsureCoreWebView2Async\(\)/);
     assert.match(playerSource, /webView\.Source = new Uri\(clientUrl\)/);
+    assert.ok(playerSource.includes('est installé.\\r\\n\\r\\n" + ex.Message'));
     assert.match(playerSource, /new SharedClientForm\(clientUrl\)/);
     assert.match(playerSource, /MaxJsonLength = 50 \* 1024 \* 1024/);
     assert.match(playerSource, /\/api\/media/);
