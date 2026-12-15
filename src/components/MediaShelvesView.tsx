@@ -168,8 +168,8 @@ function observeCardNearViewport(node: Element, onEnter: () => void): () => void
   };
 }
 
-const INITIAL_SHELF_ROW_CARDS = 28;
-const SHELF_ROW_STEP = 24;
+const INITIAL_SHELF_ROW_CARDS = 14;
+const SHELF_ROW_STEP = 14;
 
 function ShelfRowScroller({
   children,
@@ -194,7 +194,7 @@ function ShelfRowScroller({
     const urls = latestPreloadUrlsRef.current;
     if (warmedRowRef.current || !urls?.length) return;
     warmedRowRef.current = true;
-    const upcoming = urls.slice(6, 18);
+    const upcoming = urls.slice(4, 10);
     if (upcoming.length > 0) {
       warmImmediateCoverUrls(upcoming);
     }
@@ -274,7 +274,7 @@ function ShelfRowScroller({
   );
 }
 
-function ProgressiveShelfRow<T>({
+export function ProgressiveShelfRow<T>({
   items,
   label,
   getPreloadUrl,
@@ -465,7 +465,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
           type="button"
           onClick={handleOpen}
           aria-label={`Ouvrir ${displayTitle}`}
-          className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
+          className="block w-full h-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FB923C]"
         >
           {coverSrc && !coverFailed ? (
             priority || nearViewport ? (
@@ -862,7 +862,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
     [libraryShelves, shuffleSeed]
   );
 
-  const INITIAL_VISIBLE_SHELVES = 5;
+  const INITIAL_VISIBLE_SHELVES = 4;
   const [visibleShelfCount, setVisibleShelfCount] = useState(INITIAL_VISIBLE_SHELVES);
   const shelfLoadSentinelRef = useRef<HTMLDivElement | null>(null);
 

@@ -54,6 +54,7 @@ import {
 import {
   formatPlayerTime,
   getClientDeviceMeta,
+  getClientTabSyncId,
   getFastCoverUrl,
   getSavedProgress,
   isPlaybackAtCredits,
@@ -324,7 +325,7 @@ interface VideoPlayerModalProps {
     immediate?: boolean
   ) => void;
   onResetPlayerPreferences?: () => void;
-  onProgressUpdated?: (entry: WatchProgressEntry) => void;
+  onProgressUpdated?: (entry: WatchProgressEntry, syncUi?: boolean) => void;
   watchParty: WatchPartyState | null;
   watchPartyUserName: string;
   onClose: () => void;
@@ -722,6 +723,7 @@ export function VideoPlayerModal({
   const [appleHlsFailed, setAppleHlsFailed] = useState(false);
   const isUsingMseHlsRef = useRef(false);
   const hlsControllerRef = useRef<MseHlsController | null>(null);
+  const hlsFatalRetriesRef = useRef(0);
   const stallRescueCountRef = useRef(0);
   const softNudgeAttemptedAtRef = useRef(0);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -945,8 +947,14 @@ export function VideoPlayerModal({
   }, [clearHideTimer, isPlaying, drawerTab]);
 
   const revealControls = useCallback(() => {
+    const wasHidden = !controlsVisibleRef.current;
     setControlsVisible(true);
-    if (!pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current && !internalReloadingRef.current) {
+    if (
+      wasHidden &&
+      !pointerScrubbingRef.current &&
+      Date.now() >= seekLockUntilRef.current &&
+      !internalReloadingRef.current
+    ) {
       const pos = getActualCurrentTime();
       setCurrentTime((prev) => (Math.abs(prev - pos) >= 0.4 ? pos : prev));
     }
@@ -1154,13 +1162,16 @@ export function VideoPlayerModal({
         watchedOverride ?? (reachedCredits ? true : undefined),
         clientUpdatedAt
       );
-      if (entry) {
-        onProgressUpdated?.(entry);
-      }
       const shouldForce = forceServer || justReachedCredits;
+      if (entry) {
+        onProgressUpdated?.(entry, shouldForce || typeof watchedOverride === 'boolean');
+      }
       if (shouldForce || now - lastServerSyncRef.current >= 3000) {
         lastServerSyncRef.current = now;
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'x-playon-tab-id': getClientTabSyncId(),
+        };
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         fetch('/api/progress', {
           method: 'POST',
@@ -1173,12 +1184,14 @@ export function VideoPlayerModal({
             positionSec: Math.floor(safePos),
             durationSec: Math.floor(safeDur),
             clientUpdatedAt: entry?.updatedAt || clientUpdatedAt,
+            deviceId: getClientDeviceMeta().deviceId,
+            tabId: getClientTabSyncId(),
             ...(typeof watchedOverride === 'boolean'
-              ? { watched: watchedOverride }
+              ? { watched: watchedOverride, force: shouldForce }
               : reachedCredits
-                ? { watched: true }
+                ? { watched: true, force: shouldForce }
                 : entry?.watched === false
-                  ? { watched: false }
+                  ? { watched: false, force: shouldForce }
                 : {}),
           }),
         }).catch(() => {});
@@ -1758,6 +1771,7 @@ export function VideoPlayerModal({
     setSafeMode(startInFireTvCompatibleMode);
     setMseHlsFailed(false);
     setAppleHlsFailed(false);
+    hlsFatalRetriesRef.current = 0;
     stallRescueCountRef.current = 0;
     softNudgeAttemptedAtRef.current = 0;
     setRetryNonce(0);
@@ -2573,7 +2587,7 @@ export function VideoPlayerModal({
         setTranscodeStartSec(Math.floor(resumeAt));
         setRetryNonce((n) => n + 1);
         setPlaybackError('');
-      } else if (!fromDecoderError && stallRescueCountRef.current < 4) {
+      } else if (!fromDecoderError && stallRescueCountRef.current < 12) {
         stallRescueCountRef.current += 1;
         setTranscodeStartSec(Math.floor(resumeAt));
         setRetryNonce((n) => n + 1);
@@ -2663,7 +2677,11 @@ export function VideoPlayerModal({
     supportsMseHls,
     mseHlsFailed,
     appleHlsFailed,
-    forceH264Aac: safeMode || clientCaps.isFireTvDevice || (!clientCaps.supportsHevc8 && audioLayout !== '5.1' && audioLayout !== 'optic'),
+    forceH264Aac:
+      safeMode ||
+      clientCaps.isFireTvDevice ||
+      fallbackStep > 0 ||
+      (audioLayout !== '5.1' && audioLayout !== 'optic' && bitDepthMode !== '10bit'),
   });
   const useAppleHlsTransport = streamTransportMode === 'apple-native-hls';
   const useMseHlsTransport = streamTransportMode === 'mse-hls';
@@ -2803,7 +2821,7 @@ export function VideoPlayerModal({
           if (scrubBarRef.current) {
             scrubBarRef.current.setAttribute('aria-valuenow', String(Math.round(pos)));
           }
-          if (nowMs - lastReactSyncMs >= 1000) {
+          if (el.paused && nowMs - lastReactSyncMs >= 1000) {
             lastReactSyncMs = nowMs;
             lastUiSyncMsRef.current = Date.now();
             setCurrentTime(pos);
@@ -2890,8 +2908,10 @@ export function VideoPlayerModal({
 
       if (timeDeltaSinceTick >= 0.2 && !el.paused) {
         bufferingStartedAtRef.current = null;
-        if (el.currentTime >= 15) {
+        if (el.currentTime >= 20) {
           prematureEofRetriesRef.current = 0;
+          stallRescueCountRef.current = 0;
+          hlsFatalRetriesRef.current = 0;
         }
         if (isBufferingRef.current) {
           isBufferingRef.current = false;
@@ -2906,13 +2926,13 @@ export function VideoPlayerModal({
           if (bufferingStartedAtRef.current === null) {
             bufferingStartedAtRef.current = now;
             stallTimestampsRef.current = [
-              ...stallTimestampsRef.current.filter((t) => now - t < 45_000),
+              ...stallTimestampsRef.current.filter((t) => now - t < 60_000),
               now,
             ];
           }
           const stalledForMs = now - bufferingStartedAtRef.current;
-          // Soft nudge at ~6s before tearing down & reloading stream
-          if (stalledForMs >= 5500 && now - softNudgeAttemptedAtRef.current >= 8000) {
+          // Soft nudge at ~5.5s & ~12s before tearing down & reloading stream
+          if (stalledForMs >= 5500 && now - softNudgeAttemptedAtRef.current >= 7000) {
             softNudgeAttemptedAtRef.current = now;
             if (hlsControllerRef.current) {
               hlsControllerRef.current.nudge();
@@ -2920,9 +2940,11 @@ export function VideoPlayerModal({
               void el.play().catch(() => {});
             }
           }
+          const stallThresholdMs = isHlsStream ? 26_000 : 14_000;
+          const stallBlipLimit = isHlsStream ? 12 : 8;
           if (
-            stalledForMs >= 13_000 ||
-            stallTimestampsRef.current.length >= 8
+            stalledForMs >= stallThresholdMs ||
+            stallTimestampsRef.current.length >= stallBlipLimit
           ) {
             bufferingStartedAtRef.current = null;
             stallTimestampsRef.current = [];
@@ -3047,7 +3069,12 @@ export function VideoPlayerModal({
       });
       internalReloadingRef.current = true;
       setIsBuffering(true);
-      setMseHlsFailed(true);
+      hlsFatalRetriesRef.current += 1;
+      if (hlsFatalRetriesRef.current >= 2) {
+        setMseHlsFailed(true);
+        setSafeMode(true);
+        setFallbackStep((f) => Math.max(f, 1));
+      }
       setTranscodeStartSec(Math.floor(resumeAt));
       setRetryNonce((n) => n + 1);
     },
@@ -3090,7 +3117,7 @@ export function VideoPlayerModal({
       transcodeStartSec,
     });
     const dur = getEffectiveDuration();
-    if (
+    const premature =
       !trailerMode &&
       !offlineBlobUrl &&
       !isClosedOrUnmountedRef.current &&
@@ -3098,9 +3125,9 @@ export function VideoPlayerModal({
         positionSec: pos,
         durationSec: dur,
         isUserStopping: userPausedRef.current,
-      }) &&
-      (fallbackStep < 2 || prematureEofRetriesRef.current < 4)
-    ) {
+        isLiveTranscode: isLiveTranscodeRef.current,
+      });
+    if (premature && (fallbackStep < 2 || prematureEofRetriesRef.current < 10)) {
       prematureEofRetriesRef.current += 1;
       internalReloadingRef.current = true;
       setIsBuffering(true);
@@ -3114,6 +3141,15 @@ export function VideoPlayerModal({
       }
       setTranscodeStartSec(Math.floor(pos));
       setRetryNonce((n) => n + 1);
+      return;
+    }
+    if (premature) {
+      setIsPlaying(false);
+      setIsBuffering(false);
+      persistProgress(pos, dur, true, false);
+      setPlaybackError(
+        'Le flux s’est interrompu prématurément. Appuyez sur Réessayer pour reprendre au même endroit.'
+      );
       return;
     }
     if (!trailerMode) {
@@ -3420,9 +3456,8 @@ export function VideoPlayerModal({
       recordLastKnownPlayback(media, actualPos, effectiveDur, Boolean(el.ended));
     }
     if (!pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
-      const now = Date.now();
-      if (el.paused || ((controlsVisibleRef.current || isMiniModeRef.current) && now - lastUiSyncMsRef.current >= 950)) {
-        lastUiSyncMsRef.current = now;
+      if (el.paused) {
+        lastUiSyncMsRef.current = Date.now();
         setCurrentTime(actualPos);
       }
       syncMediaSessionPosition();
@@ -4290,6 +4325,10 @@ export function VideoPlayerModal({
               const err = e.currentTarget.error;
               if (err && err.code === MediaError.MEDIA_ERR_ABORTED) return;
               if (internalReloadingRef.current) return;
+              // When MSE hls.js is active, let hls.js run media/network recovery first unless codec is unsupported
+              if (useMseHlsTransport && (!err || err.code !== MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED)) {
+                return;
+              }
               if (streamUrl && !isClosedOrUnmountedRef.current) {
                 triggerQualityFallback('video', undefined, true);
               }

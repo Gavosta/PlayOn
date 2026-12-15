@@ -21,10 +21,17 @@ export interface MseHlsMountOptions {
   onFatalError?: (detail: string) => void;
 }
 
+function isConstrainedPlaybackDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
+  return mem <= 2 || /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Silk|Fire\s*TV|Fire\s*Stick|FireOS/i.test(ua);
+}
+
 /**
  * Mounts `hls.js` onto an `<video>` element using MSE (`MediaSource`) with
- * deep forward buffering and automatic gap/stall recovery so tablet & TV
- * browsers over Wi-Fi absorb transcode jitter without lagging or stopping.
+ * smooth buffering and automatic gap/stall recovery so desktop browsers, tablets,
+ * and Fire TV over Wi-Fi absorb transcode jitter without lagging or stopping.
  */
 export function mountMseHlsPlayer({
   videoEl,
@@ -33,33 +40,39 @@ export function mountMseHlsPlayer({
   onManifestReady,
   onFatalError,
 }: MseHlsMountOptions): () => void {
+  const lowMemDevice = isConstrainedPlaybackDevice();
   const hls = new Hls({
     enableWorker: true,
     startPosition: 0,
     lowLatencyMode: false,
-    backBufferLength: 30,
-    maxBufferLength: 45,
-    maxMaxBufferLength: 90,
-    maxBufferHole: 1.5,
+    backBufferLength: lowMemDevice ? 12 : 24,
+    maxBufferLength: lowMemDevice ? 24 : 36,
+    maxMaxBufferLength: lowMemDevice ? 48 : 72,
+    maxBufferSize: lowMemDevice ? 32 * 1000 * 1000 : 60 * 1000 * 1000,
+    maxBufferHole: 2.0,
     highBufferWatchdogPeriod: 2,
-    nudgeOffset: 0.2,
-    nudgeMaxRetry: 8,
-    fragLoadingTimeOut: 20000,
-    manifestLoadingTimeOut: 25000,
-    fragLoadingMaxRetry: 8,
-    fragLoadingRetryDelay: 800,
+    nudgeOffset: 0.25,
+    nudgeMaxRetry: 10,
+    fragLoadingTimeOut: 26000,
+    manifestLoadingTimeOut: 28000,
+    fragLoadingMaxRetry: 10,
+    fragLoadingRetryDelay: 900,
+    fragLoadingMaxRetryTimeout: 10000,
     manifestLoadingMaxRetry: 8,
-    manifestLoadingRetryDelay: 800,
+    manifestLoadingRetryDelay: 900,
     levelLoadingMaxRetry: 8,
-    levelLoadingRetryDelay: 800,
+    levelLoadingRetryDelay: 900,
+    appendErrorMaxRetry: 5,
     liveDurationInfinity: false,
   });
 
   let destroyed = false;
   let mediaRecoverAttempts = 0;
   let networkRecoverAttempts = 0;
+  let healthySegmentsSinceRecovery = 0;
   let lastMediaRecoverAt = 0;
   let lastSoftNudgeAt = 0;
+  let networkRetryTimer: number | null = null;
 
   const nudge = () => {
     if (destroyed) return;
@@ -73,7 +86,7 @@ export function mountMseHlsPlayer({
         const bStart = videoEl.buffered.start(i);
         const bEnd = videoEl.buffered.end(i);
         // Jump slightly over tiny PTS/DTS gap if buffered range starts just ahead of currentTime
-        if (bStart > pos && bStart - pos <= 1.6 && bEnd > bStart + 0.3) {
+        if (bStart > pos && bStart - pos <= 2.2 && bEnd > bStart + 0.25) {
           videoEl.currentTime = bStart + 0.05;
           break;
         }
@@ -95,10 +108,20 @@ export function mountMseHlsPlayer({
     onManifestReady?.();
   });
 
+  hls.on(Hls.Events.FRAG_BUFFERED, () => {
+    if (destroyed) return;
+    healthySegmentsSinceRecovery += 1;
+    // Reset transient error budgets after sustained healthy playback so multi-hour films stay resilient
+    if (healthySegmentsSinceRecovery >= 5) {
+      mediaRecoverAttempts = 0;
+      networkRecoverAttempts = 0;
+    }
+  });
+
   hls.on(Hls.Events.ERROR, (_event, data) => {
     if (destroyed) return;
 
-    // Proactively nudge over buffer holes or transient stall errors on tablet browsers
+    // Proactively nudge over buffer holes or transient stall errors
     if (!data.fatal) {
       if (
         data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
@@ -110,8 +133,9 @@ export function mountMseHlsPlayer({
       return;
     }
 
+    healthySegmentsSinceRecovery = 0;
     const now = Date.now();
-    if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoverAttempts < 3) {
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoverAttempts < 4) {
       if (now - lastMediaRecoverAt > 1200) {
         lastMediaRecoverAt = now;
         mediaRecoverAttempts += 1;
@@ -127,14 +151,22 @@ export function mountMseHlsPlayer({
       }
     }
 
-    if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoverAttempts < 4) {
+    if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoverAttempts < 6) {
       networkRecoverAttempts += 1;
-      try {
-        hls.startLoad();
-        return;
-      } catch {
-        // Fall through to fatal callback
+      const delayMs = Math.min(4000, 600 * networkRecoverAttempts);
+      if (networkRetryTimer !== null) {
+        window.clearTimeout(networkRetryTimer);
       }
+      networkRetryTimer = window.setTimeout(() => {
+        networkRetryTimer = null;
+        if (destroyed) return;
+        try {
+          hls.startLoad();
+        } catch {
+          onFatalError?.(data.details || data.type || 'hls-network-retry-failed');
+        }
+      }, delayMs);
+      return;
     }
 
     onFatalError?.(data.details || data.type || 'hls-fatal-error');
@@ -145,6 +177,10 @@ export function mountMseHlsPlayer({
 
   return () => {
     destroyed = true;
+    if (networkRetryTimer !== null) {
+      window.clearTimeout(networkRetryTimer);
+      networkRetryTimer = null;
+    }
     if (controllerRef) {
       controllerRef.current = null;
     }

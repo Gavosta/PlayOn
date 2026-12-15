@@ -350,6 +350,7 @@ export interface WatchProgressEntry {
   durationSec: number;
   updatedAt: number;
   clientUpdatedAt?: number;
+  deviceId?: string;
   watched?: boolean;
   title?: string;
   posterUrl?: string;

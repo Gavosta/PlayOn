@@ -1,4 +1,4 @@
-const MAX_TRACKED_URLS = 1500;
+const MAX_TRACKED_URLS = 400;
 
 interface NetworkInfoLike {
   saveData?: boolean;
@@ -7,25 +7,27 @@ interface NetworkInfoLike {
 
 function getPreloadBudget(): { maxConcurrent: number; maxBackground: number } {
   if (typeof navigator === 'undefined') {
-    return { maxConcurrent: 4, maxBackground: 8 };
+    return { maxConcurrent: 3, maxBackground: 4 };
   }
   const conn = (navigator as Navigator & { connection?: NetworkInfoLike }).connection;
   if (conn?.saveData) {
     return { maxConcurrent: 2, maxBackground: 0 };
   }
+  const ua = navigator.userAgent || '';
   const slowConn = conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g';
   const lowMem = ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4) <= 2;
-  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
-  if (slowConn || lowMem) {
+  const isFireTv = /PlayOnFireTV|AFT[A-Z0-9]+|FireTV|Silk/i.test(ua);
+  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  if (slowConn || lowMem || isFireTv) {
     return { maxConcurrent: 2, maxBackground: 0 };
   }
   if (isMobileUa) {
-    return { maxConcurrent: 3, maxBackground: 4 };
+    return { maxConcurrent: 2, maxBackground: 2 };
   }
-  return { maxConcurrent: 4, maxBackground: 8 };
+  return { maxConcurrent: 3, maxBackground: 4 };
 }
 
-const MAX_HIGH_PRIORITY_QUEUE = 24;
+const MAX_HIGH_PRIORITY_QUEUE = 12;
 const decodedCoverUrls = new Set<string>();
 const attemptedCoverUrls = new Set<string>();
 const inFlightPreloads = new Map<string, Promise<void>>();

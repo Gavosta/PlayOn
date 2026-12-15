@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Megaphone, X } from 'lucide-react';
 import type { AdminAnnouncement } from '../types/media';
 
@@ -11,6 +11,9 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
+  const authTokenRef = useRef(authToken);
+  authTokenRef.current = authToken;
+
   useEffect(() => {
     let active = true;
     let sseConnected = false;
@@ -21,32 +24,42 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
       }
     };
 
-    const applyPayload = (data: { announcements?: AdminAnnouncement[] }) => {
-      if (!active || !Array.isArray(data.announcements)) return;
-      setAnnouncements(data.announcements);
-      setNowMs(Date.now());
+    const applyPayload = (data: {
+      announcements?: AdminAnnouncement[];
+      pendingRestart?: unknown;
+    }) => {
+      if (!active) return;
+      if (Array.isArray(data.announcements)) {
+        setAnnouncements(data.announcements);
+        setNowMs(Date.now());
+      }
+      if (typeof window !== 'undefined' && ('pendingRestart' in data || Array.isArray(data.announcements))) {
+        window.dispatchEvent(
+          new CustomEvent('playon-announcements-payload', {
+            detail: data,
+          })
+        );
+      }
     };
 
     const load = async () => {
       try {
-        const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
+        const tok = authTokenRef.current;
+        const headers = tok ? { Authorization: `Bearer ${tok}` } : undefined;
         const response = await fetch('/api/announcements', {
           headers,
           cache: 'no-store',
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = (await response.json()) as { announcements?: AdminAnnouncement[] };
+        const data = (await response.json()) as {
+          announcements?: AdminAnnouncement[];
+          pendingRestart?: unknown;
+        };
         applyPayload(data);
       } catch {
         // Ignore transient network errors during background polling
       }
     };
-
-    // Only issue an initial fetch if we have an explicit Bearer token (EventSource uses cookies);
-    // otherwise the SSE handshake immediately delivers the initial announcements payload.
-    if (authToken) {
-      void load();
-    }
 
     let eventSource: EventSource | null = null;
     if (typeof window !== 'undefined' && typeof window.EventSource !== 'undefined') {
@@ -62,6 +75,7 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
           try {
             const parsed = JSON.parse((event as MessageEvent<string>).data) as {
               announcements?: AdminAnnouncement[];
+              pendingRestart?: unknown;
             };
             applyPayload(parsed);
           } catch {
@@ -75,9 +89,33 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
               version?: number;
             };
             if (typeof parsed.version === 'number') {
+              (window as Window & { __playonSseCatalogVersion?: number }).__playonSseCatalogVersion =
+                parsed.version;
               window.dispatchEvent(
                 new CustomEvent('playon-catalog-version', {
                   detail: { version: parsed.version },
+                })
+              );
+            }
+          } catch {
+            // Ignore malformed SSE payload
+          }
+        });
+        eventSource.addEventListener('user-sync', (event) => {
+          setGlobalSseState(true);
+          try {
+            const parsed = JSON.parse((event as MessageEvent<string>).data) as {
+              kind?: 'progress' | 'watchlist' | 'favorites';
+              profileId?: string;
+              mediaId?: string | null;
+              cleared?: boolean;
+              sourceTabId?: string;
+              ts?: number;
+            };
+            if (parsed.kind) {
+              window.dispatchEvent(
+                new CustomEvent('playon-user-sync', {
+                  detail: parsed,
                 })
               );
             }
@@ -90,6 +128,7 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
         };
       } catch {
         setGlobalSseState(false);
+        void load();
       }
     } else {
       void load();
@@ -108,7 +147,7 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
       window.clearInterval(intervalId);
       eventSource?.close();
     };
-  }, [authToken]);
+  }, []);
 
   useEffect(() => {
     const hasTimed = announcements.some(

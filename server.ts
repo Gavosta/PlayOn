@@ -19,7 +19,11 @@ import {
   type VapidKeys,
 } from 'web-push';
 import { parseByteRangeHeader } from './server/byteRange.ts';
-import { isStaleProgressUpdate, resolveWatchedState } from './server/progressSync.ts';
+import {
+  isStaleProgressUpdate,
+  resolveWatchedState,
+  shouldBypassStaleProgressCheck,
+} from './server/progressSync.ts';
 import {
   isExistingDirectory,
   isPathInsideDir,
@@ -1106,6 +1110,9 @@ function writeHostFolders(folders: HostFolderEntry[]): void {
   fs.writeFileSync(FOLDERS_PATH, JSON.stringify(folders, null, 2), 'utf8');
 }
 
+let settingsCache: { mtimeMs: number; size: number; data: StoredSettings } | null = null;
+let usersCache: { mtimeMs: number; size: number; items: StoredUser[] } | null = null;
+
 function readSettings(): StoredSettings {
   try {
     if (!fs.existsSync(SETTINGS_PATH)) {
@@ -1114,7 +1121,12 @@ function readSettings(): StoredSettings {
         serverInstanceId: `srv-${crypto.randomBytes(6).toString('hex')}`,
       };
       fs.writeFileSync(SETTINGS_PATH, JSON.stringify(seeded, null, 2), 'utf8');
+      settingsCache = null;
       return seeded;
+    }
+    const stat = fs.statSync(SETTINGS_PATH);
+    if (settingsCache && settingsCache.mtimeMs === stat.mtimeMs && settingsCache.size === stat.size) {
+      return settingsCache.data;
     }
     const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8')) as Partial<StoredSettings>;
     const merged: StoredSettings = {
@@ -1160,6 +1172,10 @@ function readSettings(): StoredSettings {
     }
     if (!raw.serverInstanceId || shouldMigrateFromCloudflareDefault) {
       fs.writeFileSync(SETTINGS_PATH, JSON.stringify(merged, null, 2), 'utf8');
+      const nextStat = fs.statSync(SETTINGS_PATH);
+      settingsCache = { mtimeMs: nextStat.mtimeMs, size: nextStat.size, data: merged };
+    } else {
+      settingsCache = { mtimeMs: stat.mtimeMs, size: stat.size, data: merged };
     }
     return merged;
   } catch {
@@ -1172,16 +1188,24 @@ function readSettings(): StoredSettings {
 
 function writeSettings(settings: StoredSettings): void {
   fs.writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2), 'utf8');
+  settingsCache = null;
 }
 
 function readUsers(): StoredUser[] {
   try {
     if (!fs.existsSync(USERS_PATH)) {
       fs.writeFileSync(USERS_PATH, '[]', 'utf8');
+      usersCache = null;
       return [];
     }
+    const stat = fs.statSync(USERS_PATH);
+    if (usersCache && usersCache.mtimeMs === stat.mtimeMs && usersCache.size === stat.size) {
+      return usersCache.items;
+    }
     const parsed = JSON.parse(fs.readFileSync(USERS_PATH, 'utf8')) as StoredUser[];
-    return Array.isArray(parsed) ? parsed : [];
+    const result = Array.isArray(parsed) ? parsed : [];
+    usersCache = { mtimeMs: stat.mtimeMs, size: stat.size, items: result };
+    return result;
   } catch {
     return [];
   }
@@ -1189,6 +1213,7 @@ function readUsers(): StoredUser[] {
 
 function writeUsers(users: StoredUser[]): void {
   fs.writeFileSync(USERS_PATH, JSON.stringify(users, null, 2), 'utf8');
+  usersCache = null;
 }
 
 interface StoredFamilyProfile extends FamilyProfile {
@@ -1813,7 +1838,7 @@ function createMediaStreamTicket(mediaId: string, userId: string): string {
       mid: mediaId,
       sub: userId,
       tv: tokenVersion,
-      exp: Date.now() + 1000 * 60 * 120,
+      exp: Date.now() + 1000 * 60 * 60 * 12,
     }),
     'utf8'
   ).toString('base64url');
@@ -3838,6 +3863,32 @@ async function startServer() {
       }
     }
   };
+
+  function broadcastUserSync(
+    ownerUserId: string,
+    kind: 'progress' | 'watchlist' | 'favorites',
+    profileId: string,
+    extra?: { mediaId?: string | null; cleared?: boolean; sourceTabId?: string }
+  ): void {
+    if (announcementSseClients.size === 0) return;
+    const payload = JSON.stringify({
+      kind,
+      profileId,
+      ...(extra?.mediaId !== undefined ? { mediaId: extra.mediaId } : {}),
+      ...(extra?.cleared !== undefined ? { cleared: extra.cleared } : {}),
+      ...(extra?.sourceTabId ? { sourceTabId: extra.sourceTabId } : {}),
+      ts: Date.now(),
+    });
+    for (const client of announcementSseClients) {
+      const clientOwnerId = client.userId || 'household';
+      if (clientOwnerId !== ownerUserId) continue;
+      try {
+        client.res.write(`event: user-sync\ndata: ${payload}\n\n`);
+      } catch {
+        announcementSseClients.delete(client);
+      }
+    }
+  }
 
   function clearSystemRestartAnnouncements(): void {
     const existing = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
@@ -6272,11 +6323,30 @@ async function startServer() {
     if (!store[bucketKey]) store[bucketKey] = {};
     const previous = store[bucketKey][mediaId];
     const requestedClientUpdatedAt = Number(req.body?.clientUpdatedAt);
-    const clientUpdatedAt =
+    const nowMs = Date.now();
+    const incomingDeviceId =
+      typeof req.body?.deviceId === 'string' && req.body.deviceId.trim()
+        ? req.body.deviceId.trim().slice(0, 64)
+        : undefined;
+    const sourceTabId =
+      typeof req.body?.tabId === 'string' && req.body.tabId.trim()
+        ? req.body.tabId.trim().slice(0, 64)
+        : typeof req.headers['x-playon-tab-id'] === 'string'
+          ? req.headers['x-playon-tab-id'].trim().slice(0, 64)
+          : undefined;
+    const forceUpdate = req.body?.force === true;
+    const bypassStale = shouldBypassStaleProgressCheck(previous, {
+      force: forceUpdate,
+      deviceId: incomingDeviceId,
+      nowMs,
+    });
+    let clientUpdatedAt =
       Number.isFinite(requestedClientUpdatedAt) && requestedClientUpdatedAt > 0
         ? Math.floor(requestedClientUpdatedAt)
-        : Date.now();
-    if (isStaleProgressUpdate(previous, clientUpdatedAt)) {
+        : nowMs;
+    if (bypassStale) {
+      clientUpdatedAt = Math.max(nowMs, (previous?.clientUpdatedAt || 0) + 1, clientUpdatedAt);
+    } else if (isStaleProgressUpdate(previous, clientUpdatedAt)) {
       res.json({ saved: true, entry: previous, stale: true });
       return;
     }
@@ -6286,12 +6356,18 @@ async function startServer() {
       mediaId,
       positionSec: Math.max(0, Math.floor(positionSec)),
       durationSec: Math.max(0, Math.floor(Number.isFinite(durationSec) ? durationSec : 0)),
-      updatedAt: Date.now(),
+      updatedAt: nowMs,
       clientUpdatedAt,
+      ...(incomingDeviceId ? { deviceId: incomingDeviceId } : previous?.deviceId ? { deviceId: previous.deviceId } : {}),
       ...(typeof watched === 'boolean' ? { watched } : {}),
     };
     store[bucketKey][mediaId] = enrichProgressEntry(baseEntry, mediaItem);
     writeProgressStore(store);
+    broadcastUserSync(ownerUserId, 'progress', profileId, {
+      mediaId,
+      cleared: false,
+      sourceTabId,
+    });
     res.json({ saved: true, entry: store[bucketKey][mediaId] });
   });
 
@@ -6307,6 +6383,10 @@ async function startServer() {
         ? req.query.profileId
         : 'default';
     const mediaId = typeof req.query.mediaId === 'string' ? req.query.mediaId.trim() : '';
+    const sourceTabId =
+      typeof req.headers['x-playon-tab-id'] === 'string'
+        ? req.headers['x-playon-tab-id'].trim().slice(0, 64)
+        : undefined;
     const bucketKey = `${ownerUserId}:${profileId}`;
     const store = readProgressStore();
     if (store[bucketKey]) {
@@ -6316,6 +6396,11 @@ async function startServer() {
         delete store[bucketKey];
       }
       writeProgressStore(store);
+      broadcastUserSync(ownerUserId, 'progress', profileId, {
+        mediaId: mediaId || null,
+        cleared: true,
+        sourceTabId,
+      });
     }
     res.json({ cleared: true });
   });
@@ -6389,6 +6474,13 @@ async function startServer() {
       }
       store[bucketKey] = sanitized;
       writeWatchlistStore(store);
+      const sourceTabId =
+        typeof req.body?.tabId === 'string' && req.body.tabId.trim()
+          ? req.body.tabId.trim().slice(0, 64)
+          : typeof req.headers['x-playon-tab-id'] === 'string'
+            ? req.headers['x-playon-tab-id'].trim().slice(0, 64)
+            : undefined;
+      broadcastUserSync(ownerUserId, 'watchlist', profileId, { sourceTabId });
       res.json({ saved: true, watchlist: sanitized });
       return;
     }
@@ -6450,6 +6542,13 @@ async function startServer() {
 
     store[bucketKey] = nextList;
     writeWatchlistStore(store);
+    const sourceTabId =
+      typeof req.body?.tabId === 'string' && req.body.tabId.trim()
+        ? req.body.tabId.trim().slice(0, 64)
+        : typeof req.headers['x-playon-tab-id'] === 'string'
+          ? req.headers['x-playon-tab-id'].trim().slice(0, 64)
+          : undefined;
+    broadcastUserSync(ownerUserId, 'watchlist', profileId, { mediaId, sourceTabId });
     res.json({ saved: true, inWatchlist: shouldAdd, watchlist: nextList });
   });
 
@@ -6522,6 +6621,13 @@ async function startServer() {
       }
       store[bucketKey] = sanitized;
       writeFavoritesStore(store);
+      const sourceTabId =
+        typeof req.body?.tabId === 'string' && req.body.tabId.trim()
+          ? req.body.tabId.trim().slice(0, 64)
+          : typeof req.headers['x-playon-tab-id'] === 'string'
+            ? req.headers['x-playon-tab-id'].trim().slice(0, 64)
+            : undefined;
+      broadcastUserSync(ownerUserId, 'favorites', profileId, { sourceTabId });
       res.json({ saved: true, favorites: sanitized });
       return;
     }
@@ -6583,6 +6689,13 @@ async function startServer() {
 
     store[bucketKey] = nextList;
     writeFavoritesStore(store);
+    const sourceTabId =
+      typeof req.body?.tabId === 'string' && req.body.tabId.trim()
+        ? req.body.tabId.trim().slice(0, 64)
+        : typeof req.headers['x-playon-tab-id'] === 'string'
+          ? req.headers['x-playon-tab-id'].trim().slice(0, 64)
+          : undefined;
+    broadcastUserSync(ownerUserId, 'favorites', profileId, { mediaId, sourceTabId });
     res.json({ saved: true, inFavorites: shouldAdd, favorites: nextList });
   });
 

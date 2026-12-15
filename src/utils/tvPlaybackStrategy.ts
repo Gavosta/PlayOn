@@ -166,10 +166,15 @@ export function isPrematurePlaybackStop(opts: {
   positionSec: number;
   durationSec: number;
   isUserStopping: boolean;
+  isLiveTranscode?: boolean;
 }): boolean {
   if (opts.isUserStopping) return false;
   if (!Number.isFinite(opts.positionSec) || opts.positionSec <= 1) return false;
-  if (!Number.isFinite(opts.durationSec) || opts.durationSec <= 30) return false;
+  if (!Number.isFinite(opts.durationSec) || opts.durationSec <= 0) {
+    // Unknown total duration during an active live transcode: stopping early (< 2 min) is likely a broken pipe, not real EOF
+    return Boolean(opts.isLiveTranscode && opts.positionSec >= 2);
+  }
+  if (opts.durationSec <= 30) return false;
   return opts.positionSec < opts.durationSec - 15;
 }
 

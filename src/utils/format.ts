@@ -448,23 +448,56 @@ export function setActiveProfileId(
   }
 }
 
+const progressMapMemoryCache = new Map<string, Record<string, WatchProgressEntry>>();
+let progressStorageListenerAttached = false;
+let cachedProgressStorageRef: unknown = null;
+
+function ensureProgressStorageListener(): void {
+  const currentStorage = typeof localStorage !== 'undefined' ? localStorage : null;
+  if (currentStorage !== cachedProgressStorageRef) {
+    progressMapMemoryCache.clear();
+    cachedProgressStorageRef = currentStorage;
+  }
+  if (progressStorageListenerAttached || typeof window === 'undefined') return;
+  progressStorageListenerAttached = true;
+  window.addEventListener('storage', (event) => {
+    if (!event.key) {
+      progressMapMemoryCache.clear();
+      return;
+    }
+    if (event.key.startsWith(PROGRESS_KEY_V3_PREFIX)) {
+      progressMapMemoryCache.delete(event.key);
+    }
+  });
+}
+
 export function getProgressMap(
   profileId = getActiveProfileId(),
   accountId = getActiveProgressAccountId()
 ): Record<string, WatchProgressEntry> {
+  ensureProgressStorageListener();
   const safeAccount = normalizeAccountScope(accountId);
   const safeProfile = (profileId || 'default').trim() || 'default';
+  const cacheKey = getScopedProgressStorageKey(safeProfile, safeAccount);
+  const cached = progressMapMemoryCache.get(cacheKey);
+  if (cached) {
+    return { ...cached };
+  }
   try {
-    const scopedRaw = localStorage.getItem(getScopedProgressStorageKey(safeProfile, safeAccount));
+    const scopedRaw = localStorage.getItem(cacheKey);
     if (scopedRaw) {
-      return JSON.parse(scopedRaw) as Record<string, WatchProgressEntry>;
+      const parsed = JSON.parse(scopedRaw) as Record<string, WatchProgressEntry>;
+      progressMapMemoryCache.set(cacheKey, parsed);
+      return { ...parsed };
     }
     if (safeAccount === 'household') {
       const raw =
         localStorage.getItem(`${PROGRESS_KEY_PREFIX}${safeProfile}`) ||
         localStorage.getItem(`${LEGACY_PROGRESS_KEY_V2}${safeProfile}`);
       if (raw) {
-        return JSON.parse(raw) as Record<string, WatchProgressEntry>;
+        const parsed = JSON.parse(raw) as Record<string, WatchProgressEntry>;
+        progressMapMemoryCache.set(cacheKey, parsed);
+        return { ...parsed };
       }
       if (safeProfile === 'default') {
         const legacy = localStorage.getItem(LEGACY_PROGRESS_KEY);
@@ -481,10 +514,12 @@ export function getProgressMap(
               };
             }
           }
-          return converted;
+          progressMapMemoryCache.set(cacheKey, converted);
+          return { ...converted };
         }
       }
     }
+    progressMapMemoryCache.set(cacheKey, {});
     return {};
   } catch {
     return {};
@@ -532,18 +567,44 @@ export function getUnsyncedLocalProgressEntries(
   return out;
 }
 
+const PLAYON_TAB_SYNC_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+export function getClientTabSyncId(): string {
+  return PLAYON_TAB_SYNC_ID;
+}
+
+export interface MergeServerProgressOptions {
+  authoritative?: boolean;
+  clearedMediaIds?: string[];
+  clearAll?: boolean;
+  skipMediaIds?: Set<string>;
+}
+
 export function mergeServerProgressMap(
   serverMap: Record<string, WatchProgressEntry>,
   profileId = getActiveProfileId(),
   accountId = getActiveProgressAccountId(),
-  validMediaIds?: Set<string>
+  validMediaIds?: Set<string>,
+  options?: MergeServerProgressOptions
 ): Record<string, WatchProgressEntry> {
   const safeAccount = normalizeAccountScope(accountId);
   const safeProfile = (profileId || 'default').trim() || 'default';
   const localMap = getProgressMap(safeProfile, safeAccount);
+  const clearedSet =
+    options?.clearedMediaIds && options.clearedMediaIds.length > 0
+      ? new Set(options.clearedMediaIds)
+      : null;
   const merged: Record<string, WatchProgressEntry> = {};
   for (const [mediaId, entry] of Object.entries(localMap)) {
     if (validMediaIds && !validMediaIds.has(mediaId)) continue;
+    const isActivelyPlaying = Boolean(options?.skipMediaIds?.has(mediaId));
+    if (!isActivelyPlaying) {
+      if (options?.clearAll && !serverMap?.[mediaId]) continue;
+      if (clearedSet?.has(mediaId) && !serverMap?.[mediaId]) continue;
+    }
     merged[mediaId] = entry;
   }
   for (const [mediaId, entry] of Object.entries(serverMap || {})) {
@@ -551,6 +612,20 @@ export function mergeServerProgressMap(
     const existing = merged[mediaId];
     if (!existing) {
       merged[mediaId] = entry;
+      continue;
+    }
+    if (options?.skipMediaIds?.has(mediaId)) {
+      continue;
+    }
+    if (options?.authoritative) {
+      if (
+        (entry.clientUpdatedAt || 0) !== (existing.clientUpdatedAt || 0) ||
+        (entry.updatedAt || 0) >= (existing.updatedAt || 0) ||
+        entry.watched !== existing.watched ||
+        entry.positionSec !== existing.positionSec
+      ) {
+        merged[mediaId] = entry;
+      }
       continue;
     }
     const localClientTs = existing.clientUpdatedAt || 0;
@@ -567,8 +642,10 @@ export function mergeServerProgressMap(
       merged[mediaId] = entry;
     }
   }
+  const cacheKey = getScopedProgressStorageKey(safeProfile, safeAccount);
+  progressMapMemoryCache.set(cacheKey, { ...merged });
   try {
-    localStorage.setItem(getScopedProgressStorageKey(safeProfile, safeAccount), JSON.stringify(merged));
+    localStorage.setItem(cacheKey, JSON.stringify(merged));
   } catch {
     // Ignore
   }
@@ -593,8 +670,10 @@ export function pruneProgressMapToValidMedia(
   if (changed) {
     const safeAccount = normalizeAccountScope(accountId);
     const safeProfile = (profileId || 'default').trim() || 'default';
+    const cacheKey = getScopedProgressStorageKey(safeProfile, safeAccount);
+    progressMapMemoryCache.set(cacheKey, { ...nextMap });
     try {
-      localStorage.setItem(getScopedProgressStorageKey(safeProfile, safeAccount), JSON.stringify(nextMap));
+      localStorage.setItem(cacheKey, JSON.stringify(nextMap));
     } catch {
       // Ignore
     }
@@ -667,8 +746,10 @@ export function saveWatchProgress(
           }
         : {}),
     };
+    const cacheKey = getScopedProgressStorageKey(safeProfile, safeAccount);
     map[mediaId] = entry;
-    localStorage.setItem(getScopedProgressStorageKey(safeProfile, safeAccount), JSON.stringify(map));
+    progressMapMemoryCache.set(cacheKey, { ...map });
+    localStorage.setItem(cacheKey, JSON.stringify(map));
     return map[mediaId];
   } catch {
     // Ignore storage quota errors
@@ -694,10 +775,12 @@ export function removeWatchProgress(
 ): void {
   const safeAccount = normalizeAccountScope(accountId);
   const safeProfile = (profileId || 'default').trim() || 'default';
+  const cacheKey = getScopedProgressStorageKey(safeProfile, safeAccount);
   try {
     const map = getProgressMap(safeProfile, safeAccount);
     delete map[mediaId];
-    localStorage.setItem(getScopedProgressStorageKey(safeProfile, safeAccount), JSON.stringify(map));
+    progressMapMemoryCache.set(cacheKey, { ...map });
+    localStorage.setItem(cacheKey, JSON.stringify(map));
   } catch {
     // Ignore
   }
@@ -709,8 +792,10 @@ export function clearAllWatchProgress(
 ): void {
   const safeAccount = normalizeAccountScope(accountId);
   const safeProfile = (profileId || 'default').trim() || 'default';
+  const cacheKey = getScopedProgressStorageKey(safeProfile, safeAccount);
+  progressMapMemoryCache.delete(cacheKey);
   try {
-    localStorage.removeItem(getScopedProgressStorageKey(safeProfile, safeAccount));
+    localStorage.removeItem(cacheKey);
     if (safeAccount === 'household') {
       localStorage.removeItem(`${PROGRESS_KEY_PREFIX}${safeProfile}`);
       if (safeProfile === 'default') {

@@ -4,9 +4,10 @@ cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 
 const COVER_CACHE_NAME = 'playon-covers-v2';
-const MAX_COVER_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_COVER_CACHE_BYTES = 20 * 1024 * 1024;
+const MAX_COVER_CACHE_ENTRIES = 160;
 const MAX_COVER_CACHE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
-const MAX_CACHED_COVER_BYTES = 1_500_000;
+const MAX_CACHED_COVER_BYTES = 600_000;
 
 let coverCachePromise = null;
 let lastCoverPruneAt = 0;
@@ -24,11 +25,12 @@ function getCoverCache() {
 
 async function storeCoverInCache(cache, req, networkRes) {
   const len = Number(networkRes.headers.get('content-length') || '0');
-  const contentType = networkRes.headers.get('content-type') || '';
+  const contentType = (networkRes.headers.get('content-type') || '').toLowerCase();
   if (
     !networkRes.ok ||
     networkRes.status !== 200 ||
     !contentType.startsWith('image/') ||
+    contentType.includes('svg') ||
     len <= 0 ||
     len > MAX_CACHED_COVER_BYTES
   ) {
@@ -42,8 +44,8 @@ async function storeCoverInCache(cache, req, networkRes) {
     headers,
   });
   await cache.put(req, cachedResponse).catch(() => {});
-  if (Date.now() - lastCoverPruneAt > 60_000) {
-    await pruneCoverCache(cache).catch(() => {});
+  if (Date.now() - lastCoverPruneAt > 120_000) {
+    void pruneCoverCache(cache).catch(() => {});
   }
 }
 
@@ -51,7 +53,7 @@ async function warmCoverCacheUrls(urls) {
   if (!Array.isArray(urls) || urls.length === 0) return;
   const cache = await getCoverCache().catch(() => null);
   if (!cache) return;
-  for (const rawUrl of urls.slice(0, 32)) {
+  for (const rawUrl of urls.slice(0, 12)) {
     if (typeof rawUrl !== 'string' || !rawUrl) continue;
     let parsed;
     try {
@@ -124,10 +126,12 @@ async function pruneCoverCache(cache) {
 
     entries.sort((a, b) => a.cachedAt - b.cachedAt);
     let totalBytes = entries.reduce((total, entry) => total + entry.size, 0);
+    let remainingCount = entries.length;
     for (const entry of entries) {
-      if (totalBytes <= MAX_COVER_CACHE_BYTES) break;
+      if (totalBytes <= MAX_COVER_CACHE_BYTES && remainingCount <= MAX_COVER_CACHE_ENTRIES) break;
       deletions.push(cache.delete(entry.request));
       totalBytes -= entry.size;
+      remainingCount -= 1;
     }
 
     if (deletions.length > 0) {
@@ -180,9 +184,12 @@ self.addEventListener('activate', (event) => {
           )
           .map((name) => caches.delete(name))
       );
-      const coverCache = await getCoverCache();
-      await pruneCoverCache(coverCache);
       await self.clients.claim();
+      setTimeout(() => {
+        void getCoverCache()
+          .then((coverCache) => pruneCoverCache(coverCache))
+          .catch(() => {});
+      }, 8000);
     })
   );
 });

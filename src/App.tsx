@@ -65,6 +65,7 @@ import {
   getActiveProgressAccountId,
   getActiveProfileId,
   getClientDeviceMeta,
+  getClientTabSyncId,
   getFastCoverUrl,
   getFavorites,
   getPlayerPreferences,
@@ -80,6 +81,7 @@ import {
   isSeriesSeasonWatchedFromLookup,
   isWatchEntryCompleted,
   mergeServerProgressMap,
+  type MergeServerProgressOptions,
   removeWatchedFromWatchlist,
   removeWatchProgress,
   resetPlayerPreferencesLocal,
@@ -516,6 +518,8 @@ export default function App() {
   catalogRef.current = catalog;
   const playingMediaIdRef = useRef<string | null>(null);
   playingMediaIdRef.current = playingMedia?.id || null;
+  const tvPlayingMediaIdRef = useRef<string | null>(null);
+  const previousAppModeRef = useRef<AppLaunchMode>(appMode);
 
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -553,6 +557,9 @@ export default function App() {
   const inFlightProgressRef = useRef<Promise<void> | null>(null);
   const inFlightVersionCheckRef = useRef<Promise<void> | null>(null);
   const inFlightCatalogRefreshRef = useRef<Promise<MediaItem[]> | null>(null);
+  const inFlightInitialLoadRef = useRef<Promise<{ profilesCount: number }> | null>(null);
+  const initialLoadSettledRef = useRef<boolean>(false);
+  const pendingSseCatalogVerRef = useRef<number>(0);
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() =>
     getWatchlist(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
@@ -638,7 +645,12 @@ export default function App() {
     const unsynced = getUnsyncedLocalProgressEntries(serverMap, profileId, accountId);
     if (unsynced.length === 0) return;
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const tabId = getClientTabSyncId();
+    const deviceId = getClientDeviceMeta().deviceId;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-playon-tab-id': tabId,
+    };
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
     await Promise.all(
       unsynced.map((entry) =>
@@ -653,6 +665,8 @@ export default function App() {
             positionSec: Math.floor(entry.positionSec || 0),
             durationSec: Math.floor(entry.durationSec || 0),
             clientUpdatedAt: entry.clientUpdatedAt || entry.updatedAt || Date.now(),
+            deviceId,
+            tabId,
             ...(typeof entry.watched === 'boolean' ? { watched: entry.watched } : {}),
           }),
         }).catch(() => {})
@@ -663,9 +677,10 @@ export default function App() {
   const refreshProgress = async (
     profileId = activeProfileId,
     tokenOverride?: string | null,
-    accountIdOverride?: string
+    accountIdOverride?: string,
+    mergeOptions?: MergeServerProgressOptions
   ) => {
-    if (inFlightProgressRef.current) {
+    if (inFlightProgressRef.current && !mergeOptions?.authoritative) {
       return inFlightProgressRef.current;
     }
     const run = (async () => {
@@ -674,6 +689,9 @@ export default function App() {
       const resolvedAccount = accountIdOverride ?? authState.user?.id;
       const headers: Record<string, string> = {};
       if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+      const skipIds = new Set<string>(mergeOptions?.skipMediaIds || []);
+      if (playingMediaIdRef.current) skipIds.add(playingMediaIdRef.current);
+      if (tvPlayingMediaIdRef.current) skipIds.add(tvPlayingMediaIdRef.current);
       try {
         const res = await fetch(
           `/api/progress?profileId=${encodeURIComponent(profileId || 'default')}`,
@@ -682,11 +700,16 @@ export default function App() {
         if (res.ok) {
           const data = (await res.json()) as { progress: Record<string, WatchProgressEntry> };
           const serverMap = data.progress || {};
-          const merged = mergeServerProgressMap(serverMap, profileId, resolvedAccount);
+          const merged = mergeServerProgressMap(serverMap, profileId, resolvedAccount, undefined, {
+            ...mergeOptions,
+            skipMediaIds: skipIds.size > 0 ? skipIds : undefined,
+          });
           startTransition(() => {
             setProgressMap(merged);
           });
-          void syncUnsyncedLocalProgress(serverMap, profileId, resolvedAccount, activeTok);
+          if (!mergeOptions?.authoritative) {
+            void syncUnsyncedLocalProgress(serverMap, profileId, resolvedAccount, activeTok);
+          }
           return;
         }
       } catch {
@@ -696,7 +719,9 @@ export default function App() {
         setProgressMap(getProgressMap(profileId, resolvedAccount));
       });
     })().finally(() => {
-      inFlightProgressRef.current = null;
+      if (inFlightProgressRef.current === run) {
+        inFlightProgressRef.current = null;
+      }
     });
     inFlightProgressRef.current = run;
     return run;
@@ -779,7 +804,9 @@ export default function App() {
       delete next[mediaId];
       return next;
     });
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+      'x-playon-tab-id': getClientTabSyncId(),
+    };
     if (token) headers.Authorization = `Bearer ${token}`;
     await fetch(
       `/api/progress?profileId=${encodeURIComponent(profileId)}&mediaId=${encodeURIComponent(mediaId)}`,
@@ -790,7 +817,9 @@ export default function App() {
   const handleClearAllWatchProgress = async () => {
     clearAllWatchProgress(activeProfileId, authState.user?.id);
     setProgressMap({});
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+      'x-playon-tab-id': getClientTabSyncId(),
+    };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     await fetch(
       `/api/progress?profileId=${encodeURIComponent(activeProfileId)}`,
@@ -799,6 +828,10 @@ export default function App() {
   };
 
   const refreshCatalog = async (tokenOverride?: string | null) => {
+    if (tokenOverride === undefined && inFlightInitialLoadRef.current) {
+      await inFlightInitialLoadRef.current.catch(() => {});
+      return catalogRef.current;
+    }
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
     if (authState.requireAuthForMedia && !activeTok && !authState.user) {
       setCatalog([]);
@@ -883,6 +916,10 @@ export default function App() {
   };
 
   const loadInitialData = async (tokenOverride?: string | null) => {
+    if (tokenOverride === undefined && inFlightInitialLoadRef.current) {
+      return inFlightInitialLoadRef.current;
+    }
+    const runInitialLoad = (async () => {
     setLoadingCatalog(true);
     setCatalogError('');
     const now = Date.now();
@@ -1114,6 +1151,24 @@ export default function App() {
           // Ignore invalid invite code
         }
       }
+      if (verJson) {
+        const nextVer = verJson.version ?? verJson.revision;
+        if (typeof nextVer === 'number') {
+          catalogRevisionRef.current = Math.max(catalogRevisionRef.current, nextVer);
+        }
+      }
+      initialLoadSettledRef.current = true;
+      const pendingVer = pendingSseCatalogVerRef.current;
+      if (pendingVer > catalogRevisionRef.current && pendingVer > 0) {
+        pendingSseCatalogVerRef.current = 0;
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent('playon-catalog-version', {
+              detail: { version: pendingVer },
+            })
+          );
+        }, 0);
+      }
       return { profilesCount: loadedProfilesCount };
     } catch {
       const offlineList = await listVaultMedia().catch(() => []);
@@ -1124,8 +1179,16 @@ export default function App() {
       }
       return { profilesCount: 0 };
     } finally {
+      initialLoadSettledRef.current = true;
       setLoadingCatalog(false);
     }
+    })();
+    inFlightInitialLoadRef.current = runInitialLoad;
+    return runInitialLoad.finally(() => {
+      if (inFlightInitialLoadRef.current === runInitialLoad) {
+        inFlightInitialLoadRef.current = null;
+      }
+    });
   };
 
   useEffect(() => {
@@ -1221,6 +1284,10 @@ export default function App() {
   useEffect(() => {
     const applyNewCatalogVersion = async (nextVer: number) => {
       if (nextVer <= catalogRevisionRef.current) return;
+      if (inFlightInitialLoadRef.current || !initialLoadSettledRef.current) {
+        pendingSseCatalogVerRef.current = Math.max(pendingSseCatalogVerRef.current, nextVer);
+        return;
+      }
       catalogRevisionRef.current = nextVer;
       if (authToken) {
         const meRes = await fetch('/api/auth/me', {
@@ -1261,6 +1328,7 @@ export default function App() {
     };
 
     const checkCatalogVersion = async (minAgeMs = 0) => {
+      if (inFlightInitialLoadRef.current || !initialLoadSettledRef.current) return;
       if (minAgeMs > 0 && Date.now() - lastCatalogVersionCheckRef.current < minAgeMs) {
         return;
       }
@@ -1292,6 +1360,10 @@ export default function App() {
     const onSseCatalogVersion = (event: Event) => {
       const nextVer = (event as CustomEvent<{ version?: number }>).detail?.version;
       if (typeof nextVer === 'number' && nextVer > catalogRevisionRef.current) {
+        if (inFlightInitialLoadRef.current || !initialLoadSettledRef.current) {
+          pendingSseCatalogVerRef.current = Math.max(pendingSseCatalogVerRef.current, nextVer);
+          return;
+        }
         void applyNewCatalogVersion(nextVer);
       }
     };
@@ -1304,34 +1376,77 @@ export default function App() {
       if (sseConnected) return;
       void checkCatalogVersion(15_000);
     }, 60_000);
-    const syncProgressIfIdle = () => {
-      if (playingMediaIdRef.current) return;
+    const syncUserStateIfIdle = () => {
+      if (playingMediaIdRef.current || tvPlayingMediaIdRef.current) return;
       if (authState.requireAuthForMedia && !authState.user) return;
       const now = Date.now();
-      if (now - lastProgressFocusRefreshRef.current < 5000) return;
+      if (now - lastProgressFocusRefreshRef.current < 4000) return;
       lastProgressFocusRefreshRef.current = now;
-      refreshProgress().catch(() => {});
+      refreshProgress(activeProfileId, authToken, authState.user?.id, {
+        authoritative: true,
+      }).catch(() => {});
+      refreshWatchlist(activeProfileId, authToken, authState.user?.id).catch(() => {});
+      refreshFavorites(activeProfileId, authToken, authState.user?.id).catch(() => {});
+    };
+    const onSseUserSync = (event: Event) => {
+      if (authState.requireAuthForMedia && !authState.user) return;
+      const detail = (
+        event as CustomEvent<{
+          kind?: 'progress' | 'watchlist' | 'favorites';
+          profileId?: string;
+          mediaId?: string | null;
+          cleared?: boolean;
+          sourceTabId?: string;
+        }>
+      ).detail;
+      if (!detail?.kind) return;
+      if (detail.sourceTabId && detail.sourceTabId === getClientTabSyncId()) return;
+      if (detail.profileId && detail.profileId !== activeProfileIdRef.current) return;
+      if (detail.kind === 'progress') {
+        void refreshProgress(activeProfileIdRef.current, authToken, authState.user?.id, {
+          authoritative: true,
+          clearedMediaIds: detail.cleared && detail.mediaId ? [detail.mediaId] : undefined,
+          clearAll: Boolean(detail.cleared && !detail.mediaId),
+        });
+      } else if (detail.kind === 'watchlist') {
+        void refreshWatchlist(activeProfileIdRef.current, authToken, authState.user?.id);
+      } else if (detail.kind === 'favorites') {
+        void refreshFavorites(activeProfileIdRef.current, authToken, authState.user?.id);
+      }
     };
     const onFocus = () => {
       checkCatalogVersion(15_000).catch(() => {});
-      syncProgressIfIdle();
+      syncUserStateIfIdle();
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         checkCatalogVersion(15_000).catch(() => {});
-        syncProgressIfIdle();
+        syncUserStateIfIdle();
       }
     };
     window.addEventListener('playon-catalog-version', onSseCatalogVersion);
+    window.addEventListener('playon-user-sync', onSseUserSync);
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('playon-catalog-version', onSseCatalogVersion);
+      window.removeEventListener('playon-user-sync', onSseUserSync);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [authToken, activeProfileId, authState.requireAuthForMedia, authState.user]);
+
+  useEffect(() => {
+    if (previousAppModeRef.current === appMode) return;
+    previousAppModeRef.current = appMode;
+    if (authState.requireAuthForMedia && !authState.user) return;
+    void refreshProgress(activeProfileId, authToken, authState.user?.id, {
+      authoritative: true,
+    });
+    void refreshWatchlist(activeProfileId, authToken, authState.user?.id);
+    void refreshFavorites(activeProfileId, authToken, authState.user?.id);
+  }, [appMode, activeProfileId, authToken, authState.requireAuthForMedia, authState.user]);
 
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
@@ -2394,6 +2509,7 @@ export default function App() {
               catalog={catalog}
               progressMap={progressMap}
               watchlist={watchlist}
+              favorites={favorites}
               updateStatus={updateStatus}
               activeAccountId={authState.user?.id}
               activeProfileId={activeProfileId}
@@ -2413,55 +2529,23 @@ export default function App() {
               onOpenUpdates={() => setUpdateModalOpen(true)}
               onSwitchProfile={() => setSplashOpen(true)}
               onProgressUpdated={handlePlayerProgressUpdated}
+              onPlayingMediaChange={(mediaId) => {
+                tvPlayingMediaIdRef.current = mediaId;
+              }}
               onToggleWatched={handleToggleWatched}
               onToggleWatchlist={handleToggleWatchlist}
+              onToggleFavorite={handleToggleFavorite}
               onExitTvMode={
                 isFireTvLockedApp
                   ? undefined
                   : () => {
+                      tvPlayingMediaIdRef.current = null;
                       setAppMode('standard');
                       if (window.location.search.includes('mode=tv')) {
                         window.history.replaceState({}, '', '/');
                       }
                     }
               }
-              renderAdminView={() => (
-                <DeferredNetworkPrivacyView
-                  authState={authState}
-                  authChecked={authChecked}
-                  catalog={catalog}
-                  network={network}
-                  privacy={privacy}
-                  updateStatus={updateStatus}
-                  authToken={authToken}
-                  isLocked={isLocked}
-                  isHostAdminOnly={false}
-                  isRemoteClientOnly={false}
-                  isSyncingCatalog={isSyncingCatalog}
-                  onSyncCatalog={handleSyncCatalog}
-                  onAuthenticated={handleAuthenticated}
-                  onUnlockWithPin={handleUnlockWithPin}
-                  onSaveNetwork={handleSaveNetwork}
-                  onSavePrivacy={handleSavePrivacy}
-                  onMediaIndexed={async () => {
-                    await refreshCatalog();
-                  }}
-                  onMediaUpdated={(updated) => {
-                    const list = Array.isArray(updated) ? updated : [updated];
-                    if (list.length === 0) return;
-                    const byId = new Map(list.map((entry) => [entry.id, entry]));
-                    setCatalog((prev) => prev.map((item) => byId.get(item.id) || item));
-                  }}
-                  onMediaDeleted={(deletedId) => {
-                    setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
-                  }}
-                  onTunnelUpdated={async () => {
-                    await loadInitialData();
-                  }}
-                  onOpenAuthModal={() => setAuthModalOpen(true)}
-                  onLogout={handleLogout}
-                />
-              )}
             />
           </Suspense>
         )}
@@ -3796,9 +3880,13 @@ export default function App() {
     const profileId = activeProfileIdRef.current;
     const accountId = authUserIdRef.current;
     const token = authTokenRef.current;
+    const tabId = getClientTabSyncId();
     saveWatchlist(nextItems, profileId, accountId);
     setWatchlist(nextItems);
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-playon-tab-id': tabId,
+    };
     if (token) headers.Authorization = `Bearer ${token}`;
     await fetch('/api/watchlist', {
       method: 'POST',
@@ -3806,6 +3894,7 @@ export default function App() {
       body: JSON.stringify({
         profileId,
         items: nextItems,
+        tabId,
       }),
     }).catch(() => {});
   }, []);
@@ -3829,31 +3918,55 @@ export default function App() {
     }
   }, [syncWatchlistItems]);
 
-  const handlePlayerProgressUpdated = (entry: WatchProgressEntry) => {
-    setProgressMap((prev) => {
-      const existing = prev[entry.mediaId];
+  const handlePlayerProgressUpdated = useCallback(
+    (entry: WatchProgressEntry, syncUi = true) => {
+      const prevMap = progressMapRef.current;
+      const existing = prevMap[entry.mediaId];
       if (existing && (existing.updatedAt || 0) > (entry.updatedAt || 0)) {
-        return prev;
+        return;
       }
-      return { ...prev, [entry.mediaId]: entry };
-    });
-    const mediaItem = catalog.find((m) => m.id === entry.mediaId);
-    if (
-      entry.watched ||
-      isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
-    ) {
-      pruneCompletedFromWatchlist(entry.mediaId, {
-        ...progressMapRef.current,
-        [entry.mediaId]: entry,
-      });
-    }
-  };
+      const prevCompleted = existing
+        ? existing.watched === true ||
+          isWatchEntryCompleted(existing, existing.durationSec)
+        : false;
+      const nextCompleted =
+        entry.watched === true ||
+        isWatchEntryCompleted(entry, entry.durationSec);
+      const completedChanged = prevCompleted !== nextCompleted;
+      const hadPosition = Boolean(existing && existing.positionSec >= 2);
+      const hasPosition = entry.positionSec >= 2;
+      const nextMap = { ...prevMap, [entry.mediaId]: entry };
+      progressMapRef.current = nextMap;
+
+      if (syncUi || completedChanged || hadPosition !== hasPosition) {
+        startTransition(() => {
+          setProgressMap((prev) => {
+            const cur = prev[entry.mediaId];
+            if (cur && (cur.updatedAt || 0) > (entry.updatedAt || 0)) {
+              return prev;
+            }
+            return { ...prev, [entry.mediaId]: entry };
+          });
+        });
+      }
+
+      const mediaItem = catalogRef.current.find((m) => m.id === entry.mediaId);
+      if (
+        entry.watched ||
+        isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
+      ) {
+        pruneCompletedFromWatchlist(entry.mediaId, nextMap);
+      }
+    },
+    [pruneCompletedFromWatchlist]
+  );
 
   const handleToggleWatchlist = useCallback(async (item: MediaItem, isSeriesGroup = false) => {
     const currentWatchlist = watchlistRef.current;
     const profileId = activeProfileIdRef.current;
     const accountId = authUserIdRef.current;
     const token = authTokenRef.current;
+    const tabId = getClientTabSyncId();
     const currentlyInWatchlist = isMediaInWatchlist(currentWatchlist, item, isSeriesGroup);
     const seriesKey = (item.seriesName || '').trim().toLowerCase();
     const useSeriesKey = Boolean((isSeriesGroup || item.category === 'Séries') && seriesKey);
@@ -3883,7 +3996,10 @@ export default function App() {
     saveWatchlist(nextList, profileId, accountId);
     setWatchlist(nextList);
 
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-playon-tab-id': tabId,
+    };
     if (token) headers.Authorization = `Bearer ${token}`;
     try {
       const res = await fetch('/api/watchlist', {
@@ -3895,6 +4011,7 @@ export default function App() {
           isSeriesGroup: useSeriesKey,
           seriesName: useSeriesKey ? item.seriesName : undefined,
           inWatchlist: !currentlyInWatchlist,
+          tabId,
         }),
       });
       if (res.ok) {
@@ -3914,6 +4031,7 @@ export default function App() {
     const profileId = activeProfileIdRef.current;
     const accountId = authUserIdRef.current;
     const token = authTokenRef.current;
+    const tabId = getClientTabSyncId();
     const currentlyInFavorites = isMediaInFavorites(currentFavorites, item, isSeriesGroup);
     const seriesKey = (item.seriesName || '').trim().toLowerCase();
     const useSeriesKey = Boolean((isSeriesGroup || item.category === 'Séries') && seriesKey);
@@ -3943,7 +4061,10 @@ export default function App() {
     saveFavorites(nextList, profileId, accountId);
     setFavorites(nextList);
 
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-playon-tab-id': tabId,
+    };
     if (token) headers.Authorization = `Bearer ${token}`;
     try {
       const res = await fetch('/api/favorites', {
@@ -3955,6 +4076,7 @@ export default function App() {
           isSeriesGroup: useSeriesKey,
           seriesName: useSeriesKey ? item.seriesName : undefined,
           inFavorites: !currentlyInFavorites,
+          tabId,
         }),
       });
       if (res.ok) {
@@ -3979,6 +4101,8 @@ export default function App() {
     const profileId = activeProfileIdRef.current;
     const accountId = authUserIdRef.current;
     const token = authTokenRef.current;
+    const tabId = getClientTabSyncId();
+    const deviceId = getClientDeviceMeta().deviceId;
     const targets = isSeriesGroup ? getSeriesEpisodesForItem(currentCatalog, item) : [item];
     const currentlyWatched = isSeriesGroup
       ? isSeriesItemWatched(currentCatalog, item, currentProgress)
@@ -4008,7 +4132,10 @@ export default function App() {
 
     if (effectiveDisableHistoryRef.current) return;
 
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-playon-tab-id': tabId,
+    };
     if (token) headers.Authorization = `Bearer ${token}`;
     const responses = await Promise.all(
       targets.map((target) =>
@@ -4022,12 +4149,37 @@ export default function App() {
             positionSec: watched ? target.durationSec : 0,
             durationSec: target.durationSec,
             watched,
+            force: true,
+            clientUpdatedAt: updates[target.id]?.clientUpdatedAt || updates[target.id]?.updatedAt || Date.now(),
+            deviceId,
+            tabId,
           }),
         })
       )
     );
     if (responses.some((response) => !response.ok)) {
       setPermissionNotice('Impossible de synchroniser le statut vu avec le serveur.');
+      return;
+    }
+    const serverEntries = await Promise.all(
+      responses.map((response) =>
+        response
+          .json()
+          .then((data: { entry?: WatchProgressEntry }) => data?.entry || null)
+          .catch(() => null)
+      )
+    );
+    const syncedUpdates: Record<string, WatchProgressEntry> = {};
+    for (const serverEntry of serverEntries) {
+      if (serverEntry?.mediaId) {
+        syncedUpdates[serverEntry.mediaId] = serverEntry;
+      }
+    }
+    if (Object.keys(syncedUpdates).length > 0) {
+      const merged = mergeServerProgressMap(syncedUpdates, profileId, accountId, undefined, {
+        authoritative: true,
+      });
+      setProgressMap(merged);
     }
   }, [pruneCompletedFromWatchlist]);
 

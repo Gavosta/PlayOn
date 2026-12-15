@@ -1,32 +1,37 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   Bookmark,
   Check,
+  ChevronRight,
   Eye,
   Film,
   Layers,
   LayoutGrid,
+  Music,
   Pause,
   Play,
   Plus,
   RotateCcw,
-  RotateCw,
-  Shield,
   Shuffle,
+  SkipBack,
+  SkipForward,
   SlidersHorizontal,
   Sparkles,
   Square,
   Tv,
   VolumeX,
 } from 'lucide-react';
+import { FavoriteHeartIcon } from './FavoriteHeartIcon';
+import { MediaPosterCard, ProgressiveShelfRow } from './MediaShelvesView';
 import { PlayOnUpdateIcon, PlayOnWordmark } from './PlayOnBrand';
 import { isSeriesMediaItem } from './MediaDetailView';
 import { SeasonalShelfSection } from './SeasonalShelfBanner';
 import type {
   CastSessionState,
   FamilyProfile,
+  FavoriteEntry,
   MediaCategory,
   MediaItem,
   TranscodeQuality,
@@ -37,15 +42,21 @@ import type {
   WatchProgressEntry,
 } from '../types/media';
 import {
+  buildSeriesWatchLookup,
+  buildWatchCollectionLookup,
   formatDuration,
   formatPlayerTime,
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
+  getClientTabSyncId,
   getFastCoverUrl,
   getSavedProgress,
+  isMediaInCollectionLookup,
   isMediaInWatchlist,
   isPlaybackAtCredits,
   isSeriesItemWatched,
+  isSeriesItemWatchedFromLookup,
+  isSeriesSeasonWatchedFromLookup,
   isWatchEntryCompleted,
   normalizeSeriesLookupKey,
   saveWatchProgress,
@@ -59,24 +70,32 @@ import {
   getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
+  isSeriesCatalogEntry,
+  RECENT_SHELF_LIMIT,
   seededShuffleArray,
+  type DisplayMediaGroup,
+  type LibraryShelf,
 } from '../utils/mediaOrganization';
 import {
   compareSemverClient,
   getInstalledClientAppInfo,
 } from '../utils/clientVersion';
+import { resolveAdjacentMediaItems } from '../utils/playerQueue';
 import { handleTvVerticalKeyDown } from '../utils/tvRemoteNavigation';
 import {
   buildTvCompatibleStreamParams,
   isAmazonFireTvApp,
   isAppleWebKitUserAgent,
-  isFireTvUserAgent,
   isPrematurePlaybackStop,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
   type TvClientCaps,
 } from '../utils/tvPlaybackStrategy';
-import { isMseHlsSupported, mountMseHlsPlayer } from '../utils/hlsPlayer';
+import {
+  isMseHlsSupported,
+  mountMseHlsPlayer,
+  type MseHlsController,
+} from '../utils/hlsPlayer';
 import {
   getAllowedVideoQualities,
   getVideoQualityPreset,
@@ -211,6 +230,7 @@ interface TvReceiverScreenProps {
   catalog: MediaItem[];
   progressMap?: Record<string, WatchProgressEntry>;
   watchlist?: WatchlistEntry[];
+  favorites?: FavoriteEntry[];
   updateStatus?: UpdateStatus | null;
   activeAccountId?: string;
   activeProfileId?: string;
@@ -225,23 +245,24 @@ interface TvReceiverScreenProps {
   onReshuffleFeatured?: () => void;
   onOpenUpdates?: () => void;
   onSwitchProfile?: () => void;
-  onProgressUpdated?: (entry: WatchProgressEntry) => void;
+  onProgressUpdated?: (entry: WatchProgressEntry, syncUi?: boolean) => void;
+  onPlayingMediaChange?: (mediaId: string | null) => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
+  onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onExitTvMode?: () => void;
-  renderAdminView?: () => ReactNode;
 }
 
 export function TvReceiverScreen({
   catalog,
   progressMap = {},
   watchlist = [],
+  favorites = [],
   updateStatus,
   activeAccountId,
   activeProfileId = 'default',
   activeProfile = null,
   authToken = null,
-  isAdmin = false,
   canChangeTranscode = true,
   playerPreferences = null,
   onUpdatePlayerPreferences,
@@ -251,19 +272,20 @@ export function TvReceiverScreen({
   onOpenUpdates,
   onSwitchProfile,
   onProgressUpdated,
+  onPlayingMediaChange,
   onToggleWatched,
   onToggleWatchlist,
+  onToggleFavorite,
   onExitTvMode,
-  renderAdminView,
 }: TvReceiverScreenProps) {
-  const TV_GRID_PAGE_SIZE = 6;
-  const [tvAdminOpen, setTvAdminOpen] = useState(false);
+  const TV_CATEGORY_PAGE_SIZE = 24;
   const [tvViewMode, setTvViewMode] = useState<'library' | 'categories'>('library');
   const [tvSelectedCategory, setTvSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
-  const [sectionVisibleLimits, setSectionVisibleLimits] = useState<Record<string, number>>({});
-  const getSectionLimit = (key: string) => sectionVisibleLimits[key] ?? TV_GRID_PAGE_SIZE;
-  const expandSectionLimit = (key: string, nextLimit: number) =>
-    setSectionVisibleLimits((prev) => ({ ...prev, [key]: nextLimit }));
+  const [tvSelectedShelf, setTvSelectedShelf] = useState<LibraryShelf | null>(null);
+  const [categoryVisibleLimits, setCategoryVisibleLimits] = useState<Record<string, number>>({});
+  const getCategoryLimit = (key: string) => categoryVisibleLimits[key] ?? TV_CATEGORY_PAGE_SIZE;
+  const expandCategoryLimit = (key: string, nextLimit: number) =>
+    setCategoryVisibleLimits((prev) => ({ ...prev, [key]: nextLimit }));
   const [session, setSession] = useState<CastSessionState | null>(null);
   const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
   const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
@@ -333,6 +355,9 @@ export function TvReceiverScreen({
   const [safeMode, setSafeMode] = useState<boolean>(() => tvCodecCaps.isFireTvDevice);
   const [mseHlsFailed, setMseHlsFailed] = useState(false);
   const [streamRetryCount, setStreamRetryCount] = useState(0);
+  const tvHlsControllerRef = useRef<MseHlsController | null>(null);
+  const tvHlsFatalRetriesRef = useRef(0);
+  const isUsingMseHlsRef = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const tvRangeInputRef = useRef<HTMLInputElement | null>(null);
   const tvProgressFillRef = useRef<HTMLDivElement | null>(null);
@@ -439,6 +464,24 @@ export function TvReceiverScreen({
     [activeAccountId, activeProfileId, disableHistory]
   );
 
+  useEffect(() => {
+    onPlayingMediaChange?.(localMedia?.id ?? null);
+  }, [localMedia?.id, onPlayingMediaChange]);
+
+  useEffect(() => {
+    return () => {
+      onPlayingMediaChange?.(null);
+    };
+  }, [onPlayingMediaChange]);
+
+  const { previousMedia: previousPlaylistItem, nextMedia: nextPlaylistItem } = useMemo(
+    () =>
+      localMedia
+        ? resolveAdjacentMediaItems(localMedia, catalog)
+        : { previousMedia: null, nextMedia: null },
+    [catalog, localMedia]
+  );
+
   const attemptTvPlayback = useCallback(async (el: HTMLVideoElement) => {
     if (userPausedRef.current || isTvStoppingRef.current) return;
     try {
@@ -478,6 +521,7 @@ export function TvReceiverScreen({
     const activeTok = authTokenRef.current;
     setSafeMode(tvCodecCaps.isFireTvDevice);
     setMseHlsFailed(false);
+    tvHlsFatalRetriesRef.current = 0;
     setFallbackLevel(0);
     setStreamRetryCount(0);
     setRetryNonce(0);
@@ -636,7 +680,7 @@ export function TvReceiverScreen({
 
   const syncTvProgress = useCallback(
     (mediaItem: MediaItem, posSec: number, durSec: number, force = false, ended = false) => {
-      if (disableHistory || !Number.isFinite(posSec) || posSec < 1) return;
+      if (disableHistory || !Number.isFinite(posSec) || (posSec < 1 && !ended)) return;
       const safeDur = Number.isFinite(durSec) && durSec > 0 ? durSec : mediaItem.durationSec || 0;
       lastTvPlaybackByMediaRef.current[mediaItem.id] = {
         media: mediaItem,
@@ -674,11 +718,18 @@ export function TvReceiverScreen({
           watchedOverride,
           clientUpdatedAt
         );
-        if (entry) onProgressUpdatedRef.current?.(entry);
+        if (entry) {
+          onProgressUpdatedRef.current?.(entry, Boolean(force || ended || justReachedCredits));
+        }
       }
       if (force || ended || justReachedCredits || now - lastTvSyncRef.current >= 4000) {
         lastTvSyncRef.current = now;
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const device = getClientDeviceMeta();
+        const tabId = getClientTabSyncId();
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'x-playon-tab-id': tabId,
+        };
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         fetch('/api/progress', {
           method: 'POST',
@@ -691,6 +742,9 @@ export function TvReceiverScreen({
             positionSec: Math.floor(posSec),
             durationSec: Math.floor(safeDur),
             clientUpdatedAt: entry?.updatedAt || clientUpdatedAt || now,
+            deviceId: device.deviceId,
+            tabId,
+            force: Boolean(force || ended || justReachedCredits),
             ...(typeof watchedOverride === 'boolean'
               ? { watched: watchedOverride }
               : entry?.watched === true
@@ -1055,6 +1109,50 @@ export function TvReceiverScreen({
     });
   }, [getActualCurrentTime, getEffectiveDuration, localMedia, syncTvProgress]);
 
+  const switchTvMedia = useCallback(
+    (target: MediaItem) => {
+      const current = localMediaRef.current;
+      if (current && current.id !== target.id) {
+        const el = videoRef.current;
+        const recorded = lastTvPlaybackByMediaRef.current[current.id];
+        const pos =
+          el && (el.currentTime > 0 || el.ended)
+            ? getActualCurrentTime()
+            : recorded?.posSec ?? 0;
+        const dur = getEffectiveDuration() || recorded?.durSec || 0;
+        const ended = Boolean(el?.ended ?? recorded?.ended);
+        flushedTvMediaIdRef.current = current.id;
+        if (pos >= 1 || ended) {
+          syncTvProgress(current, pos, dur, true, ended);
+        }
+      }
+      startLocalTvPlayback(target, false);
+    },
+    [getActualCurrentTime, getEffectiveDuration, startLocalTvPlayback, syncTvProgress]
+  );
+
+  const handlePreviousTvMedia = useCallback(() => {
+    if (previousPlaylistItem) {
+      switchTvMedia(previousPlaylistItem);
+      return;
+    }
+    handleSeekTv(0);
+  }, [handleSeekTv, previousPlaylistItem, switchTvMedia]);
+
+  const handleNextTvMedia = useCallback(() => {
+    if (!nextPlaylistItem) return;
+    switchTvMedia(nextPlaylistItem);
+  }, [nextPlaylistItem, switchTvMedia]);
+
+  const tvTrackNavRef = useRef({
+    previous: handlePreviousTvMedia,
+    next: handleNextTvMedia,
+  });
+  tvTrackNavRef.current = {
+    previous: handlePreviousTvMedia,
+    next: handleNextTvMedia,
+  };
+
   // Fire TV / Android TV remote & keyboard playback shortcuts
   useEffect(() => {
     if (!localMedia) return;
@@ -1087,6 +1185,12 @@ export function TvReceiverScreen({
           userPausedRef.current = true;
           el.pause();
         }
+      } else if (e.key === 'MediaTrackPrevious') {
+        e.preventDefault();
+        tvTrackNavRef.current.previous();
+      } else if (e.key === 'MediaTrackNext') {
+        e.preventDefault();
+        tvTrackNavRef.current.next();
       } else if (e.key === 'MediaFastForward') {
         e.preventDefault();
         tvSeekHelperRef.current(tvTimeHelpersRef.current.getActualCurrentTime() + 15);
@@ -1108,43 +1212,41 @@ export function TvReceiverScreen({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [attemptTvPlayback, handleStopTvPlayback, localMedia?.id]);
 
-  // Smooth rAF sync for TV progress bar without spamming React state updates
+  // Smooth rAF sync for TV progress bar directly via DOM refs (zero periodic React re-renders during playback)
   useEffect(() => {
     if (!localMedia || !isPlaying) return;
     let rafId = 0;
-    let lastReactSyncMs = 0;
+    let lastDomSyncMs = 0;
     const tick = (nowMs: number) => {
-      const el = videoRef.current;
-      if (
-        el &&
-        !pointerScrubbingRef.current &&
-        scrubTimeRef.current === null &&
-        !internalReloadingRef.current &&
-        Date.now() >= seekLockUntilRef.current
-      ) {
-        const pos = getActualCurrentTime();
-        const dur = getEffectiveDuration();
-        const maxSlider = dur > 0 ? dur : Math.max(pos, 1);
-        const pct = maxSlider > 0 ? Math.max(0, Math.min(100, (pos / maxSlider) * 100)) : 0;
+      if (nowMs - lastDomSyncMs >= 200) {
+        lastDomSyncMs = nowMs;
+        const el = videoRef.current;
+        if (
+          el &&
+          !pointerScrubbingRef.current &&
+          scrubTimeRef.current === null &&
+          !internalReloadingRef.current &&
+          Date.now() >= seekLockUntilRef.current
+        ) {
+          const pos = getActualCurrentTime();
+          const dur = getEffectiveDuration();
+          const maxSlider = dur > 0 ? dur : Math.max(pos, 1);
+          const pct = maxSlider > 0 ? Math.max(0, Math.min(100, (pos / maxSlider) * 100)) : 0;
 
-        if (tvCurrentTimeTextRef.current) {
-          tvCurrentTimeTextRef.current.textContent = formatPlayerTime(pos);
-        }
-        if (tvDurationTextRef.current && dur > 0) {
-          tvDurationTextRef.current.textContent = formatPlayerTime(dur);
-        }
-        if (tvRangeInputRef.current) {
-          tvRangeInputRef.current.max = String(maxSlider);
-          tvRangeInputRef.current.value = String(Math.min(pos, maxSlider));
-        }
-        if (tvProgressFillRef.current) {
-          tvProgressFillRef.current.style.width = `${pct}%`;
-        }
-        if (nowMs - lastReactSyncMs >= 900) {
-          lastReactSyncMs = nowMs;
-          lastUiSyncMsRef.current = Date.now();
-          setCurrentTime(pos);
-          if (dur > 0 && Math.abs(dur - durationRef.current) >= 1) {
+          if (tvCurrentTimeTextRef.current) {
+            tvCurrentTimeTextRef.current.textContent = formatPlayerTime(pos);
+          }
+          if (tvDurationTextRef.current && dur > 0) {
+            tvDurationTextRef.current.textContent = formatPlayerTime(dur);
+          }
+          if (tvRangeInputRef.current) {
+            tvRangeInputRef.current.max = String(maxSlider);
+            tvRangeInputRef.current.value = String(Math.min(pos, maxSlider));
+          }
+          if (tvProgressFillRef.current) {
+            tvProgressFillRef.current.style.width = `${pct}%`;
+          }
+          if (dur > 0 && durationRef.current === 0) {
             setDuration(dur);
           }
         }
@@ -1199,13 +1301,22 @@ export function TvReceiverScreen({
         stalledTicks = 0;
         if (Math.abs(el.currentTime - lastStableResetPosRef.current) >= 15) {
           lastStableResetPosRef.current = el.currentTime;
+          tvHlsFatalRetriesRef.current = 0;
           setStreamRetryCount((c) => (c > 0 ? 0 : c));
         }
         return;
       }
       if (hasMediaStartedRef.current) {
         stalledTicks += 1;
-        if (stalledTicks >= 7) {
+        if (stalledTicks === 3 || stalledTicks === 6) {
+          if (tvHlsControllerRef.current) {
+            tvHlsControllerRef.current.nudge();
+          } else if (el.paused) {
+            void attemptTvPlayback(el);
+          }
+        }
+        const stallTickThreshold = isUsingMseHlsRef.current ? 13 : 8;
+        if (stalledTicks >= stallTickThreshold) {
           stalledTicks = 0;
           const pos = Math.floor(
             resolveRecoveryPositionSec({
@@ -1221,7 +1332,7 @@ export function TvReceiverScreen({
             setFallbackLevel(1);
             setTranscodeStartSec(pos);
             setRetryNonce((n) => n + 1);
-          } else if (streamRetryCount < 5) {
+          } else if (streamRetryCount < 10) {
             internalReloadingRef.current = true;
             setStreamRetryCount((c) => c + 1);
             if (streamRetryCount >= 2 && fallbackLevel < 2) {
@@ -1291,8 +1402,8 @@ export function TvReceiverScreen({
       setTvDetail(null);
       return true;
     }
-    if (tvAdminOpen) {
-      setTvAdminOpen(false);
+    if (tvSelectedShelf) {
+      setTvSelectedShelf(null);
       return true;
     }
     return false;
@@ -1304,6 +1415,13 @@ export function TvReceiverScreen({
     return () => {
       delete win.__playonCloseActivePlayer;
     };
+  }, []);
+
+  const handleTvSelectCard = useCallback((item: MediaItem, seasonNumber?: number) => {
+    setTvDetail({
+      item,
+      seasonNumber: seasonNumber ?? (isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined),
+    });
   }, []);
 
   const tvDetailSeasons = useMemo(() => {
@@ -1340,54 +1458,95 @@ export function TvReceiverScreen({
     return findCollectionForMedia(tvCollections, tvDetail.item);
   }, [tvCollections, tvDetail]);
 
-  const tvWatchlistItems = useMemo(() => {
-    if (!Array.isArray(watchlist) || watchlist.length === 0) return [];
-    const byId = new Map(catalog.map((m) => [m.id, m]));
-    const out: Array<{
-      key: string;
-      item: MediaItem;
-      isGroupedSeries: boolean;
-      seasonCount: number;
-      episodeCount: number;
-    }> = [];
-    const seenKeys = new Set<string>();
+  const seriesWatchLookup = useMemo(
+    () => buildSeriesWatchLookup(catalog, progressMap),
+    [catalog, progressMap]
+  );
+  const watchlistLookup = useMemo(() => buildWatchCollectionLookup(watchlist), [watchlist]);
+  const favoritesLookup = useMemo(() => buildWatchCollectionLookup(favorites), [favorites]);
 
-    for (const entry of watchlist) {
-      const seriesKey = normalizeSeriesLookupKey(entry.seriesName);
-      if (seriesKey) {
-        if (seenKeys.has(`series:${seriesKey}`)) continue;
-        const episodes = catalog.filter(
-          (m) =>
-            isSeriesMediaItem(m) &&
-            normalizeSeriesLookupKey(m.seriesName) === seriesKey
-        );
-        if (episodes.length === 0) continue;
-        seenKeys.add(`series:${seriesKey}`);
-        const grouped = groupCatalogSeriesForDisplay(episodes, progressMap)[0];
-        if (!grouped) continue;
-        out.push({
-          key: `tv-wl-series-${seriesKey}`,
-          item: grouped.item,
-          isGroupedSeries: true,
-          seasonCount: grouped.seasonCount || 1,
-          episodeCount: grouped.episodeCount || episodes.length,
-        });
-      } else {
-        if (seenKeys.has(`media:${entry.mediaId}`)) continue;
-        const matched = byId.get(entry.mediaId);
-        if (!matched) continue;
-        seenKeys.add(`media:${entry.mediaId}`);
-        out.push({
-          key: `tv-wl-media-${matched.id}`,
-          item: matched,
-          isGroupedSeries: false,
-          seasonCount: 0,
-          episodeCount: 1,
-        });
+  const tvContinueWatchingItems = useMemo(() => {
+    if (disableHistory) return [];
+    return catalog
+      .map((item) => ({
+        item,
+        entry: progressMap[item.id],
+      }))
+      .filter(({ item, entry }) => {
+        if (!entry || entry.positionSec < 2) return false;
+        const dur = item.durationSec || entry.durationSec || 0;
+        if (isWatchEntryCompleted(entry, dur)) return false;
+        return true;
+      })
+      .sort((a, b) => (b.entry?.updatedAt || 0) - (a.entry?.updatedAt || 0));
+  }, [catalog, disableHistory, progressMap]);
+
+  const { catalogById, seriesEpisodesByKey } = useMemo(() => {
+    const byId = new Map<string, MediaItem>();
+    const episodesByKey = new Map<string, MediaItem[]>();
+    for (const m of catalog) {
+      byId.set(m.id, m);
+      if (isSeriesCatalogEntry(m)) {
+        const sKey = normalizeSeriesLookupKey(m.seriesName);
+        if (sKey) {
+          let list = episodesByKey.get(sKey);
+          if (!list) {
+            list = [];
+            episodesByKey.set(sKey, list);
+          }
+          list.push(m);
+        }
       }
     }
-    return out;
-  }, [catalog, progressMap, watchlist]);
+    return { catalogById: byId, seriesEpisodesByKey: episodesByKey };
+  }, [catalog]);
+
+  const { tvWatchlistItems, tvFavoriteItems } = useMemo(() => {
+    const buildList = (entries: WatchlistEntry[], keyPrefix: string) => {
+      if (!Array.isArray(entries) || entries.length === 0) return [];
+      const out: Array<{
+        key: string;
+        item: MediaItem;
+        seriesGroup?: DisplayMediaGroup;
+        isWatched: boolean;
+      }> = [];
+      const seenKeys = new Set<string>();
+
+      for (const entry of entries) {
+        const seriesKey = normalizeSeriesLookupKey(entry.seriesName);
+        if (seriesKey) {
+          if (seenKeys.has(`series:${seriesKey}`)) continue;
+          const episodes = seriesEpisodesByKey.get(seriesKey);
+          if (!episodes || episodes.length === 0) continue;
+          seenKeys.add(`series:${seriesKey}`);
+          const grouped = groupCatalogSeriesForDisplay(episodes, progressMap)[0];
+          if (!grouped) continue;
+          out.push({
+            key: `${keyPrefix}-series-${seriesKey}`,
+            item: grouped.item,
+            seriesGroup: grouped,
+            isWatched: isSeriesItemWatchedFromLookup(seriesWatchLookup, grouped.item, progressMap),
+          });
+        } else {
+          if (seenKeys.has(`media:${entry.mediaId}`)) continue;
+          const matched = catalogById.get(entry.mediaId);
+          if (!matched) continue;
+          seenKeys.add(`media:${entry.mediaId}`);
+          out.push({
+            key: `${keyPrefix}-media-${matched.id}`,
+            item: matched,
+            isWatched: isWatchEntryCompleted(progressMap[matched.id], matched.durationSec),
+          });
+        }
+      }
+      return out;
+    };
+
+    return {
+      tvWatchlistItems: buildList(watchlist, 'tv-wl'),
+      tvFavoriteItems: buildList(favorites, 'tv-fav'),
+    };
+  }, [catalogById, favorites, progressMap, seriesEpisodesByKey, seriesWatchLookup, watchlist]);
 
   const tvFeatured = useMemo(() => {
     const eligible = catalog.filter((item) =>
@@ -1414,18 +1573,9 @@ export function TvReceiverScreen({
     };
   }, [catalog, activeTvShuffleSeed]);
 
-  const tvNonSeriesItems = useMemo(
-    () =>
-      seededShuffleArray(
-        catalog.filter((item) => !isSeriesMediaItem(item)),
-        getShelfShuffleSeed(activeTvShuffleSeed, 'tv::non-series')
-      ),
-    [activeTvShuffleSeed, catalog]
-  );
-
   const tvSeriesGroups = useMemo(() => {
     const seriesOnly = catalog.filter((item) => isSeriesMediaItem(item));
-    const canonical = groupCatalogSeriesForDisplay(seriesOnly).sort((a, b) =>
+    const canonical = groupCatalogSeriesForDisplay(seriesOnly, progressMap).sort((a, b) =>
       (a.item.seriesName || a.item.title).localeCompare(
         b.item.seriesName || b.item.title,
         'fr',
@@ -1436,102 +1586,102 @@ export function TvReceiverScreen({
       canonical,
       getShelfShuffleSeed(activeTvShuffleSeed, 'category::series')
     );
-  }, [catalog, activeTvShuffleSeed]);
+  }, [catalog, progressMap, activeTvShuffleSeed]);
 
-  const { tvSeriesWatchedMap, tvSeasonWatchedMap } = useMemo(() => {
-    const seriesStats = new Map<string, { total: number; watched: number }>();
-    const seasonStats = new Map<string, { total: number; watched: number }>();
-    for (const item of catalog) {
-      if (!isSeriesMediaItem(item)) continue;
-      const sKey = normalizeSeriesLookupKey(item.seriesName || item.title) || `id:${item.id}`;
-      const isWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
-      const prevS = seriesStats.get(sKey) || { total: 0, watched: 0 };
-      prevS.total += 1;
-      if (isWatched) prevS.watched += 1;
-      seriesStats.set(sKey, prevS);
-
-      const sNum = item.seasonNumber && item.seasonNumber > 0 ? Math.trunc(item.seasonNumber) : 1;
-      const seaKey = `${sKey}::${sNum}`;
-      const prevSea = seasonStats.get(seaKey) || { total: 0, watched: 0 };
-      prevSea.total += 1;
-      if (isWatched) prevSea.watched += 1;
-      seasonStats.set(seaKey, prevSea);
-    }
-    const seriesOut = new Map<string, boolean>();
-    seriesStats.forEach((v, k) => seriesOut.set(k, v.total > 0 && v.watched === v.total));
-    const seasonOut = new Map<string, boolean>();
-    seasonStats.forEach((v, k) => seasonOut.set(k, v.total > 0 && v.watched === v.total));
-    return { tvSeriesWatchedMap: seriesOut, tvSeasonWatchedMap: seasonOut };
-  }, [catalog, progressMap]);
-
-  const isSeriesCardWatchedFast = useCallback(
-    (item: MediaItem) => {
-      const sKey = normalizeSeriesLookupKey(item.seriesName || item.title) || `id:${item.id}`;
-      return tvSeriesWatchedMap.get(sKey) ?? false;
-    },
-    [tvSeriesWatchedMap]
+  const tvRawLibraryShelves = useMemo(
+    () => buildLibraryShelves(catalog, progressMap),
+    [catalog, progressMap]
   );
 
-  const isSeasonCardWatchedFast = useCallback(
-    (item: MediaItem, seasonNumber: number) => {
-      const sKey = normalizeSeriesLookupKey(item.seriesName || item.title) || `id:${item.id}`;
-      return tvSeasonWatchedMap.get(`${sKey}::${seasonNumber}`) ?? false;
-    },
-    [tvSeasonWatchedMap]
-  );
-
-  const tvRecentShelves = useMemo(
+  const tvLibraryShelves = useMemo(
     () =>
-      buildLibraryShelves(catalog, progressMap)
-        .filter(
-          (shelf) =>
-            shelf.filterKind === 'remembrance' ||
-            shelf.filterKind === 'valentine' ||
-            shelf.filterKind === 'halloween' ||
-            shelf.filterKind === 'holiday' ||
-            shelf.filterKind === 'recent-films' ||
-            shelf.filterKind === 'recent-series' ||
-            shelf.filterKind === 'recent-seasons'
-        )
-        .map((shelf) =>
-          shelf.filterKind === 'holiday' ||
-          shelf.filterKind === 'remembrance' ||
-          shelf.filterKind === 'valentine' ||
-          shelf.filterKind === 'halloween'
-            ? {
-                ...shelf,
-                entries: seededShuffleArray(
-                  shelf.entries,
-                  getShelfShuffleSeed(activeTvShuffleSeed, shelf.id)
-                ),
-              }
-            : shelf
-        ),
-    [activeTvShuffleSeed, catalog, progressMap]
+      tvRawLibraryShelves.map((shelf) =>
+        shelf.filterKind === 'source' ||
+        shelf.filterKind === 'genre' ||
+        shelf.filterKind === 'all-series' ||
+        shelf.filterKind === 'holiday' ||
+        shelf.filterKind === 'remembrance' ||
+        shelf.filterKind === 'valentine' ||
+        shelf.filterKind === 'halloween'
+          ? {
+              ...shelf,
+              entries: seededShuffleArray(
+                shelf.entries,
+                getShelfShuffleSeed(activeTvShuffleSeed, shelf.id)
+              ),
+            }
+          : shelf
+      ),
+    [activeTvShuffleSeed, tvRawLibraryShelves]
+  );
+
+  const INITIAL_TV_SHELVES = 5;
+  const [visibleTvShelfCount, setVisibleTvShelfCount] = useState(INITIAL_TV_SHELVES);
+  const tvShelfLoadSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (tvLibraryShelves.length === 0) {
+      setVisibleTvShelfCount(INITIAL_TV_SHELVES);
+      return;
+    }
+    setVisibleTvShelfCount((prev) =>
+      Math.max(INITIAL_TV_SHELVES, Math.min(prev, tvLibraryShelves.length))
+    );
+  }, [tvLibraryShelves.length]);
+
+  useEffect(() => {
+    if (visibleTvShelfCount >= tvLibraryShelves.length) return;
+    const node = tvShelfLoadSentinelRef.current;
+    if (!node) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisibleTvShelfCount(tvLibraryShelves.length);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          startTransition(() => {
+            setVisibleTvShelfCount((prev) => Math.min(tvLibraryShelves.length, prev + 4));
+          });
+        }
+      },
+      { rootMargin: '360px 0px', threshold: 0 }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [tvLibraryShelves.length, visibleTvShelfCount]);
+
+  const visibleTvLibraryShelves = useMemo(
+    () => tvLibraryShelves.slice(0, visibleTvShelfCount),
+    [tvLibraryShelves, visibleTvShelfCount]
+  );
+
+  const activeTvSelectedShelf = useMemo(
+    () =>
+      tvSelectedShelf
+        ? tvLibraryShelves.find((shelf) => shelf.id === tvSelectedShelf.id) || tvSelectedShelf
+        : null,
+    [tvLibraryShelves, tvSelectedShelf]
   );
 
   useEffect(() => {
-    // Pause background cover warming while playing and cap queue to visible 6-card slices
+    // Pause background cover warming while playing and warm initial portrait covers
     if (localMedia) return;
     const urls: string[] = [];
-    for (const shelf of tvRecentShelves) {
+    for (const item of tvFeatured.items.slice(0, 8)) {
+      const u = getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb');
+      if (u) urls.push(u);
+    }
+    for (const shelf of tvLibraryShelves.slice(0, 4)) {
       for (const entry of shelf.entries.slice(0, 6)) {
-        const u = getFastCoverUrl(entry.item.backdropUrl || entry.item.posterUrl, 'thumb');
+        const u = getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb');
         if (u) urls.push(u);
       }
     }
-    for (const item of tvNonSeriesItems.slice(0, 6)) {
-      const u = getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb');
-      if (u) urls.push(u);
-    }
-    for (const grp of tvSeriesGroups.slice(0, 6)) {
-      const u = getFastCoverUrl(grp.item.backdropUrl || grp.item.posterUrl, 'thumb');
-      if (u) urls.push(u);
-    }
     if (urls.length > 0) {
-      warmCoverUrls(urls, 18);
+      warmCoverUrls(urls, 20);
     }
-  }, [localMedia, tvRecentShelves, tvNonSeriesItems, tvSeriesGroups]);
+  }, [localMedia, tvFeatured.items, tvLibraryShelves]);
 
   const tvCategoryBuckets = useMemo(() => {
     const defs: Array<{ category: MediaCategory; label: string }> = [
@@ -1658,6 +1808,7 @@ export function TvReceiverScreen({
     return mountMseHlsPlayer({
       videoEl,
       src: tvStreamPlan.streamSrc,
+      controllerRef: tvHlsControllerRef,
       onManifestReady: () => {
         if (!userPausedRef.current && !isTvStoppingRef.current) {
           void attemptTvPlayback(videoEl);
@@ -1674,7 +1825,12 @@ export function TvReceiverScreen({
           })
         );
         internalReloadingRef.current = true;
-        setMseHlsFailed(true);
+        tvHlsFatalRetriesRef.current += 1;
+        if (tvHlsFatalRetriesRef.current >= 2) {
+          setMseHlsFailed(true);
+          setSafeMode(true);
+          setFallbackLevel((f) => (f < 1 ? 1 : f));
+        }
         setTranscodeStartSec(resumeAt);
         setRetryNonce((n) => n + 1);
       },
@@ -1698,6 +1854,7 @@ export function TvReceiverScreen({
       videoKey,
     } = tvStreamPlan;
     needsTranscodeStreamRef.current = needsTranscodeStream;
+    isUsingMseHlsRef.current = useMseHls;
 
     const allowedTvVideoQualities = getAllowedVideoQualities(transcodeSettings);
     const qualityOptions: Array<{ id: TranscodeQuality; label: string }> =
@@ -1943,8 +2100,13 @@ export function TvReceiverScreen({
               userPausedRef.current = false;
               setIsPlaying(true);
             }}
-            onError={() => {
+            onError={(e) => {
+              const err = e.currentTarget.error;
+              if (err && err.code === MediaError.MEDIA_ERR_ABORTED) return;
               if (!streamSrc || isTvStoppingRef.current || internalReloadingRef.current) return;
+              if (useMseHls && (!err || err.code !== MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED)) {
+                return;
+              }
               const resumeAt = Math.floor(
                 resolveRecoveryPositionSec({
                   livePosSec: getActualCurrentTime(),
@@ -1959,7 +2121,7 @@ export function TvReceiverScreen({
                 setFallbackLevel(1);
                 setTranscodeStartSec(resumeAt);
                 setRetryNonce((n) => n + 1);
-              } else if (streamRetryCount < 5) {
+              } else if (streamRetryCount < 10) {
                 internalReloadingRef.current = true;
                 setStreamRetryCount((c) => c + 1);
                 if (streamRetryCount >= 2 && fallbackLevel < 2) {
@@ -1986,14 +2148,10 @@ export function TvReceiverScreen({
               if (Date.now() < seekLockUntilRef.current) return;
               const pos = getActualCurrentTime();
               const dur = getEffectiveDuration();
-              if (!pointerScrubbingRef.current && scrubTimeRef.current === null) {
-                const now = Date.now();
-                if (el.paused || now - lastUiSyncMsRef.current >= 900) {
-                  lastUiSyncMsRef.current = now;
-                  setCurrentTime(pos);
-                }
+              if (!pointerScrubbingRef.current && scrubTimeRef.current === null && el.paused) {
+                setCurrentTime(pos);
               }
-              if (dur > 0 && Math.abs(dur - durationRef.current) >= 1) setDuration(dur);
+              if (dur > 0 && durationRef.current === 0) setDuration(dur);
               if (el.currentTime > 0 || el.ended) {
                 lastTvPlaybackByMediaRef.current[localMedia.id] = {
                   media: localMedia,
@@ -2043,20 +2201,19 @@ export function TvReceiverScreen({
                 durationSec: dur,
                 transcodeStartSec,
               });
+              const premature = isPrematurePlaybackStop({
+                positionSec: pos,
+                durationSec: dur,
+                isUserStopping: isTvStoppingRef.current,
+                isLiveTranscode: isLiveTranscodeRef.current,
+              });
               // Guard against premature stream EOF on Fire TV WebView: resume from exact spot instead of resetting to 0
-              if (
-                isPrematurePlaybackStop({
-                  positionSec: pos,
-                  durationSec: dur,
-                  isUserStopping: isTvStoppingRef.current,
-                }) &&
-                (!safeMode || streamRetryCount < 5 || fallbackLevel < 2)
-              ) {
+              if (premature && (!safeMode || streamRetryCount < 10 || fallbackLevel < 2)) {
                 internalReloadingRef.current = true;
                 if (!safeMode) {
                   setSafeMode(true);
                   setFallbackLevel(1);
-                } else if (streamRetryCount < 5) {
+                } else if (streamRetryCount < 10) {
                   setStreamRetryCount((c) => c + 1);
                   if (streamRetryCount >= 2 && fallbackLevel < 2) {
                     setFallbackLevel(2);
@@ -2067,6 +2224,14 @@ export function TvReceiverScreen({
                 }
                 setTranscodeStartSec(Math.floor(pos));
                 setRetryNonce((n) => n + 1);
+                return;
+              }
+              if (premature) {
+                setIsPlaying(false);
+                syncTvProgress(localMedia, pos, dur, true, false);
+                setPlaybackError(
+                  'Le flux s’est interrompu prématurément sur cet appareil TV. Appuyez sur Réessayer pour reprendre.'
+                );
                 return;
               }
               setIsPlaying(false);
@@ -2267,11 +2432,17 @@ export function TvReceiverScreen({
             <div className="flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
-                onClick={() => handleSeekTv(getActualCurrentTime() - 10)}
+                onClick={handlePreviousTvMedia}
+                aria-label={
+                  previousPlaylistItem
+                    ? `Précédent : ${previousPlaylistItem.title}`
+                    : 'Revenir au début'
+                }
+                title={previousPlaylistItem ? previousPlaylistItem.title : 'Revenir au début'}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#171C28] text-xs font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
               >
-                <RotateCcw className="w-4 h-4" />
-                <span>-10s</span>
+                <SkipBack className="w-4 h-4" />
+                <span>Reculer</span>
               </button>
 
               <button
@@ -2295,11 +2466,18 @@ export function TvReceiverScreen({
 
               <button
                 type="button"
-                onClick={() => handleSeekTv(getActualCurrentTime() + 10)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#171C28] text-xs font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                onClick={handleNextTvMedia}
+                disabled={!nextPlaylistItem}
+                aria-label={
+                  nextPlaylistItem
+                    ? `Suivant : ${nextPlaylistItem.title}`
+                    : 'Aucun média suivant'
+                }
+                title={nextPlaylistItem ? nextPlaylistItem.title : 'Aucun média suivant'}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#171C28] text-xs font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <span>+10s</span>
-                <RotateCw className="w-4 h-4" />
+                <span>Suivant</span>
+                <SkipForward className="w-4 h-4" />
               </button>
 
               <button
@@ -2314,9 +2492,32 @@ export function TvReceiverScreen({
           </div>
 
           {playbackError && (
-            <div className="mx-auto max-w-md p-4 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-2">
+            <div className="mx-auto max-w-md p-4 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3">
               <AlertTriangle className="w-6 h-6 text-[#EF4444] mx-auto" />
               <p className="text-xs text-[#F4F5F7]">{playbackError}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  const resumeAt = Math.floor(
+                    resolveRecoveryPositionSec({
+                      livePosSec: getActualCurrentTime(),
+                      lastKnownPosSec: lastTvPlaybackByMediaRef.current[localMedia.id]?.posSec,
+                      durationSec: getEffectiveDuration(),
+                      transcodeStartSec,
+                    })
+                  );
+                  userPausedRef.current = false;
+                  setStreamRetryCount(0);
+                  tvHlsFatalRetriesRef.current = 0;
+                  setTranscodeStartSec(resumeAt);
+                  setRetryNonce((n) => n + 1);
+                  setPlaybackError('');
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Réessayer</span>
+              </button>
             </div>
           )}
         </div>
@@ -2442,7 +2643,8 @@ export function TvReceiverScreen({
                   );
                 })()}
                 {onToggleWatchlist && (() => {
-                  const inWl = isMediaInWatchlist(watchlist, tvDetail.item, detailIsSeries);
+                  const inWl = isMediaInCollectionLookup(watchlistLookup, tvDetail.item, detailIsSeries) ||
+                    isMediaInWatchlist(watchlist, tvDetail.item, detailIsSeries);
                   return (
                     <button
                       type="button"
@@ -2459,6 +2661,23 @@ export function TvReceiverScreen({
                         <Plus className="w-4 h-4 stroke-[2.5]" />
                       )}
                       <span>{inWl ? 'À visionner prochainement' : '+ À visionner'}</span>
+                    </button>
+                  );
+                })()}
+                {onToggleFavorite && (() => {
+                  const inFav = isMediaInCollectionLookup(favoritesLookup, tvDetail.item, detailIsSeries);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => onToggleFavorite(tvDetail.item, detailIsSeries)}
+                      className={`inline-flex items-center gap-2 px-5 py-3 rounded-xl border text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                        inFav
+                          ? 'bg-[#FB7185] border-[#FECDD3] text-white'
+                          : 'bg-[#171C28] border-white/15 text-[#F4F5F7] hover:border-[#FB7185]'
+                      }`}
+                    >
+                      <FavoriteHeartIcon active={inFav} className="w-4 h-4" />
+                      <span>{inFav ? 'Dans vos Favoris' : 'Favoris'}</span>
                     </button>
                   );
                 })()}
@@ -2713,17 +2932,6 @@ export function TvReceiverScreen({
               );
             })()}
 
-            {renderAdminView && (
-              <button
-                type="button"
-                onClick={() => setTvAdminOpen(true)}
-                className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-              >
-                <Shield className="w-4 h-4 text-[#FB923C]" />
-                <span>Admin</span>
-              </button>
-            )}
-
             {onSwitchProfile && (
               <button
                 type="button"
@@ -2765,24 +2973,6 @@ export function TvReceiverScreen({
           </div>
         </header>
 
-        {tvAdminOpen && renderAdminView ? (
-          <div className="space-y-6">
-            <div className="flex items-center justify-between gap-4">
-              <button
-                type="button"
-                onClick={() => setTvAdminOpen(false)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Retour au catalogue TV</span>
-              </button>
-              <span className="text-xs font-mono text-[#FDBA74]">Onglet Admin · TV</span>
-            </div>
-            {renderAdminView()}
-          </div>
-        ) : (
-        <>
-
         {/* D-Pad Navigable Organized Media Catalog */}
         {catalog.length === 0 ? (
           <section className="space-y-4">
@@ -2791,12 +2981,15 @@ export function TvReceiverScreen({
             </div>
           </section>
         ) : (
-          <div className="space-y-10">
+          <div className="space-y-8 sm:space-y-10">
             {/* TV View Mode Switcher: Bibliothèque vs Catégories */}
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={() => setTvViewMode('library')}
+                onClick={() => {
+                  setTvViewMode('library');
+                  setTvSelectedShelf(null);
+                }}
                 className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
                   tvViewMode === 'library'
                     ? 'playon-btn-primary'
@@ -2809,7 +3002,10 @@ export function TvReceiverScreen({
 
               <button
                 type="button"
-                onClick={() => setTvViewMode('categories')}
+                onClick={() => {
+                  setTvViewMode('categories');
+                  setTvSelectedShelf(null);
+                }}
                 className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
                   tvViewMode === 'categories'
                     ? 'playon-btn-primary'
@@ -2857,7 +3053,7 @@ export function TvReceiverScreen({
                   )
                   .map((bucket) => (
                     <section key={`tv-cat-sec-${bucket.category}`} className="space-y-4">
-                      <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
+                      <h2 className="text-[17px] sm:text-xl font-bold tracking-tight text-[#F4F5F7] flex items-baseline gap-2.5">
                         <span>{bucket.label}</span>
                         <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
                           {bucket.groups.length}
@@ -2865,148 +3061,67 @@ export function TvReceiverScreen({
                       </h2>
                       {(() => {
                         const catKey = `cat:${bucket.category}`;
-                        const catLimit = getSectionLimit(catKey);
+                        const catLimit = getCategoryLimit(catKey);
                         const visibleGroups = bucket.groups.slice(0, catLimit);
                         const hasMore = bucket.groups.length > visibleGroups.length;
                         return (
                           <>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                              {visibleGroups.map((grp) => {
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
+                              {visibleGroups.map((grp, idx) => {
                                 const item = grp.item;
-                                const itemWatched = grp.isGroupedSeries
-                                  ? isSeriesCardWatchedFast(item)
+                                const isWatched = grp.isGroupedSeries
+                                  ? isSeriesItemWatchedFromLookup(seriesWatchLookup, item, progressMap)
                                   : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
-                                const cardTitle = grp.isGroupedSeries ? item.seriesName || item.title : item.title;
                                 return (
-                                  <div
+                                  <MediaPosterCard
                                     key={`tv-c-${bucket.category}-${item.id}`}
-                                    className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setTvDetail({
-                                          item,
-                                          seasonNumber: isSeriesMediaItem(item)
-                                            ? item.seasonNumber || 1
-                                            : undefined,
-                                        })
-                                      }
-                                      className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                                    >
-                                      <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                        {item.backdropUrl || item.posterUrl ? (
-                                          <img
-                                            src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
-                                            alt={cardTitle}
-                                            width={480}
-                                            height={270}
-                                            loading="eager"
-                                            decoding="async"
-                                            referrerPolicy="no-referrer"
-                                            className="w-full h-full object-cover"
-                                          />
-                                        ) : (
-                                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                            <Play className="w-10 h-10 text-[#FB923C]" />
-                                          </div>
-                                        )}
-                                      </div>
-                                      <div className="p-4 space-y-1">
-                                        <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                          {cardTitle}
-                                        </h3>
-                                        <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                          {grp.isGroupedSeries
-                                            ? `Séries · ${grp.seasonCount || 1} saison(s) · ${grp.episodeCount} ép.`
-                                            : [
-                                                item.category,
-                                                item.year ? String(item.year) : '',
-                                                item.resolution,
-                                                formatDuration(item.durationSec),
-                                              ]
-                                                .filter(Boolean)
-                                                .join(' · ')}
-                                        </p>
-                                      </div>
-                                    </button>
-                                    {onToggleWatchlist && (() => {
-                                      const inWl = isMediaInWatchlist(watchlist, item, grp.isGroupedSeries);
-                                      return (
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            onToggleWatchlist(item, grp.isGroupedSeries);
-                                          }}
-                                          aria-label={
-                                            inWl
-                                              ? `Retirer ${cardTitle} de À visionner prochainement`
-                                              : `Ajouter ${cardTitle} à visionner prochainement`
-                                          }
-                                          className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                            inWl
-                                              ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
-                                              : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
-                                          }`}
-                                        >
-                                          {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
-                                        </button>
-                                      );
-                                    })()}
-                                    {onToggleWatched ? (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onToggleWatched(item, grp.isGroupedSeries);
-                                        }}
-                                        aria-label={
-                                          itemWatched
-                                            ? `Vu : marquer ${cardTitle} comme non vu`
-                                            : `Non vu : marquer ${cardTitle} comme vu`
-                                        }
-                                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                          itemWatched
-                                            ? 'bg-[#22C55E] border-white text-white'
-                                            : 'bg-[#EF4444] border-white text-white'
-                                        }`}
-                                      >
-                                        {itemWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                                      </button>
-                                    ) : (
-                                      <span
-                                        className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
-                                          itemWatched
-                                            ? 'bg-[#22C55E] border-white text-white'
-                                            : 'bg-[#EF4444] border-white text-white'
-                                        }`}
-                                      >
-                                        {itemWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                                      </span>
+                                    item={item}
+                                    fluidWidth
+                                    inVault={false}
+                                    savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                                    durationSec={progressMap[item.id]?.durationSec || 0}
+                                    isWatched={isWatched}
+                                    inWatchlist={isMediaInCollectionLookup(
+                                      watchlistLookup,
+                                      item,
+                                      grp.isGroupedSeries
                                     )}
-                                  </div>
+                                    isFavorite={isMediaInCollectionLookup(
+                                      favoritesLookup,
+                                      item,
+                                      grp.isGroupedSeries
+                                    )}
+                                    priority={idx < 8}
+                                    seriesGroup={grp.isGroupedSeries ? grp : undefined}
+                                    actionAsSeriesGroup={grp.isGroupedSeries}
+                                    onSelectItem={handleTvSelectCard}
+                                    onToggleWatchedItem={onToggleWatched}
+                                    onToggleWatchlistItem={onToggleWatchlist}
+                                    onToggleFavoriteItem={onToggleFavorite}
+                                  />
                                 );
                               })}
                             </div>
-                            {(hasMore || catLimit > TV_GRID_PAGE_SIZE) && (
+                            {(hasMore || catLimit > TV_CATEGORY_PAGE_SIZE) && (
                               <div className="flex flex-wrap items-center gap-3 pt-2">
                                 {hasMore && (
                                   <button
                                     type="button"
-                                    onClick={() => expandSectionLimit(catKey, catLimit + TV_GRID_PAGE_SIZE)}
-                                    className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                                    onClick={() =>
+                                      expandCategoryLimit(catKey, catLimit + TV_CATEGORY_PAGE_SIZE)
+                                    }
+                                    className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
                                   >
-                                    Afficher +{Math.min(TV_GRID_PAGE_SIZE, bucket.groups.length - visibleGroups.length)} ({bucket.groups.length - visibleGroups.length} restants)
+                                    Afficher +{Math.min(TV_CATEGORY_PAGE_SIZE, bucket.groups.length - visibleGroups.length)} ({bucket.groups.length - visibleGroups.length} restants)
                                   </button>
                                 )}
-                                {catLimit > TV_GRID_PAGE_SIZE && (
+                                {catLimit > TV_CATEGORY_PAGE_SIZE && (
                                   <button
                                     type="button"
-                                    onClick={() => expandSectionLimit(catKey, TV_GRID_PAGE_SIZE)}
-                                    className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
+                                    onClick={() => expandCategoryLimit(catKey, TV_CATEGORY_PAGE_SIZE)}
+                                    className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
                                   >
-                                    Réduire (6)
+                                    Réduire ({TV_CATEGORY_PAGE_SIZE})
                                   </button>
                                 )}
                               </div>
@@ -3017,157 +3132,358 @@ export function TvReceiverScreen({
                     </section>
                   ))}
               </div>
-            ) : (
-              <div className="space-y-10">
-                {tvWatchlistItems.length > 0 && (() => {
-                  const watchlistLimit = getSectionLimit('watchlist');
-                  const visibleWatchlist = tvWatchlistItems.slice(0, watchlistLimit);
-                  const hasMoreWatchlist = tvWatchlistItems.length > visibleWatchlist.length;
-                  return (
-                  <section className="space-y-4">
-                    <h2 className="text-xl font-semibold flex items-center gap-2.5">
-                      <Bookmark className="w-5 h-5 text-[#FB923C]" />
-                      <span>À visionner prochainement</span>
+            ) : activeTvSelectedShelf ? (
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setTvSelectedShelf(null)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Retour à la bibliothèque</span>
+                  </button>
+                  <div className="flex items-baseline gap-2.5">
+                    <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#F4F5F7]">
+                      {activeTvSelectedShelf.title}
                     </h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                      {visibleWatchlist.map((entry) => {
-                        const item = entry.item;
-                        const wlTitle = entry.isGroupedSeries
-                          ? item.seriesName || item.title
-                          : item.title;
-                        const wlWatched = entry.isGroupedSeries
-                          ? isSeriesCardWatchedFast(item)
-                          : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                    <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
+                      {activeTvSelectedShelf.entries.length}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
+                  {activeTvSelectedShelf.entries.map((entry, idx) => {
+                    const { item, seriesGroup, seasonNumber, seasonEpisodeCount } = entry;
+                    const isSeasonEntry = Boolean(seasonNumber && seasonNumber > 0);
+                    const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
+                    const isSeriesAction = isGroupedSeries || isSeasonEntry;
+                    const isWatched = isSeasonEntry
+                      ? isSeriesSeasonWatchedFromLookup(
+                          seriesWatchLookup,
+                          item,
+                          seasonNumber!,
+                          progressMap
+                        )
+                      : isGroupedSeries
+                        ? isSeriesItemWatchedFromLookup(seriesWatchLookup, item, progressMap)
+                        : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+
+                    return (
+                      <MediaPosterCard
+                        key={`tv-shelf-full-${activeTvSelectedShelf.id}-${entry.key}`}
+                        item={item}
+                        fluidWidth
+                        inVault={false}
+                        savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                        durationSec={progressMap[item.id]?.durationSec || 0}
+                        isWatched={isWatched}
+                        inWatchlist={isMediaInCollectionLookup(
+                          watchlistLookup,
+                          item,
+                          isSeriesAction
+                        )}
+                        isFavorite={isMediaInCollectionLookup(
+                          favoritesLookup,
+                          item,
+                          isSeriesAction
+                        )}
+                        priority={idx < 8}
+                        seriesGroup={seriesGroup}
+                        actionAsSeriesGroup={isSeriesAction}
+                        seasonSpotlight={
+                          isSeasonEntry
+                            ? {
+                                seasonNumber: seasonNumber!,
+                                episodeCount: seasonEpisodeCount || 1,
+                              }
+                            : undefined
+                        }
+                        onSelectItem={handleTvSelectCard}
+                        onToggleWatchedItem={onToggleWatched}
+                        onToggleWatchlistItem={onToggleWatchlist}
+                        onToggleFavoriteItem={onToggleFavorite}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-7 sm:space-y-10">
+                {/* Continuer à écouter */}
+                {tvContinueWatchingItems.length > 0 && (
+                  <section className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-[17px] sm:text-xl font-bold tracking-tight text-[#F4F5F7] truncate">
+                        Continuer à écouter
+                        {activeProfile?.username || activeProfile?.linkedUsername || activeProfile?.name
+                          ? ` · ${activeProfile?.username || activeProfile?.linkedUsername || activeProfile?.name}`
+                          : ''}
+                      </h2>
+                    </div>
+
+                    <ProgressiveShelfRow
+                      items={tvContinueWatchingItems.slice(0, 140)}
+                      label="Continuer à écouter"
+                      getPreloadUrl={({ item }) =>
+                        getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
+                      }
+                      renderItem={({ item, entry }, idx) => {
+                        const dur = item.durationSec || entry.durationSec || 0;
+                        const pct =
+                          dur > 0
+                            ? Math.min(99, Math.max(4, Math.round((entry.positionSec / dur) * 100)))
+                            : 15;
+                        const coverSrc = item.posterUrl || item.backdropUrl;
+                        const episodeLabel = formatSeriesEpisodeLabel(item);
+                        const inWatchlist = isMediaInCollectionLookup(watchlistLookup, item, false);
+                        const isFav = isMediaInCollectionLookup(favoritesLookup, item, false);
+
                         return (
                           <div
-                            key={entry.key}
-                            className="playon-tv-card relative bg-[#11151E] border border-[#FB923C]/30 rounded-2xl overflow-hidden"
+                            key={`tv-continue-${item.id}`}
+                            className="group/card relative w-[calc((100%-1.25rem)/3)] sm:w-36 md:w-44 shrink-0 snap-start space-y-1.5"
                           >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTvDetail({
-                                  item,
-                                  seasonNumber: entry.isGroupedSeries ? item.seasonNumber || 1 : undefined,
-                                })
-                              }
-                              className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                            >
-                              <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                {item.backdropUrl || item.posterUrl ? (
+                            <div className="relative aspect-[2/3] w-full rounded-md sm:rounded-xl overflow-hidden bg-[#151923] border border-white/[0.06] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
+                              <button
+                                type="button"
+                                onClick={() => startLocalTvPlayback(item, false)}
+                                aria-label={`Reprendre ${item.title}`}
+                                className="block w-full h-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FB923C]"
+                              >
+                                {coverSrc ? (
                                   <img
-                                    src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
-                                    alt={wlTitle}
-                                    width={480}
-                                    height={270}
-                                    loading="eager"
-                                    decoding="async"
+                                    src={getFastCoverUrl(coverSrc, 'thumb')}
+                                    alt={item.title}
+                                    width={360}
+                                    height={540}
                                     referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover"
+                                    loading={idx < 5 ? 'eager' : 'lazy'}
+                                    decoding="async"
+                                    className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
                                   />
                                 ) : (
-                                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                    <Play className="w-10 h-10 text-[#FB923C]" />
+                                  <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                                    {item.mediaKind === 'audio' ? (
+                                      <Music className="w-8 h-8 text-[#FB923C]" />
+                                    ) : (
+                                      <Film className="w-8 h-8 text-[#FB923C]" />
+                                    )}
+                                    <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
+                                      {item.title}
+                                    </span>
                                   </div>
                                 )}
-                              </div>
-                              <div className="p-4 space-y-1">
-                                <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                  {wlTitle}
-                                </h3>
-                                <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                  {entry.isGroupedSeries
-                                    ? `Séries · ${entry.seasonCount} saison(s) · ${entry.episodeCount} ép.`
-                                    : [
-                                        item.category,
-                                        item.year ? String(item.year) : '',
-                                        item.resolution,
-                                        formatDuration(item.durationSec),
-                                      ]
-                                        .filter(Boolean)
-                                        .join(' · ')}
-                                </p>
-                              </div>
+
+                                <div className="pointer-events-none hidden sm:flex absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity items-center justify-center">
+                                  <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
+                                    <Play className="w-5 h-5 fill-current ml-0.5" />
+                                  </span>
+                                </div>
+
+                                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/60">
+                                  <div className="h-full w-full bg-white/20">
+                                    <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
+                                  </div>
+                                </div>
+                              </button>
+
+                              {onToggleWatchlist && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onToggleWatchlist(item, false);
+                                  }}
+                                  aria-label={
+                                    inWatchlist
+                                      ? `Retirer ${item.title} de À visionner prochainement`
+                                      : `Ajouter ${item.title} à visionner prochainement`
+                                  }
+                                  className={`absolute top-1.5 left-1.5 z-10 w-7 h-7 rounded-md flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
+                                    inWatchlist
+                                      ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
+                                      : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
+                                  }`}
+                                >
+                                  {inWatchlist ? (
+                                    <Bookmark className="w-3.5 h-3.5 fill-current" />
+                                  ) : (
+                                    <Plus className="w-4 h-4 stroke-[2.5]" />
+                                  )}
+                                </button>
+                              )}
+
+                              {onToggleWatched && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onToggleWatched(item, false, true);
+                                  }}
+                                  aria-label={`Non vu : marquer ${item.title} comme vu`}
+                                  title="Non vu · cliquer pour marquer comme vu"
+                                  className="inline-flex absolute top-1.5 right-1.5 z-20 w-8 h-8 rounded-full items-center justify-center bg-[#090B10]/85 border-2 border-white/80 text-white hover:bg-[#22C55E] hover:border-white transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 active:scale-95 cursor-pointer"
+                                >
+                                  <Eye className="w-4 h-4 stroke-[2.5]" />
+                                </button>
+                              )}
+
+                              {onToggleFavorite && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onToggleFavorite(item, false);
+                                  }}
+                                  aria-label={
+                                    isFav
+                                      ? `Retirer ${item.title} des Favoris`
+                                      : `Ajouter ${item.title} aux Favoris`
+                                  }
+                                  className={`absolute bottom-2 right-1.5 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
+                                    isFav
+                                      ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
+                                      : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB7185] hover:text-[#FB7185]'
+                                  }`}
+                                >
+                                  <FavoriteHeartIcon active={isFav} className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => startLocalTvPlayback(item, false)}
+                              className="w-full text-left px-0.5 space-y-0.5 cursor-pointer focus-visible:outline-none"
+                            >
+                              <p className="text-[13px] sm:text-sm font-medium sm:font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors leading-tight">
+                                {item.title}
+                              </p>
+                              <p className="text-[11px] sm:text-xs text-[#9AA3B2] tabular-nums truncate leading-tight">
+                                {episodeLabel || formatDuration(entry.positionSec)}
+                              </p>
                             </button>
-                            {onToggleWatchlist && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onToggleWatchlist(item, entry.isGroupedSeries);
-                                }}
-                                aria-label={`Retirer ${wlTitle} de À visionner prochainement`}
-                                className="absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center bg-[#FB923C] border border-[#FDE047]/60 text-[#090B10] focus:ring-2 focus:ring-white focus:outline-none cursor-pointer"
-                              >
-                                <Bookmark className="w-4 h-4 fill-current" />
-                              </button>
-                            )}
-                            {onToggleWatched && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onToggleWatched(item, entry.isGroupedSeries);
-                                }}
-                                aria-label={
-                                  wlWatched
-                                    ? `Vu : marquer ${wlTitle} comme non vu`
-                                    : `Non vu : marquer ${wlTitle} comme vu`
-                                }
-                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                  wlWatched
-                                    ? 'bg-[#22C55E] border-white text-white'
-                                    : 'bg-[#EF4444] border-white text-white'
-                                }`}
-                              >
-                                {wlWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                              </button>
-                            )}
                           </div>
                         );
-                      })}
-                    </div>
-                    {(hasMoreWatchlist || watchlistLimit > TV_GRID_PAGE_SIZE) && (
-                      <div className="flex flex-wrap items-center gap-3 pt-2">
-                        {hasMoreWatchlist && (
-                          <button
-                            type="button"
-                            onClick={() => expandSectionLimit('watchlist', watchlistLimit + TV_GRID_PAGE_SIZE)}
-                            className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvWatchlistItems.length - visibleWatchlist.length)} ({tvWatchlistItems.length - visibleWatchlist.length} restants)
-                          </button>
-                        )}
-                        {watchlistLimit > TV_GRID_PAGE_SIZE && (
-                          <button
-                            type="button"
-                            onClick={() => expandSectionLimit('watchlist', TV_GRID_PAGE_SIZE)}
-                            className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            Réduire (6)
-                          </button>
-                        )}
-                      </div>
-                    )}
+                      }}
+                    />
                   </section>
-                  );
-                })()}
+                )}
 
-                <section className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h2 className="text-xl font-semibold flex items-center gap-2">
-                      <Sparkles className="w-5 h-5 text-[#FB923C]" />
-                      <span>Films à l’affiche</span>
-                    </h2>
+                {/* Favoris */}
+                {tvFavoriteItems.length > 0 && (
+                  <section className="space-y-3 rounded-2xl border border-[#FB7185]/20 bg-gradient-to-br from-[#1C141D] via-[#11151E] to-[#0C1018] p-3.5 sm:p-5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#FB7185]/35 bg-[#FB7185]/15 text-[#FB7185]">
+                        <FavoriteHeartIcon active={true} className="w-4 h-4" />
+                      </span>
+                      <h2 className="text-[17px] sm:text-xl font-bold tracking-tight text-[#F4F5F7] truncate">
+                        Favoris
+                        {activeProfile?.username || activeProfile?.linkedUsername || activeProfile?.name
+                          ? ` · ${activeProfile?.username || activeProfile?.linkedUsername || activeProfile?.name}`
+                          : ''}
+                      </h2>
+                    </div>
+
+                    <ProgressiveShelfRow
+                      items={tvFavoriteItems}
+                      label="Favoris"
+                      getPreloadUrl={({ item }) =>
+                        getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
+                      }
+                      renderItem={({ key, item, seriesGroup, isWatched }, idx) => (
+                        <MediaPosterCard
+                          key={key}
+                          item={item}
+                          inVault={false}
+                          savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                          durationSec={progressMap[item.id]?.durationSec || 0}
+                          isWatched={isWatched}
+                          inWatchlist={isMediaInCollectionLookup(
+                            watchlistLookup,
+                            item,
+                            Boolean(seriesGroup?.isGroupedSeries)
+                          )}
+                          isFavorite={true}
+                          priority={idx < 5}
+                          seriesGroup={seriesGroup}
+                          actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
+                          onSelectItem={handleTvSelectCard}
+                          onToggleWatchedItem={onToggleWatched}
+                          onToggleWatchlistItem={onToggleWatchlist}
+                          onToggleFavoriteItem={onToggleFavorite}
+                        />
+                      )}
+                    />
+                  </section>
+                )}
+
+                {/* À visionner prochainement */}
+                {tvWatchlistItems.length > 0 && (
+                  <section className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-[17px] sm:text-xl font-bold tracking-tight text-[#F4F5F7] truncate">
+                        À visionner prochainement
+                        {activeProfile?.username || activeProfile?.linkedUsername || activeProfile?.name
+                          ? ` · ${activeProfile?.username || activeProfile?.linkedUsername || activeProfile?.name}`
+                          : ''}
+                      </h2>
+                    </div>
+
+                    <ProgressiveShelfRow
+                      items={tvWatchlistItems}
+                      label="À visionner prochainement"
+                      getPreloadUrl={({ item }) =>
+                        getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
+                      }
+                      renderItem={({ key, item, seriesGroup, isWatched }, idx) => (
+                        <MediaPosterCard
+                          key={key}
+                          item={item}
+                          inVault={false}
+                          savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                          durationSec={progressMap[item.id]?.durationSec || 0}
+                          isWatched={isWatched}
+                          inWatchlist={true}
+                          isFavorite={isMediaInCollectionLookup(
+                            favoritesLookup,
+                            item,
+                            Boolean(seriesGroup?.isGroupedSeries)
+                          )}
+                          priority={idx < 5}
+                          seriesGroup={seriesGroup}
+                          actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
+                          onSelectItem={handleTvSelectCard}
+                          onToggleWatchedItem={onToggleWatched}
+                          onToggleWatchlistItem={onToggleWatchlist}
+                          onToggleFavoriteItem={onToggleFavorite}
+                        />
+                      )}
+                    />
+                  </section>
+                )}
+
+                {/* Films à l'affiche (avec le carré orangé comme en mode standard) */}
+                <section className="playon-shelf-section relative space-y-4 overflow-hidden rounded-3xl border border-[#FB923C]/30 bg-gradient-to-br from-[#FB923C]/[0.16] via-[#261810]/85 to-[#0C1018] p-3.5 shadow-lg shadow-black/25 sm:space-y-5 sm:p-5">
+                  <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/20 blur-3xl" />
+
+                  <div className="relative flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Sparkles className="h-4 w-4 shrink-0 text-[#FDBA74]" />
+                      <h2 className="truncate text-lg sm:text-2xl font-bold tracking-tight text-[#F4F5F7]">
+                        Films à l’affiche
+                      </h2>
+                    </div>
                     {tvFeatured.totalEligible > 1 && (
                       <button
                         type="button"
                         onClick={() => {
-                          expandSectionLimit('featured', TV_GRID_PAGE_SIZE);
                           if (onReshuffleFeatured) onReshuffleFeatured();
                           else setLocalTvShuffleSeed(createRandomShuffleSeed());
                         }}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28]/90 border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
                       >
                         <Shuffle className="w-4 h-4 text-[#FB923C]" />
                         <span>Mélanger</span>
@@ -3175,306 +3491,66 @@ export function TvReceiverScreen({
                     )}
                   </div>
 
-                  {tvFeatured.items.length > 0 ? (() => {
-                    const featuredLimit = getSectionLimit('featured');
-                    const visibleFeatured = tvFeatured.items.slice(0, featuredLimit);
-                    const hasMoreFeatured = tvFeatured.items.length > visibleFeatured.length;
-                    return (
-                    <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                      {visibleFeatured.map((item) => {
-                        const featWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
-                        return (
-                          <div
+                  <div className="relative">
+                    {tvFeatured.items.length > 0 ? (
+                      <ProgressiveShelfRow
+                        items={tvFeatured.items}
+                        label="Films à l’affiche"
+                        getPreloadUrl={(item) =>
+                          getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')
+                        }
+                        renderItem={(item, idx) => (
+                          <MediaPosterCard
                             key={`tv-feat-${item.id}`}
-                            className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTvDetail({
-                                  item,
-                                  seasonNumber: isSeriesMediaItem(item)
-                                    ? item.seasonNumber || 1
-                                    : undefined,
-                                })
-                              }
-                              className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                            >
-                              <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                {item.backdropUrl || item.posterUrl ? (
-                                  <img
-                                    src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
-                                    alt={item.title}
-                                    width={480}
-                                    height={270}
-                                    loading="eager"
-                                    decoding="async"
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                    <Play className="w-10 h-10 text-[#FB923C]" />
-                                  </div>
-                                )}
-                              </div>
-                              <div className="p-4 space-y-1">
-                                <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                  {item.title}
-                                </h3>
-                                <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                  {[
-                                    item.category,
-                                    item.year ? String(item.year) : '',
-                                    item.resolution,
-                                    formatDuration(item.durationSec),
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ')}
-                                </p>
-                              </div>
-                            </button>
-                            {onToggleWatchlist && (() => {
-                              const isSeriesItem = isSeriesMediaItem(item);
-                              const inWl = isMediaInWatchlist(watchlist, item, isSeriesItem);
-                              return (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleWatchlist(item, isSeriesItem);
-                                  }}
-                                  aria-label={
-                                    inWl
-                                      ? `Retirer ${item.title} de À visionner prochainement`
-                                      : `Ajouter ${item.title} à visionner prochainement`
-                                  }
-                                  className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                    inWl
-                                      ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
-                                      : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
-                                  }`}
-                                >
-                                  {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
-                                </button>
-                              );
-                            })()}
-                            {onToggleWatched ? (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onToggleWatched(item, isSeriesMediaItem(item));
-                                }}
-                                aria-label={
-                                  featWatched
-                                    ? `Vu : marquer ${item.title} comme non vu`
-                                    : `Non vu : marquer ${item.title} comme vu`
-                                }
-                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                  featWatched
-                                    ? 'bg-[#22C55E] border-white text-white'
-                                    : 'bg-[#EF4444] border-white text-white'
-                                }`}
-                              >
-                                {featWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                              </button>
-                            ) : (
-                              <span
-                                className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
-                                  featWatched
-                                    ? 'bg-[#22C55E] border-white text-white'
-                                    : 'bg-[#EF4444] border-white text-white'
-                                }`}
-                              >
-                                {featWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                              </span>
+                            item={item}
+                            inVault={false}
+                            savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                            durationSec={progressMap[item.id]?.durationSec || 0}
+                            isWatched={isWatchEntryCompleted(progressMap[item.id], item.durationSec)}
+                            inWatchlist={isMediaInCollectionLookup(
+                              watchlistLookup,
+                              item,
+                              isSeriesMediaItem(item)
                             )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {(hasMoreFeatured || featuredLimit > TV_GRID_PAGE_SIZE) && (
-                      <div className="flex flex-wrap items-center gap-3 pt-2">
-                        {hasMoreFeatured && (
-                          <button
-                            type="button"
-                            onClick={() => expandSectionLimit('featured', featuredLimit + TV_GRID_PAGE_SIZE)}
-                            className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvFeatured.items.length - visibleFeatured.length)} ({tvFeatured.items.length - visibleFeatured.length} restants)
-                          </button>
+                            isFavorite={isMediaInCollectionLookup(
+                              favoritesLookup,
+                              item,
+                              isSeriesMediaItem(item)
+                            )}
+                            priority={idx < 5}
+                            featured
+                            onSelectItem={handleTvSelectCard}
+                            onToggleWatchedItem={onToggleWatched}
+                            onToggleWatchlistItem={onToggleWatchlist}
+                            onToggleFavoriteItem={onToggleFavorite}
+                          />
                         )}
-                        {featuredLimit > TV_GRID_PAGE_SIZE && (
-                          <button
-                            type="button"
-                            onClick={() => expandSectionLimit('featured', TV_GRID_PAGE_SIZE)}
-                            className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            Réduire (6)
-                          </button>
-                        )}
+                      />
+                    ) : (
+                      <div className="rounded-2xl bg-[#11151E]/80 border border-white/10 px-6 py-5 text-sm text-[#9AA3B2]">
+                        Aucun film sorti en {new Date().getFullYear()} sur les 3 dernières semaines pour le moment.
                       </div>
                     )}
-                    </>
-                    );
-                  })() : (
-                    <div className="rounded-2xl bg-[#11151E] border border-white/10 px-6 py-5 text-sm text-[#9AA3B2]">
-                      Aucun film sorti en {new Date().getFullYear()} sur les 3 dernières semaines pour le moment.
-                    </div>
-                  )}
+                  </div>
                 </section>
 
-                {/* Jour du Souvenir (Nov 1 – Nov 14), Halloween (Oct 1 – Nov 1), Saint-Valentin (Feb 1 – Feb 20), Temps des Fêtes (Dec 1 – Jan 31), Nouveautés Films, Nouveautés Séries & Nouvelles saisons ajoutées */}
-                {tvRecentShelves.map((shelf) => {
-                  const recentKey = `recent:${shelf.id}`;
-                  const recentLimit = getSectionLimit(recentKey);
-                  const visibleEntries = shelf.entries.slice(0, recentLimit);
-                  const hasMoreRecent = shelf.entries.length > visibleEntries.length;
-                  const canCollapseRecent = recentLimit > TV_GRID_PAGE_SIZE;
+                {/* Bibliothèque complète : dossiers de sources sans sous-dossiers, identique au mode standard */}
+                {visibleTvLibraryShelves.map((shelf, shelfIdx) => {
+                  const isFeaturedShelf =
+                    shelf.filterKind === 'recent-films' ||
+                    shelf.filterKind === 'recent-series' ||
+                    shelf.filterKind === 'recent-seasons';
                   const isHolidayShelf = shelf.filterKind === 'holiday';
                   const isRemembranceShelf = shelf.filterKind === 'remembrance';
                   const isValentineShelf = shelf.filterKind === 'valentine';
                   const isHalloweenShelf = shelf.filterKind === 'halloween';
-                  const isSeasonalShelf =
-                    isHolidayShelf || isRemembranceShelf || isValentineShelf || isHalloweenShelf;
-                  const isSeasonShelf = shelf.filterKind === 'recent-seasons';
-                  const isSeriesShelf = shelf.filterKind === 'recent-series' || isSeasonShelf;
-                  const tvGridContent = (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                        {visibleEntries.map((entry) => {
-                          const item = entry.item;
-                          const sTitle = isSeriesShelf ? item.seriesName || item.title : item.title;
-                          const targetSeason = entry.seasonNumber ?? (isSeriesShelf ? item.seasonNumber || 1 : undefined);
-                          const cardWatched = isSeasonShelf && entry.seasonNumber
-                            ? isSeasonCardWatchedFast(item, entry.seasonNumber)
-                            : isSeriesShelf
-                              ? isSeriesCardWatchedFast(item)
-                              : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
-                          const subtitleParts = isSeasonShelf && entry.seasonNumber
-                            ? [
-                                item.year ? String(item.year) : '',
-                                `Saison ${entry.seasonNumber}`,
-                                `${entry.seasonEpisodeCount || 1} ép.`,
-                              ].filter(Boolean)
-                            : entry.seriesGroup?.isGroupedSeries
-                              ? [
-                                  item.year ? String(item.year) : '',
-                                  entry.seriesGroup.seasonCount > 1
-                                    ? `${entry.seriesGroup.seasonCount} saisons`
-                                    : `${entry.seriesGroup.episodeCount} ép.`,
-                                ].filter(Boolean)
-                              : [
-                                  item.year ? String(item.year) : '',
-                                  item.resolution,
-                                  formatDuration(item.durationSec),
-                                ].filter(Boolean);
 
-                          return (
-                            <div
-                              key={`tv-rec-${shelf.id}-${entry.key}`}
-                              className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setTvDetail({
-                                    item,
-                                    seasonNumber: targetSeason,
-                                  })
-                                }
-                                className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                              >
-                                <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                  {item.backdropUrl || item.posterUrl ? (
-                                    <img
-                                      src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
-                                      alt={sTitle}
-                                      width={480}
-                                      height={270}
-                                      loading="eager"
-                                      decoding="async"
-                                      referrerPolicy="no-referrer"
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                      <Play className="w-10 h-10 text-[#FB923C]" />
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="p-4 space-y-1">
-                                  <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                    {sTitle}
-                                  </h3>
-                                  <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                    {subtitleParts.join(' · ')}
-                                  </p>
-                                </div>
-                              </button>
-                              {onToggleWatchlist && (() => {
-                                const inWl = isMediaInWatchlist(watchlist, item, isSeriesShelf);
-                                return (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onToggleWatchlist(item, isSeriesShelf);
-                                    }}
-                                    aria-label={
-                                      inWl
-                                        ? `Retirer ${sTitle} de À visionner prochainement`
-                                        : `Ajouter ${sTitle} à visionner prochainement`
-                                    }
-                                    className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                      inWl
-                                        ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
-                                        : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
-                                    }`}
-                                  >
-                                    {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
-                                  </button>
-                                );
-                              })()}
-                              {onToggleWatched ? (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleWatched(item, isSeriesShelf);
-                                  }}
-                                  aria-label={
-                                    cardWatched
-                                      ? `Vu : marquer ${sTitle} comme non vu`
-                                      : `Non vu : marquer ${sTitle} comme vu`
-                                  }
-                                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                    cardWatched
-                                      ? 'bg-[#22C55E] border-white text-white'
-                                      : 'bg-[#EF4444] border-white text-white'
-                                  }`}
-                                >
-                                  {cardWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                                </button>
-                              ) : (
-                                <span
-                                  className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
-                                    cardWatched
-                                      ? 'bg-[#22C55E] border-white text-white'
-                                      : 'bg-[#EF4444] border-white text-white'
-                                  }`}
-                                >
-                                  {cardWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })}
-                    </div>
-                  );
-
-                  if (isSeasonalShelf) {
+                  if (
+                    isHolidayShelf ||
+                    isRemembranceShelf ||
+                    isValentineShelf ||
+                    isHalloweenShelf
+                  ) {
                     const seasonalKind = isRemembranceShelf
                       ? 'remembrance'
                       : isValentineShelf
@@ -3484,378 +3560,162 @@ export function TvReceiverScreen({
                           : 'holiday';
                     return (
                       <SeasonalShelfSection
-                        key={`tv-recent-${shelf.id}`}
+                        key={`tv-shelf-${shelf.id}`}
                         kind={seasonalKind}
                         title={shelf.title}
                         variant="tv"
-                        actionLabel={
-                          hasMoreRecent
-                            ? `Afficher +${Math.min(TV_GRID_PAGE_SIZE, shelf.entries.length - visibleEntries.length)}`
-                            : 'Réduire (6)'
-                        }
-                        onAction={
-                          hasMoreRecent
-                            ? () => expandSectionLimit(recentKey, recentLimit + TV_GRID_PAGE_SIZE)
-                            : canCollapseRecent
-                              ? () => expandSectionLimit(recentKey, TV_GRID_PAGE_SIZE)
-                              : undefined
-                        }
+                        actionLabel="Tout voir"
+                        onAction={() => setTvSelectedShelf(shelf)}
                       >
-                        {tvGridContent}
+                        <ProgressiveShelfRow
+                          items={shelf.entries.slice(0, 160)}
+                          label={shelf.title}
+                          getPreloadUrl={(entry) =>
+                            getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
+                          }
+                          renderItem={(entry, idx) => {
+                            const { item } = entry;
+                            const isWatched = isWatchEntryCompleted(
+                              progressMap[item.id],
+                              item.durationSec
+                            );
+                            return (
+                              <MediaPosterCard
+                                key={`tv-shelf-${shelf.id}-${entry.key}`}
+                                item={item}
+                                inVault={false}
+                                savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                                durationSec={progressMap[item.id]?.durationSec || 0}
+                                isWatched={isWatched}
+                                inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, false)}
+                                isFavorite={isMediaInCollectionLookup(favoritesLookup, item, false)}
+                                priority={shelfIdx === 0 && idx < 5}
+                                featured
+                                onSelectItem={handleTvSelectCard}
+                                onToggleWatchedItem={onToggleWatched}
+                                onToggleWatchlistItem={onToggleWatchlist}
+                                onToggleFavoriteItem={onToggleFavorite}
+                              />
+                            );
+                          }}
+                        />
                       </SeasonalShelfSection>
                     );
                   }
 
                   return (
                     <section
-                      key={`tv-recent-${shelf.id}`}
-                      className="rounded-3xl border border-[#FB923C]/15 bg-gradient-to-br from-[#1B1720] via-[#11151E] to-[#0C1018] p-4 sm:p-5 space-y-4"
+                      key={`tv-shelf-${shelf.id}`}
+                      className={
+                        isFeaturedShelf
+                          ? 'playon-shelf-section relative space-y-4 overflow-hidden rounded-3xl border border-[#FB923C]/30 bg-gradient-to-br from-[#FB923C]/[0.16] via-[#261810]/85 to-[#0C1018] p-3.5 shadow-lg shadow-black/25 sm:space-y-5 sm:p-5'
+                          : 'playon-shelf-section space-y-3'
+                      }
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <Sparkles className="w-5 h-5 shrink-0 text-[#FDBA74]" />
-                          <h2 className="text-xl font-bold text-[#F4F5F7] truncate">{shelf.title}</h2>
-                          <span className="shrink-0 rounded-full border border-[#FB923C]/30 bg-[#FB923C]/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.16em] text-[#FDBA74]">
-                            Récent
-                          </span>
-                        </div>
-                        {(hasMoreRecent || canCollapseRecent) && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            {hasMoreRecent && (
-                              <button
-                                type="button"
-                                onClick={() => expandSectionLimit(recentKey, recentLimit + TV_GRID_PAGE_SIZE)}
-                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-semibold text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                      {isFeaturedShelf && (
+                        <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/20 blur-3xl" />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setTvSelectedShelf(shelf)}
+                        className="relative w-full text-left group/header cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB923C] rounded-xl block"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="min-w-0">
+                            <span className="flex items-center gap-2">
+                              {isFeaturedShelf && (
+                                <Sparkles className="h-4 w-4 shrink-0 text-[#FDBA74]" />
+                              )}
+                              <span
+                                className={`truncate font-bold tracking-tight text-[#F4F5F7] transition-colors group-hover/header:text-[#FB923C] ${
+                                  isFeaturedShelf ? 'text-lg sm:text-2xl' : 'text-[17px] sm:text-xl'
+                                }`}
                               >
-                                <span>
-                                  Afficher +{Math.min(TV_GRID_PAGE_SIZE, shelf.entries.length - visibleEntries.length)} ({shelf.entries.length - visibleEntries.length} restants)
+                                {shelf.title}
+                              </span>
+                              {isFeaturedShelf && (
+                                <span className="shrink-0 rounded-full border border-[#FB923C]/30 bg-[#FB923C]/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.16em] text-[#FDBA74]">
+                                  Récent
                                 </span>
-                              </button>
-                            )}
-                            {canCollapseRecent && (
-                              <button
-                                type="button"
-                                onClick={() => expandSectionLimit(recentKey, TV_GRID_PAGE_SIZE)}
-                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-                              >
-                                <span>Réduire (6)</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
+                              )}
+                            </span>
+                          </span>
+                          <ChevronRight className="w-5 h-5 text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors shrink-0" />
+                        </div>
+                      </button>
+
+                      <div className="relative">
+                        <ProgressiveShelfRow
+                          items={shelf.entries.slice(0, isFeaturedShelf ? RECENT_SHELF_LIMIT : 140)}
+                          label={shelf.title}
+                          getPreloadUrl={(entry) =>
+                            getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
+                          }
+                          renderItem={(entry, idx) => {
+                            const { item, seriesGroup, seasonNumber, seasonEpisodeCount } = entry;
+                            const isSeasonEntry = Boolean(seasonNumber && seasonNumber > 0);
+                            const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
+                            const isSeriesAction = isGroupedSeries || isSeasonEntry;
+                            const isWatched = isSeasonEntry
+                              ? isSeriesSeasonWatchedFromLookup(
+                                  seriesWatchLookup,
+                                  item,
+                                  seasonNumber!,
+                                  progressMap
+                                )
+                              : isGroupedSeries
+                                ? isSeriesItemWatchedFromLookup(seriesWatchLookup, item, progressMap)
+                                : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+
+                            return (
+                              <MediaPosterCard
+                                key={`tv-shelf-${shelf.id}-${entry.key}`}
+                                item={item}
+                                inVault={false}
+                                savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                                durationSec={progressMap[item.id]?.durationSec || 0}
+                                isWatched={isWatched}
+                                inWatchlist={isMediaInCollectionLookup(
+                                  watchlistLookup,
+                                  item,
+                                  isSeriesAction
+                                )}
+                                isFavorite={isMediaInCollectionLookup(
+                                  favoritesLookup,
+                                  item,
+                                  isSeriesAction
+                                )}
+                                priority={shelfIdx === 0 && idx < 5}
+                                featured={isFeaturedShelf}
+                                seriesGroup={seriesGroup}
+                                actionAsSeriesGroup={isSeriesAction}
+                                seasonSpotlight={
+                                  isSeasonEntry
+                                    ? {
+                                        seasonNumber: seasonNumber!,
+                                        episodeCount: seasonEpisodeCount || 1,
+                                      }
+                                    : undefined
+                                }
+                                onSelectItem={handleTvSelectCard}
+                                onToggleWatchedItem={onToggleWatched}
+                                onToggleWatchlistItem={onToggleWatchlist}
+                                onToggleFavoriteItem={onToggleFavorite}
+                              />
+                            );
+                          }}
+                        />
                       </div>
-                      {tvGridContent}
                     </section>
                   );
                 })}
 
-                {/* Unified Non-Series Library (all non-series categories grouped in 1 section) */}
-                {tvNonSeriesItems.length > 0 && (() => {
-                  const nonSeriesLimit = getSectionLimit('non-series');
-                  const visibleMovies = tvNonSeriesItems.slice(0, nonSeriesLimit);
-                  const hasMoreMovies = tvNonSeriesItems.length > visibleMovies.length;
-                  return (
-                    <section className="space-y-4">
-                      <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
-                        <span>Films &amp; Médias</span>
-                        <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                          {tvNonSeriesItems.length}
-                        </span>
-                      </h2>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                        {visibleMovies.map((item) => {
-                          const libWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
-                          return (
-                            <div
-                              key={`tv-lib-${item.id}`}
-                              className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setTvDetail({
-                                    item,
-                                    seasonNumber: undefined,
-                                  })
-                                }
-                                className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                              >
-                                <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                  {item.backdropUrl || item.posterUrl ? (
-                                    <img
-                                      src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
-                                      alt={item.title}
-                                      width={480}
-                                      height={270}
-                                      loading="eager"
-                                      decoding="async"
-                                      referrerPolicy="no-referrer"
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                      <Play className="w-10 h-10 text-[#FB923C]" />
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="p-4 space-y-1">
-                                  <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                    {item.title}
-                                  </h3>
-                                  <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                    {[
-                                      isAdmin ? item.sourceLabel || '' : '',
-                                      item.category,
-                                      item.year ? String(item.year) : '',
-                                      item.resolution,
-                                      formatDuration(item.durationSec),
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' · ')}
-                                  </p>
-                                </div>
-                              </button>
-                              {onToggleWatchlist && (() => {
-                                const inWl = isMediaInWatchlist(watchlist, item, false);
-                                return (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onToggleWatchlist(item, false);
-                                    }}
-                                    aria-label={
-                                      inWl
-                                        ? `Retirer ${item.title} de À visionner prochainement`
-                                        : `Ajouter ${item.title} à visionner prochainement`
-                                    }
-                                    className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                      inWl
-                                        ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
-                                        : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
-                                    }`}
-                                  >
-                                    {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
-                                  </button>
-                                );
-                              })()}
-                              {onToggleWatched ? (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleWatched(item, false);
-                                  }}
-                                  aria-label={
-                                    libWatched
-                                      ? `Vu : marquer ${item.title} comme non vu`
-                                      : `Non vu : marquer ${item.title} comme vu`
-                                  }
-                                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                    libWatched
-                                      ? 'bg-[#22C55E] border-white text-white'
-                                      : 'bg-[#EF4444] border-white text-white'
-                                  }`}
-                                >
-                                  {libWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                                </button>
-                              ) : (
-                                <span
-                                  className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
-                                    libWatched
-                                      ? 'bg-[#22C55E] border-white text-white'
-                                      : 'bg-[#EF4444] border-white text-white'
-                                  }`}
-                                >
-                                  {libWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                      {(hasMoreMovies || nonSeriesLimit > TV_GRID_PAGE_SIZE) && (
-                        <div className="flex flex-wrap items-center gap-3 pt-2">
-                          {hasMoreMovies && (
-                            <button
-                              type="button"
-                              onClick={() => expandSectionLimit('non-series', nonSeriesLimit + TV_GRID_PAGE_SIZE)}
-                              className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                            >
-                              Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvNonSeriesItems.length - visibleMovies.length)} ({tvNonSeriesItems.length - visibleMovies.length} restants)
-                            </button>
-                          )}
-                          {nonSeriesLimit > TV_GRID_PAGE_SIZE && (
-                            <button
-                              type="button"
-                              onClick={() => expandSectionLimit('non-series', TV_GRID_PAGE_SIZE)}
-                              className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                            >
-                              Réduire (6)
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </section>
-                  );
-                })()}
-
-                {/* Standalone Series Section */}
-                {tvSeriesGroups.length > 0 && (() => {
-                  const seriesLimit = getSectionLimit('series');
-                  const visibleSeries = tvSeriesGroups.slice(0, seriesLimit);
-                  const hasMoreSeries = tvSeriesGroups.length > visibleSeries.length;
-                  return (
-                    <section className="space-y-4">
-                      <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
-                        <Tv className="w-5 h-5 text-[#FB923C] self-center" />
-                        <span>Séries</span>
-                        <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                          {tvSeriesGroups.length}
-                        </span>
-                      </h2>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                        {visibleSeries.map((grp) => {
-                          const item = grp.item;
-                          const sWatched = isSeriesCardWatchedFast(item);
-                          const sTitle = item.seriesName || item.title;
-                          return (
-                            <div
-                              key={`tv-series-${item.id}`}
-                              className="playon-tv-card relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden"
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setTvDetail({
-                                    item,
-                                    seasonNumber: item.seasonNumber || 1,
-                                  })
-                                }
-                                className="block w-full text-left focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                              >
-                                <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                  {item.backdropUrl || item.posterUrl ? (
-                                    <img
-                                      src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
-                                      alt={sTitle}
-                                      width={480}
-                                      height={270}
-                                      loading="eager"
-                                      decoding="async"
-                                      referrerPolicy="no-referrer"
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                      <Tv className="w-10 h-10 text-[#FB923C]" />
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="p-4 space-y-1">
-                                  <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                    {sTitle}
-                                  </h3>
-                                  <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                    {[
-                                      'Séries',
-                                      `${grp.seasonCount || 1} saison(s)`,
-                                      `${grp.episodeCount} ép.`,
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' · ')}
-                                  </p>
-                                </div>
-                              </button>
-                              {onToggleWatchlist && (() => {
-                                const inWl = isMediaInWatchlist(watchlist, item, true);
-                                return (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onToggleWatchlist(item, true);
-                                    }}
-                                    aria-label={
-                                      inWl
-                                        ? `Retirer ${sTitle} de À visionner prochainement`
-                                        : `Ajouter ${sTitle} à visionner prochainement`
-                                    }
-                                    className={`absolute top-2 left-2 z-20 w-8 h-8 rounded-lg inline-flex items-center justify-center border focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                      inWl
-                                        ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10]'
-                                        : 'bg-[#090B10]/90 border-white/25 text-[#F4F5F7]'
-                                    }`}
-                                  >
-                                    {inWl ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
-                                  </button>
-                                );
-                              })()}
-                              {onToggleWatched ? (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleWatched(item, true);
-                                  }}
-                                  aria-label={
-                                    sWatched
-                                      ? `Vu : marquer la série ${sTitle} comme non vue`
-                                      : `Non vu : marquer la série ${sTitle} comme vue`
-                                  }
-                                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                                    sWatched
-                                      ? 'bg-[#22C55E] border-white text-white'
-                                      : 'bg-[#EF4444] border-white text-white'
-                                  }`}
-                                >
-                                  {sWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                                </button>
-                              ) : (
-                                <span
-                                  className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
-                                    sWatched
-                                      ? 'bg-[#22C55E] border-white text-white'
-                                      : 'bg-[#EF4444] border-white text-white'
-                                  }`}
-                                >
-                                  {sWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                      {(hasMoreSeries || seriesLimit > TV_GRID_PAGE_SIZE) && (
-                        <div className="flex flex-wrap items-center gap-3 pt-2">
-                          {hasMoreSeries && (
-                            <button
-                              type="button"
-                              onClick={() => expandSectionLimit('series', seriesLimit + TV_GRID_PAGE_SIZE)}
-                              className="px-5 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-semibold text-[#FDBA74] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                            >
-                              Afficher +{Math.min(TV_GRID_PAGE_SIZE, tvSeriesGroups.length - visibleSeries.length)} ({tvSeriesGroups.length - visibleSeries.length} restants)
-                            </button>
-                          )}
-                          {seriesLimit > TV_GRID_PAGE_SIZE && (
-                            <button
-                              type="button"
-                              onClick={() => expandSectionLimit('series', TV_GRID_PAGE_SIZE)}
-                              className="px-4 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#9AA3B2] focus:ring-2 focus:ring-[#FB923C] focus:outline-none cursor-pointer"
-                            >
-                              Réduire (6)
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </section>
-                  );
-                })()}
+                {visibleTvShelfCount < tvLibraryShelves.length && (
+                  <div ref={tvShelfLoadSentinelRef} aria-hidden="true" className="h-4 w-full" />
+                )}
               </div>
             )}
           </div>
-        )}
-        </>
         )}
       </div>
     </div>

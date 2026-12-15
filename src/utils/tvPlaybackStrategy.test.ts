@@ -348,5 +348,14 @@ describe('Fire TV playback strategy', () => {
       }),
       false
     );
+    assert.equal(
+      isPrematurePlaybackStop({
+        positionSec: 42,
+        durationSec: 0,
+        isUserStopping: false,
+        isLiveTranscode: true,
+      }),
+      true
+    );
   });
 });

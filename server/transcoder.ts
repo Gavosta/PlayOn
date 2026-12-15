@@ -1246,16 +1246,16 @@ export function streamTranscodedMedia(
       ...audioArgs,
       '-avoid_negative_ts',
       'make_zero',
-      '-max_interleave_delta',
-      '0',
       '-max_muxing_queue_size',
-      '512',
+      '1024',
       '-flush_packets',
       '1',
       '-f',
       'mp4',
       '-frag_duration',
       '1000000',
+      '-min_frag_duration',
+      '500000',
       '-movflags',
       'frag_keyframe+empty_moov+default_base_moof',
       'pipe:1',
@@ -1564,7 +1564,7 @@ export async function startOrServeHlsPlaylist(
     if (opts.mediaKind === 'audio') {
       videoArgs = ['-vn'];
     } else if (canCopyForTs) {
-      videoArgs = ['-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb'];
+      videoArgs = ['-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb,dump_extra'];
     } else {
       const { filter, videoBitrate, bufsize } = getScaleFilter(
         opts.quality,
@@ -1614,9 +1614,14 @@ export async function startOrServeHlsPlaylist(
     inputArgs.push('-i', opts.filePath, '-sn', '-dn');
 
     const mapArgs = opts.mediaKind === 'audio' ? ['-map', `0:a:${audioIdx}?`] : ['-map', '0:V:0?', '-map', `0:a:${audioIdx}?`];
+    const keyframeArgs =
+      opts.mediaKind !== 'audio' && !canCopyForTs
+        ? ['-force_key_frames', 'expr:gte(t,n_forced*2)']
+        : [];
     const hlsArgs = [
       ...mapArgs,
       ...videoArgs,
+      ...keyframeArgs,
       ...audioArgs,
       '-avoid_negative_ts',
       'make_zero',
@@ -1665,9 +1670,17 @@ export async function startOrServeHlsPlaylist(
   }
 
   sess.lastAccessAt = Date.now();
-  const deadline = Date.now() + 22000;
+  let clientClosed = false;
+  const onReqClose = () => {
+    clientClosed = true;
+  };
+  res.req?.on('close', onReqClose);
+  res.on('close', onReqClose);
+
+  try {
+  const deadline = Date.now() + 26000;
   let rawPlaylist = '';
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !clientClosed) {
     if (fs.existsSync(sess.playlistPath)) {
       const content = fs.readFileSync(sess.playlistPath, 'utf8');
       if (content.includes('#EXTINF:')) {
@@ -1725,6 +1738,9 @@ export async function startOrServeHlsPlaylist(
     return;
   }
 
+  if (clientClosed) {
+    return;
+  }
   const suffix = queryParamsForSegments ? `?${queryParamsForSegments}` : '';
   const rewritten = rawPlaylist.replace(/^(seg_\d+\.ts)$/gm, (line) => {
     return `/api/stream/${encodeURIComponent(mediaId)}/hls/${encodeURIComponent(sessionKey)}/${line}${suffix}`;
@@ -1734,6 +1750,10 @@ export async function startOrServeHlsPlaylist(
   res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
   res.setHeader('Cache-Control', 'no-store');
   res.send(rewritten);
+  } finally {
+    res.req?.off('close', onReqClose);
+    res.off('close', onReqClose);
+  }
 }
 
 export async function serveHlsSegment(
@@ -1752,9 +1772,20 @@ export async function serveHlsSegment(
   }
   sess.lastAccessAt = Date.now();
   const segPath = path.join(sess.dir, segmentName);
-  const segDeadline = Date.now() + 12000;
-  while (!fs.existsSync(segPath) && !sess.exited && Date.now() < segDeadline) {
-    await new Promise((r) => setTimeout(r, 100));
+  let clientClosed = false;
+  const onSegAbort = () => {
+    clientClosed = true;
+  };
+  res.req?.on('close', onSegAbort);
+  res.on('close', onSegAbort);
+  const segDeadline = Date.now() + 24000;
+  while (!fs.existsSync(segPath) && !sess.exited && !clientClosed && Date.now() < segDeadline) {
+    await new Promise((r) => setTimeout(r, 90));
+  }
+  res.req?.off('close', onSegAbort);
+  res.off('close', onSegAbort);
+  if (clientClosed) {
+    return;
   }
   if (!fs.existsSync(segPath)) {
     res.status(404).end();

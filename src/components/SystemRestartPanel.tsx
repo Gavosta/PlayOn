@@ -228,29 +228,20 @@ export function SystemRestartPanel({
     return () => window.clearInterval(tickId);
   }, [pendingRestart]);
 
-  // Listen to announcement SSE stream so scheduled restarts also show live countdown here
+  // Reuse the shared announcement SSE payload instead of opening a duplicate EventSource
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.EventSource === 'undefined') return;
-    let es: EventSource | null = null;
-    try {
-      es = new window.EventSource('/api/announcements/stream', { withCredentials: true });
-      es.addEventListener('announcements', (event) => {
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as {
-            pendingRestart?: PendingServerRestart | null;
-          };
-          if (mountedRef.current && 'pendingRestart' in parsed) {
-            setPendingRestart(parsed.pendingRestart ?? null);
-          }
-        } catch {
-          // Ignore malformed SSE event
-        }
-      });
-    } catch {
-      // Ignore SSE connection error
-    }
+    if (typeof window === 'undefined') return;
+    const onAnnouncementsPayload = (event: Event) => {
+      const parsed = (
+        event as CustomEvent<{ pendingRestart?: PendingServerRestart | null }>
+      ).detail;
+      if (mountedRef.current && parsed && 'pendingRestart' in parsed) {
+        setPendingRestart(parsed.pendingRestart ?? null);
+      }
+    };
+    window.addEventListener('playon-announcements-payload', onAnnouncementsPayload);
     return () => {
-      es?.close();
+      window.removeEventListener('playon-announcements-payload', onAnnouncementsPayload);
     };
   }, []);
 
