@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { buildPackageDetails } from './packages.ts';
 
 describe('Windows Player package', () => {
-  it('bundles a native WinForms player without browser or WebView launch', () => {
+  it('hosts the shared PlayOn client UI in an embedded WebView2 window', () => {
     const built = buildPackageDetails({
       target: 'windows',
       serverUrl: 'https://playon.example',
@@ -19,6 +19,11 @@ describe('Windows Player package', () => {
     assert.match(playerSource, /^using System\.Collections\.Generic;$/m);
     assert.match(playerSource, /class NativePlayerForm/);
     assert.match(playerSource, /class NativeMediaPlayerForm : Form/);
+    assert.match(playerSource, /class SharedClientForm : Form/);
+    assert.match(playerSource, /new WebView2\(\)/);
+    assert.match(playerSource, /await webView\.EnsureCoreWebView2Async\(\)/);
+    assert.match(playerSource, /webView\.Source = new Uri\(clientUrl\)/);
+    assert.match(playerSource, /new SharedClientForm\(clientUrl\)/);
     assert.match(playerSource, /MaxJsonLength = 50 \* 1024 \* 1024/);
     assert.match(playerSource, /\/api\/media/);
     assert.match(playerSource, /\/api\/family\/profiles/);
@@ -44,6 +49,8 @@ describe('Windows Player package', () => {
     assert.match(buildScript, /WindowsFormsIntegration\.dll/);
     assert.match(buildScript, /PresentationFramework\.dll/);
     assert.match(buildScript, /System\.Xaml\.dll/);
+    assert.match(buildScript, /Microsoft\.Web\.WebView2\.Core\.dll/);
+    assert.match(buildScript, /Microsoft\.Web\.WebView2\.WinForms\.dll/);
     assert.match(buildScript, /set WPFREF=%%D/);
     assert.match(buildScript, /\/reference:"%WPFREF%\\PresentationFramework\.dll"/);
     assert.match(buildScript, /Where-Object \{ \$_.Name -match '\^v\\d\+/);
@@ -54,12 +61,18 @@ describe('Windows Player package', () => {
     assert.match(releaseWorkflow, /\$referenceAssemblyRoot = Join-Path/);
     assert.match(releaseWorkflow, /Where-Object \{ \$_.Name -match '\^v\\d\+/);
     assert.match(releaseWorkflow, /@playerReferenceArgs PlayOnPlayer\.cs/);
+    assert.match(releaseWorkflow, /Microsoft\.Web\.WebView2\/\$webView2Version/);
+    assert.match(releaseWorkflow, /MicrosoftEdgeWebView2Setup\.exe/);
+    assert.match(releaseWorkflow, /runtimes\\\$architecture\\native\\WebView2Loader\.dll/);
     for (const reference of [
       'WindowsFormsIntegration.dll',
       'PresentationCore.dll',
       'PresentationFramework.dll',
       'WindowsBase.dll',
       'System.Xaml.dll',
+      'Microsoft.Web.WebView2.Core.dll',
+      'Microsoft.Web.WebView2.WinForms.dll',
+      'WebView2Loader.dll',
     ]) {
       assert.ok(releaseWorkflow.includes(reference));
     }

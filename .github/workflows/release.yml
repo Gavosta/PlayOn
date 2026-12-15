@@ -303,6 +303,25 @@ jobs:
           }
           $hostDir = (Resolve-Path "build\release-sources\windows-server").Path
           $clientDir = (Resolve-Path "build\release-sources\windows").Path
+          $webView2Version = "1.0.4129.50"
+          $webView2Archive = Join-Path $env:TEMP "Microsoft.Web.WebView2.$webView2Version.zip"
+          $webView2Extract = Join-Path $env:TEMP "Microsoft.Web.WebView2.$webView2Version"
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$webView2Version" -OutFile $webView2Archive
+          Expand-Archive -Path $webView2Archive -DestinationPath $webView2Extract -Force
+          $webView2Lib = Join-Path $webView2Extract "lib\net462"
+          foreach ($assembly in @("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll")) {
+            $assemblyPath = Join-Path $webView2Lib $assembly
+            if (-not (Test-Path $assemblyPath)) { throw "WebView2 SDK assembly missing: $assemblyPath" }
+            Copy-Item $assemblyPath $clientDir -Force
+          }
+          foreach ($architecture in @("win-x64", "win-x86")) {
+            $loaderSource = Join-Path $webView2Extract "runtimes\$architecture\native\WebView2Loader.dll"
+            if (-not (Test-Path $loaderSource)) { throw "WebView2 native loader missing: $loaderSource" }
+            $loaderTarget = Join-Path $clientDir ("webview2\" + $architecture.Substring(4))
+            New-Item -ItemType Directory -Force -Path $loaderTarget | Out-Null
+            Copy-Item $loaderSource $loaderTarget -Force
+          }
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile (Join-Path $clientDir "MicrosoftEdgeWebView2Setup.exe")
           $wpfReferenceNames = @(
             "WindowsFormsIntegration.dll",
             "PresentationCore.dll",
@@ -332,7 +351,9 @@ jobs:
           $playerReferenceArgs = @(
             "-reference:System.Windows.Forms.dll",
             "-reference:System.Drawing.dll",
-            "-reference:System.Web.Extensions.dll"
+            "-reference:System.Web.Extensions.dll",
+            "-reference:$(Join-Path $clientDir 'Microsoft.Web.WebView2.Core.dll')",
+            "-reference:$(Join-Path $clientDir 'Microsoft.Web.WebView2.WinForms.dll')"
           ) + ($wpfReferenceNames | ForEach-Object { "-reference:$(Join-Path $wpfReferenceDirectory $_)" })
 
           Push-Location $hostDir

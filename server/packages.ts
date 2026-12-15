@@ -2776,6 +2776,8 @@ using WpfMediaElement = System.Windows.Controls.MediaElement;
 using WpfStretch = System.Windows.Media.Stretch;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 namespace PlayOnPlayer
 {
@@ -2925,6 +2927,98 @@ namespace PlayOnPlayer
             return time.TotalHours >= 1
                 ? time.ToString(@"h\:mm\:ss")
                 : time.ToString(@"m\:ss");
+        }
+    }
+
+    class SharedClientForm : Form
+    {
+        private readonly string clientUrl;
+        private readonly WebView2 webView;
+
+        public SharedClientForm(string url)
+        {
+            clientUrl = url;
+            Text = "PlayOn";
+            StartPosition = FormStartPosition.CenterScreen;
+            WindowState = FormWindowState.Maximized;
+            BackColor = Color.FromArgb(9, 11, 16);
+            Icon = LoadPlayOnIcon();
+
+            string userDataFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PlayOnPlayer",
+                "WebView2"
+            );
+            Directory.CreateDirectory(userDataFolder);
+            string loaderDirectory = Path.Combine(
+                AppDomain.CurrentDomain.BaseDirectory,
+                "webview2",
+                IntPtr.Size == 8 ? "x64" : "x86"
+            );
+            if (Directory.Exists(loaderDirectory))
+            {
+                string currentPath = Environment.GetEnvironmentVariable("PATH") ?? "";
+                Environment.SetEnvironmentVariable("PATH", loaderDirectory + Path.PathSeparator + currentPath);
+            }
+            webView = new WebView2();
+            webView.Dock = DockStyle.Fill;
+            webView.CreationProperties = new CoreWebView2CreationProperties {
+                UserDataFolder = userDataFolder
+            };
+            Controls.Add(webView);
+            Shown += (s, e) => InitializeWebView();
+        }
+
+        private async void InitializeWebView()
+        {
+            try
+            {
+                await webView.EnsureCoreWebView2Async();
+                webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+                webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                webView.CoreWebView2.NewWindowRequested += (s, e) => {
+                    e.Handled = true;
+                    webView.CoreWebView2.Navigate(e.Uri);
+                };
+                webView.CoreWebView2.DocumentTitleChanged += (s, e) => {
+                    string title = webView.CoreWebView2.DocumentTitle;
+                    Text = string.IsNullOrEmpty(title) ? "PlayOn" : title + " — PlayOn";
+                };
+                webView.Source = new Uri(clientUrl);
+            }
+            catch (Exception ex)
+            {
+                DialogResult result = MessageBox.Show(
+                    this,
+                    "Impossible de démarrer l'interface PlayOn intégrée. Vérifiez que Microsoft Edge WebView2 Runtime est installé.\r\n\r\n" + ex.Message + "\r\n\r\nOuvrir PlayOn dans le navigateur par défaut ?",
+                    "PlayOn Player",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Error
+                );
+                if (result == DialogResult.Yes)
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo(clientUrl) { UseShellExecute = true });
+                    }
+                    catch (Exception launchError)
+                    {
+                        MessageBox.Show(this, "Impossible d'ouvrir PlayOn dans le navigateur : " + launchError.Message, "PlayOn Player", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
+                Close();
+            }
+        }
+
+        private Icon LoadPlayOnIcon()
+        {
+            try
+            {
+                string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "playon.ico");
+                if (File.Exists(iconPath)) return new Icon(iconPath);
+            }
+            catch { }
+            return null;
         }
     }
 
@@ -3675,7 +3769,7 @@ namespace PlayOnPlayer
         private static string playerSetupDownloadUrl = "";
         private static string latestPlayerVersion = "";
         private static TrayFriendlyForm mainForm;
-        private static NativePlayerForm nativePlayerForm;
+        private static SharedClientForm nativePlayerForm;
         private static TextBox urlInput;
         private static CheckBox autoStartCheck;
         private static LinkLabel updateLink;
@@ -4809,7 +4903,7 @@ namespace PlayOnPlayer
             if (!Uri.TryCreate(clientUrl, UriKind.Absolute, out serverUri)) throw new InvalidOperationException("Adresse PlayOn invalide.");
             if (nativePlayerForm == null || nativePlayerForm.IsDisposed)
             {
-                nativePlayerForm = new NativePlayerForm(serverUri.GetLeftPart(UriPartial.Authority));
+                nativePlayerForm = new SharedClientForm(clientUrl);
                 nativePlayerForm.FormClosed += (s, e) => nativePlayerForm = null;
             }
             nativePlayerForm.Show();
@@ -4830,10 +4924,18 @@ if not exist "%WPFREF%\\WindowsFormsIntegration.dll" (
   echo [Erreur] Assemblies de reference WPF introuvables.
   exit /b 1
 )
+if not exist "%~dp0Microsoft.Web.WebView2.WinForms.dll" (
+  echo [Erreur] Microsoft.Web.WebView2.WinForms.dll est introuvable.
+  exit /b 1
+)
+if not exist "%~dp0Microsoft.Web.WebView2.Core.dll" (
+  echo [Erreur] Microsoft.Web.WebView2.Core.dll est introuvable.
+  exit /b 1
+)
 if exist "%~dp0playon.ico" (
-  "%CSC%" /target:winexe /win32icon:"%~dp0playon.ico" /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:"%WPFREF%\\WindowsFormsIntegration.dll" /reference:"%WPFREF%\\PresentationCore.dll" /reference:"%WPFREF%\\PresentationFramework.dll" /reference:"%WPFREF%\\WindowsBase.dll" /reference:"%WPFREF%\\System.Xaml.dll" "%~dp0PlayOnPlayer.cs"
+  "%CSC%" /target:winexe /win32icon:"%~dp0playon.ico" /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:"%WPFREF%\\WindowsFormsIntegration.dll" /reference:"%WPFREF%\\PresentationCore.dll" /reference:"%WPFREF%\\PresentationFramework.dll" /reference:"%WPFREF%\\WindowsBase.dll" /reference:"%WPFREF%\\System.Xaml.dll" /reference:"%~dp0Microsoft.Web.WebView2.Core.dll" /reference:"%~dp0Microsoft.Web.WebView2.WinForms.dll" "%~dp0PlayOnPlayer.cs"
 ) else (
-  "%CSC%" /target:winexe /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:"%WPFREF%\\WindowsFormsIntegration.dll" /reference:"%WPFREF%\\PresentationCore.dll" /reference:"%WPFREF%\\PresentationFramework.dll" /reference:"%WPFREF%\\WindowsBase.dll" /reference:"%WPFREF%\\System.Xaml.dll" "%~dp0PlayOnPlayer.cs"
+  "%CSC%" /target:winexe /out:"%~dp0PlayOn-Player.exe" /reference:System.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:"%WPFREF%\\WindowsFormsIntegration.dll" /reference:"%WPFREF%\\PresentationCore.dll" /reference:"%WPFREF%\\PresentationFramework.dll" /reference:"%WPFREF%\\WindowsBase.dll" /reference:"%WPFREF%\\System.Xaml.dll" /reference:"%~dp0Microsoft.Web.WebView2.Core.dll" /reference:"%~dp0Microsoft.Web.WebView2.WinForms.dll" "%~dp0PlayOnPlayer.cs"
 )
 if %errorlevel%==0 (
   echo [OK] PlayOn-Player.exe cree avec succes !
@@ -4853,6 +4955,24 @@ Copy-Item "$PSScriptRoot\\config.json" $InstallDir -Force
 Copy-Item "$PSScriptRoot\\Uninstall-Windows-Client.ps1" $InstallDir -Force
 if (Test-Path "$PSScriptRoot\\playon.ico") {
   Copy-Item "$PSScriptRoot\\playon.ico" $InstallDir -Force
+}
+foreach ($dependency in @(
+  "Microsoft.Web.WebView2.Core.dll",
+  "Microsoft.Web.WebView2.WinForms.dll",
+  "WebView2Loader.dll",
+  "MicrosoftEdgeWebView2Setup.exe"
+)) {
+  if (Test-Path (Join-Path $PSScriptRoot $dependency)) {
+    Copy-Item (Join-Path $PSScriptRoot $dependency) $InstallDir -Force
+  }
+}
+foreach ($architecture in @("x64", "x86")) {
+  $sourceLoader = Join-Path $PSScriptRoot "webview2\\$architecture\\WebView2Loader.dll"
+  if (Test-Path $sourceLoader) {
+    $targetLoaderDir = Join-Path $InstallDir "webview2\\$architecture"
+    New-Item -ItemType Directory -Force -Path $targetLoaderDir | Out-Null
+    Copy-Item $sourceLoader $targetLoaderDir -Force
+  }
 }
 if (Test-Path "$PSScriptRoot\\PlayOnPlayer.cs") {
   Copy-Item "$PSScriptRoot\\PlayOnPlayer.cs" $InstallDir -Force
@@ -4887,6 +5007,13 @@ foreach ($dir in @($Desktop, $StartMenu)) {
 
 Write-Host "[OK] PlayOn Player installe dans : $InstallDir" -ForegroundColor Green
 if (Test-Path $ExePath) {
+  $WebViewSetup = Join-Path $InstallDir "MicrosoftEdgeWebView2Setup.exe"
+  if (Test-Path $WebViewSetup) {
+    $runtimeInstall = Start-Process -FilePath $WebViewSetup -ArgumentList "/silent", "/install" -Wait -PassThru
+    if ($runtimeInstall.ExitCode -ne 0) {
+      throw "Installation de Microsoft Edge WebView2 Runtime échouée (code $($runtimeInstall.ExitCode))."
+    }
+  }
   Start-Process $ExePath
 } else {
   & "$InstallDir\\PlayOn-Launcher.ps1"
@@ -4997,6 +5124,7 @@ Name: "{autodesktop}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; Icon
 Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnPlayer"; ValueData: """{app}\\PlayOn-Player.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
+Filename: "{app}\\MicrosoftEdgeWebView2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Installation du composant WebView2..."; Flags: runhidden waituntilterminated
 Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--after-update"; Description: "Lancer PlayOn Player"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--after-update"; Flags: nowait skipifnotsilent
 
@@ -5026,8 +5154,8 @@ end;
 
 ## Application 2 : Lecteur Distant Films, Series & Musique
 - Executable Windows dedie (\`PlayOn-Player.exe\` / \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`)
-- Interface native WinForms avec catalogue, recherche et lecteur video integre, sans navigateur externe ni WebView
-- Lecture H.264/AAC transcodee par le serveur et affichee dans le lecteur natif Windows
+- Interface PlayOn complète intégrée au client Windows avec Microsoft Edge WebView2
+- Bibliothèque, profils, navigation et lecteur partagés avec l'interface PlayOn Host
 - Connexion securisee HTTPS sans Tailscale ni WireGuard
 `;
 
