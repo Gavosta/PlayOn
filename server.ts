@@ -165,6 +165,7 @@ import {
   extractDirectoryMediaContext,
   extractSeriesBaseName,
   formatGenreLabel,
+  isAutomaticMetadataEnrichmentAllowed,
   isHostFolderItem,
   isSeriesForMediaEdit,
   normalizeSeriesKey,
@@ -2797,7 +2798,10 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
           filename: existingMatch.filename,
         });
         const expectedHostGenre = dirCtx.genre || parsed.detectedGenre || undefined;
-        if ((existingMatch.genre || undefined) !== expectedHostGenre) {
+        if (
+          !isManualMetadataLocked(existingMatch) &&
+          (existingMatch.genre || undefined) !== expectedHostGenre
+        ) {
           existingMatch.genre = expectedHostGenre;
           itemUpdated = true;
         }
@@ -2814,10 +2818,11 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
       }
 
       const probed = probeMediaFile(fullFilePath);
+      const audioMetadata = mediaKind === 'audio' ? probed : null;
 
       const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
-        title: parsed.cleanTitle,
+        title: audioMetadata?.title || parsed.cleanTitle,
         subtitle:
           parsed.seasonNumber && parsed.episodeNumber
             ? `${parsed.seriesName || parsed.cleanTitle} · S${String(parsed.seasonNumber).padStart(2, '0')}E${String(parsed.episodeNumber).padStart(2, '0')}`
@@ -2826,13 +2831,14 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
               : `${folder.label} · Fichier source intact`,
         description: `Indexé depuis ${folder.label} (${filename}).`,
         category: parsed.detectedCategory || (mediaKind === 'audio' ? 'Musique' : folder.defaultCategory),
-        genre: parsed.detectedGenre || undefined,
+        genre: audioMetadata?.genre || parsed.detectedGenre || undefined,
         mediaKind,
         seriesName: parsed.seriesName,
-        artistName: parsed.artistName,
+        artistName: audioMetadata?.artistName || parsed.artistName,
+        collectionName: audioMetadata?.albumName,
         seasonNumber: parsed.seasonNumber,
         episodeNumber: parsed.episodeNumber,
-        year: parsed.year || new Date(stat.mtimeMs).getFullYear(),
+        year: parsed.year || audioMetadata?.year || new Date(stat.mtimeMs).getFullYear(),
         durationSec: probed?.durationSec || 0,
         resolution:
           probed?.resolution || (mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte'),
@@ -2878,9 +2884,10 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   const currentYear = new Date(nowMs).getFullYear();
   const newlyAddedIds = new Set(newlyAdded.map((n) => n.id));
   const toEnrich = [
-    ...newlyAdded,
+    ...newlyAdded.filter(isAutomaticMetadataEnrichmentAllowed),
     ...catalog.filter((c) => {
       if (newlyAddedIds.has(c.id)) return false;
+      if (!isAutomaticMetadataEnrichmentAllowed(c)) return false;
       if (c.originType === 'url' || c.isSample) return false;
       if (isManualMetadataLocked(c)) return false;
       const needsArtwork = !c.posterUrl || !c.backdropUrl;
@@ -7202,10 +7209,11 @@ async function startServer() {
 
         fs.writeFileSync(destPath, body);
         const probed = probeMediaFile(destPath);
+        const audioMetadata = mediaKind === 'audio' ? probed : null;
 
         let newItem: MediaItem = {
           id,
-          title: rawTitle || parsed.cleanTitle || path.basename(rawFilename, ext),
+          title: rawTitle || audioMetadata?.title || parsed.cleanTitle || path.basename(rawFilename, ext),
           subtitle: rawSeries
             ? `${rawSeries} · Import manuel`
             : `Import manuel · ${ext.replace('.', '').toUpperCase()}`,
@@ -7213,11 +7221,17 @@ async function startServer() {
             rawDesc ||
             'Média hébergé localement sur votre serveur PlayOn.',
           category: parsed.detectedCategory || category,
+          genre: audioMetadata?.genre,
           mediaKind,
           seriesName: rawSeries || parsed.seriesName || undefined,
+          artistName: audioMetadata?.artistName || parsed.artistName,
+          collectionName: audioMetadata?.albumName,
           seasonNumber: parsed.seasonNumber,
           episodeNumber: parsed.episodeNumber,
-          year,
+          year:
+            Number.isFinite(rawYear) && rawYear >= 1900 && rawYear <= 2100
+              ? year
+              : audioMetadata?.year || year,
           durationSec: probed?.durationSec || 0,
           resolution:
             probed?.resolution || (mediaKind === 'audio' ? 'Audio HQ' : 'Source locale'),
@@ -7300,6 +7314,7 @@ async function startServer() {
     const currentYear = new Date().getFullYear();
 
     const targets = catalog.filter((c) => {
+      if (!isAutomaticMetadataEnrichmentAllowed(c)) return false;
       if (c.isSample || c.originType === 'url' || isManualMetadataLocked(c)) return false;
       if (forceRefresh) return true;
       return (
@@ -9701,9 +9716,10 @@ async function startServer() {
         id: item.id,
         title: item.title,
         artist: item.artistName || item.actors?.[0] || '',
-        album: item.subtitle || '',
+        album: item.collectionName || '',
         duration: item.durationSec,
         genre: item.genre || '',
+        bitrateKbps: item.bitrateKbps,
         year: item.year,
         artworkUrl: item.posterUrl || undefined,
         streamPath: `/api/integrations/streambridge/stream/${encodeURIComponent(item.id)}`,

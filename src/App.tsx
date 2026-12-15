@@ -22,6 +22,7 @@ import {
   Home,
   Lock,
   LogOut,
+  Music2,
   Pencil,
   RefreshCw,
   Search,
@@ -168,6 +169,10 @@ const LazyMediaShelvesView = lazy(async () => {
   const module = await import('./components/MediaShelvesView');
   return { default: module.MediaShelvesView };
 });
+const LazyMusicLibraryView = lazy(async () => {
+  const module = await import('./components/MusicLibraryView');
+  return { default: module.MusicLibraryView };
+});
 const LazyTvReceiverScreen = lazy(async () => {
   const module = await import('./components/TvReceiverScreen');
   return { default: module.TvReceiverScreen };
@@ -222,7 +227,7 @@ function DeferredNetworkPrivacyView(props: ComponentProps<typeof LazyNetworkPriv
 
 declare const __PLAYON_APP_VERSION__: string | undefined;
 
-type AppTab = 'home' | 'discover' | 'cast' | 'network';
+type AppTab = 'home' | 'music' | 'discover' | 'cast' | 'network';
 type FilterTab = 'Tous' | 'Films & Médias' | 'Favoris' | 'Hors-ligne (App)' | MediaCategory;
 type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
 
@@ -1619,12 +1624,17 @@ export default function App() {
     setPlayTrailerInitial(false);
     setPlayStartFromBeginning(false);
     setActiveCollectionId(null);
-    setDetailContext({
-      mediaId: stoppedMedia.id,
-      seasonNumber: isSeriesCatalogEntry(stoppedMedia) ? stoppedMedia.seasonNumber || 1 : undefined,
-    });
-    if (activeTab !== 'home') {
-      setActiveTab('home');
+    if (stoppedMedia.mediaKind === 'audio' && stoppedMedia.category === 'Musique') {
+      setDetailContext(null);
+      if (activeTab !== 'music') setActiveTab('music');
+    } else {
+      setDetailContext({
+        mediaId: stoppedMedia.id,
+        seasonNumber: isSeriesCatalogEntry(stoppedMedia) ? stoppedMedia.seasonNumber || 1 : undefined,
+      });
+      if (activeTab !== 'home') {
+        setActiveTab('home');
+      }
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (!effectiveDisableHistory) {
@@ -2046,24 +2056,33 @@ export default function App() {
     return out;
   };
 
+  const libraryCatalog = useMemo(
+    () =>
+      catalog.filter(
+        (item) => item.category !== 'Musique' || item.mediaKind !== 'audio'
+      ),
+    [catalog]
+  );
+
   const allSearchableMedia = useMemo(() => {
-    if (vaultEntries.length === 0) return catalog;
+    if (vaultEntries.length === 0) return libraryCatalog;
     const seen = new Set<string>();
     const merged: MediaItem[] = [];
-    for (const item of catalog) {
+    for (const item of libraryCatalog) {
       if (!seen.has(item.id)) {
         seen.add(item.id);
         merged.push(item);
       }
     }
     for (const entry of vaultEntries) {
+      if (entry.media.category === 'Musique' && entry.media.mediaKind === 'audio') continue;
       if (!seen.has(entry.media.id)) {
         seen.add(entry.media.id);
         merged.push(entry.media);
       }
     }
     return merged;
-  }, [catalog, vaultEntries]);
+  }, [libraryCatalog, vaultEntries]);
 
   const yearOptions = useMemo(() => {
     const years = new Set<number>();
@@ -2833,6 +2852,7 @@ export default function App() {
               {(
                 [
                   ['home', 'Bibliothèque'],
+                  ['music', 'Musique'],
                   ...(clientPermissions.canCastTv ? ([['cast', 'Diffusion TV']] as Array<[AppTab, string]>) : []),
                   ...(clientPermissions.canSeeDiscover ? ([['discover', 'Apps']] as Array<[AppTab, string]>) : []),
                   ['network', 'Admin'],
@@ -2988,6 +3008,7 @@ export default function App() {
         )}
         {isBlockedByAuthGate &&
         (activeTab === 'home' ||
+          activeTab === 'music' ||
           activeTab === 'discover' ||
           activeTab === 'cast') ? (
           <DeferredAuthGatePanel
@@ -3313,7 +3334,7 @@ export default function App() {
                                 ? 'Cliquez sur « Coffre App » pour enregistrer un média localement.'
                                 : selectedCategory === 'Favoris'
                                   ? 'Survolez une pochette et cliquez sur l’icône cœur pour l’ajouter aux Favoris.'
-                                  : 'Essayez un autre mot-clé (film, série, documentaire, musique) ou réinitialisez le filtre.'}
+                                  : 'Essayez un autre mot-clé (film, série, documentaire) ou réinitialisez le filtre.'}
                             </p>
                           </div>
                         ) : (
@@ -3474,7 +3495,7 @@ export default function App() {
                     ) : (
                       <Suspense fallback={<AppChunkFallback label="Chargement de la bibliothèque…" />}>
                         <LazyMediaShelvesView
-                          catalog={catalog}
+                          catalog={libraryCatalog}
                           serverName={network?.serverName || 'PLAYON-HOST'}
                           vaultIdSet={vaultIdSet}
                           disableHistory={effectiveDisableHistory}
@@ -3516,6 +3537,17 @@ export default function App() {
             {activeTab === 'discover' && (
               <Suspense fallback={<AppChunkFallback label="Chargement des téléchargements…" />}>
                 <LazyDownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
+              </Suspense>
+            )}
+
+            {activeTab === 'music' && (
+              <Suspense fallback={<AppChunkFallback label="Chargement de la musique…" />}>
+                <LazyMusicLibraryView
+                  catalog={catalog}
+                  onPlay={(item) => void openMediaPlayer(item, false)}
+                  isAdmin={isAdmin}
+                  onConfigureStreamBridge={handleOpenStreamBridgeSettings}
+                />
               </Suspense>
             )}
 
@@ -3594,6 +3626,7 @@ export default function App() {
         {(
           [
             ['home', 'Bibliothèque', Home],
+            ['music', 'Musique', Music2],
             ...(clientPermissions.canCastTv
               ? ([['cast', 'TV', Tv]] as Array<[AppTab, string, typeof Home]>)
               : []),
@@ -4318,6 +4351,15 @@ export default function App() {
     startTransition(() => {
       setActiveTab('cast');
     });
+  }, []);
+
+  const handleOpenStreamBridgeSettings = useCallback(() => {
+    try {
+      window.sessionStorage.setItem('playon_admin_host_tab', 'apps');
+    } catch {
+      // The Admin tab remains available if session storage is disabled.
+    }
+    setActiveTab('network');
   }, []);
 
   const handleOpenHistoryFromShelf = useCallback(() => {

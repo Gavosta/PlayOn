@@ -2,6 +2,12 @@ import type { MediaCategory, MediaItem } from '../types/media';
 
 const FR_BASE_COLLATOR = new Intl.Collator('fr', { sensitivity: 'base' });
 
+export function isAutomaticMetadataEnrichmentAllowed(
+  item: Pick<MediaItem, 'mediaKind'>
+): boolean {
+  return item.mediaKind !== 'audio';
+}
+
 const CATEGORY_DIR_ALIASES: Record<string, MediaCategory> = {
   film: 'Film',
   films: 'Film',

@@ -1214,6 +1214,8 @@ export function MediaEditPanel({
             </h2>
             <p className="text-xs text-[#9AA3B2]">
               Vos dossiers locaux indexés directement sans déplacer ni dupliquer les originaux.
+              Les métadonnées des fichiers audio ne sont jamais enrichies automatiquement ; vous
+              pouvez les modifier ici.
             </p>
           </div>
 
@@ -2420,7 +2422,9 @@ export function MediaEditPanel({
 
                 <div className="space-y-1.5">
                   <label htmlFor="me-collection" className="block text-xs font-medium text-[#9AA3B2]">
-                    Collection / Saga (regroupe les suites automatiquement ou sur mesure)
+                    {selectedMedia?.mediaKind === 'audio'
+                      ? 'Album'
+                      : 'Collection / Saga (regroupe les suites automatiquement ou sur mesure)'}
                   </label>
                   <input
                     id="me-collection"
@@ -2428,7 +2432,11 @@ export function MediaEditPanel({
                     value={draft.collectionName}
                     onChange={(e) => updateDraftField('collectionName', e.target.value)}
                     onBlur={() => void flushAutoSave()}
-                    placeholder="Ex. Star Trek Universe, John Wick, Fast & Furious..."
+                    placeholder={
+                      selectedMedia?.mediaKind === 'audio'
+                        ? 'Nom de l’album'
+                        : 'Ex. Star Trek Universe, John Wick, Fast & Furious...'
+                    }
                     className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
                 </div>

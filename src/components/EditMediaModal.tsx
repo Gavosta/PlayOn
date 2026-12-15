@@ -846,14 +846,18 @@ export function EditMediaModal({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="edit-collection" className="block text-xs font-medium text-[#9AA3B2]">
-                Collection / Saga (regroupement optionnel)
+                {media.mediaKind === 'audio'
+                  ? 'Album'
+                  : 'Collection / Saga (regroupement optionnel)'}
               </label>
               <input
                 id="edit-collection"
                 type="text"
                 value={collectionName}
                 onChange={(e) => setCollectionName(e.target.value)}
-                placeholder="ex. Star Trek Universe, John Wick"
+                placeholder={
+                  media.mediaKind === 'audio' ? 'Nom de l’album' : 'ex. Star Trek Universe, John Wick'
+                }
                 className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
             </div>

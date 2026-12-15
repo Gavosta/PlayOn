@@ -6,6 +6,7 @@ import {
   extractDirectoryMediaContext,
   getPrimaryShelfGenre,
   getSourceFolderShelfLabel,
+  isAutomaticMetadataEnrichmentAllowed,
   isHalloweenHorrorMovie,
   isHalloweenSeasonActive,
   isHolidayChristmasMovie,
@@ -16,6 +17,11 @@ import {
   isValentineSeasonActive,
   RECENT_SHELF_LIMIT,
 } from './mediaOrganization';
+
+test('automatic external metadata enrichment excludes audio but allows video', () => {
+  assert.equal(isAutomaticMetadataEnrichmentAllowed({ mediaKind: 'audio' }), false);
+  assert.equal(isAutomaticMetadataEnrichmentAllowed({ mediaKind: 'video' }), true);
+});
 
 function mediaItem(
   id: string,

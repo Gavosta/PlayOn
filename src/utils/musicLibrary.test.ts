@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { MediaItem } from '../types/media';
+import { filterAndSortMusicTracks } from './musicLibrary';
+
+function track(id: string, title: string, details: Partial<MediaItem> = {}): MediaItem {
+  return {
+    id,
+    title,
+    subtitle: '',
+    description: '',
+    category: 'Musique',
+    mediaKind: 'audio',
+    year: 2025,
+    durationSec: 180,
+    resolution: '',
+    codec: '',
+    sizeBytes: 1,
+    filename: `${id}.mp3`,
+    posterUrl: '',
+    createdAt: '2025-01-01T00:00:00.000Z',
+    isSample: false,
+    visibility: 'external',
+    ...details,
+  };
+}
+
+test('music library search matches artist, album and genre and sorts in either direction', () => {
+  const catalog = [
+    track('two', 'Été', {
+      artistName: 'Céline',
+      collectionName: 'Soleil',
+      genre: 'Pop',
+    }),
+    track('one', 'Aube', { artistName: 'Alpha' }),
+    track('film', 'Aube', { category: 'Film', mediaKind: 'video' }),
+  ];
+
+  assert.deepEqual(
+    filterAndSortMusicTracks(catalog, '', 'asc').map((item) => item.id),
+    ['one', 'two']
+  );
+  assert.deepEqual(
+    filterAndSortMusicTracks(catalog, 'celine', 'desc').map((item) => item.id),
+    ['two']
+  );
+  assert.deepEqual(
+    filterAndSortMusicTracks(catalog, 'soleil', 'asc').map((item) => item.id),
+    ['two']
+  );
+  assert.deepEqual(
+    filterAndSortMusicTracks(catalog, 'pop', 'asc').map((item) => item.id),
+    ['two']
+  );
+});

@@ -283,6 +283,11 @@ export interface ProbedMediaInfo {
   container: string;
   bitrateKbps?: number;
   isLosslessAudio: boolean;
+  title?: string;
+  artistName?: string;
+  albumName?: string;
+  genre?: string;
+  year?: number;
 }
 
 function formatResolutionTag(width?: number, height?: number, isAudioOnly = false): string {
@@ -328,10 +333,15 @@ function formatChannelsLabel(channels?: number, layout?: string): string {
   return channels ? `${channels}ch` : '2.0';
 }
 
-function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null {
+export function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null {
   try {
     const parsed = JSON.parse(stdout) as {
-      format?: { duration?: string; bit_rate?: string; format_name?: string };
+      format?: {
+        duration?: string;
+        bit_rate?: string;
+        format_name?: string;
+        tags?: Record<string, string | undefined>;
+      };
       streams?: Array<{
         index?: number;
         codec_type?: string;
@@ -344,10 +354,7 @@ function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null
         channels?: number;
         channel_layout?: string;
         bit_rate?: string;
-        tags?: {
-          language?: string;
-          title?: string;
-        };
+        tags?: Record<string, string | undefined>;
         disposition?: { attached_pic?: number };
       }>;
     };
@@ -358,6 +365,22 @@ function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null
       streams.find((s) => s.codec_type === 'video');
     const aStreams = streams.filter((s) => s.codec_type === 'audio');
     const aStream = aStreams[0];
+    const formatTags = parsed.format?.tags || {};
+    const audioTags = aStream?.tags || {};
+    const readTag = (...keys: string[]): string | undefined => {
+      for (const key of keys) {
+        const normalizedKey = key.toLowerCase();
+        for (const tags of [formatTags, audioTags]) {
+          const tagKey = Object.keys(tags).find((tag) => tag.toLowerCase() === normalizedKey);
+          const tagValue = tagKey ? tags[tagKey]?.trim() : '';
+          if (tagValue) return tagValue;
+        }
+      }
+      return undefined;
+    };
+    const metadataDate = readTag('date', 'year', 'originaldate');
+    const metadataYearMatch = metadataDate?.match(/\b(?:19|20)\d{2}\b/);
+    const metadataYear = metadataYearMatch ? Number(metadataYearMatch[0]) : undefined;
 
     const durationSec = Math.max(0, Math.round(Number(parsed.format?.duration || 0)));
     const bitrateKbps = parsed.format?.bit_rate
@@ -454,6 +477,14 @@ function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null
       container: ext || 'MEDIA',
       bitrateKbps,
       isLosslessAudio,
+      title: readTag('title'),
+      artistName: readTag('artist', 'album_artist', 'albumartist'),
+      albumName: readTag('album'),
+      genre: readTag('genre'),
+      year:
+        metadataYear && metadataYear >= 1900 && metadataYear <= 2100
+          ? metadataYear
+          : undefined,
     };
   } catch {
     return null;
@@ -828,6 +859,10 @@ function selectVideoEncoderArgs(
           ...(wantHevc ? ['-tag:v', 'hvc1'] : ['-profile:v', 'high', '-level', '4.1']),
           '-b:v',
           videoBitrate,
+          '-maxrate',
+          videoBitrate,
+          '-bufsize',
+          bufsize,
         ],
       };
     }
@@ -843,6 +878,10 @@ function selectVideoEncoderArgs(
           ...(wantHevc ? ['-tag:v', 'hvc1'] : ['-profile:v', 'high', '-level', '4.1']),
           '-b:v',
           videoBitrate,
+          '-maxrate',
+          videoBitrate,
+          '-bufsize',
+          bufsize,
         ],
       };
     }
@@ -858,6 +897,10 @@ function selectVideoEncoderArgs(
           ...(wantHevc ? ['-tag:v', 'hvc1'] : []),
           '-b:v',
           videoBitrate,
+          '-maxrate',
+          videoBitrate,
+          '-bufsize',
+          bufsize,
         ],
       };
     }
