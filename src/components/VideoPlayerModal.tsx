@@ -765,6 +765,7 @@ export function VideoPlayerModal({
   const [showBufferingIndicator, setShowBufferingIndicator] = useState(false);
   const [fallbackStep, setFallbackStep] = useState(0);
   const [playbackError, setPlaybackError] = useState('');
+  const [nativeExoPlayerFailed, setNativeExoPlayerFailed] = useState(false);
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [needsPlaybackGesture, setNeedsPlaybackGesture] = useState(false);
 
@@ -1810,6 +1811,7 @@ export function VideoPlayerModal({
 
     userChangedQualityRef.current = false;
     userChangedAudioRef.current = false;
+    setNativeExoPlayerFailed(false);
     prematureEofRetriesRef.current = 0;
     setTrailerMode(initialTrailerMode);
     setTrailerTicket(null);
@@ -2714,6 +2716,7 @@ export function VideoPlayerModal({
   const shouldUseNativeExoPlayer = Boolean(
     isNativeAndroidWebView &&
       nativeBridge?.playWithExoPlayer &&
+      !nativeExoPlayerFailed &&
       media?.mediaKind !== 'audio' &&
       !trailerMode &&
       !offlineBlobUrl
@@ -3352,6 +3355,7 @@ export function VideoPlayerModal({
       setIsPlaying(false);
       persistPausedProgressForMedia(media, position, totalDuration);
       if (detail.reason === 'error') {
+        setNativeExoPlayerFailed(true);
         triggerQualityFallback('video', undefined, true);
       } else if (detail.reason === 'user') {
         handleClosePlayer();
@@ -3365,6 +3369,7 @@ export function VideoPlayerModal({
   }, [
     media,
     shouldUseNativeExoPlayer,
+    nativeExoPlayerFailed,
     handleClosePlayer,
     handlePlaybackEnded,
     persistPausedProgressForMedia,
@@ -3396,9 +3401,11 @@ export function VideoPlayerModal({
         Math.max(0, Math.floor(startPosition * 1000))
       );
       if (!started) {
+        setNativeExoPlayerFailed(true);
         triggerQualityFallback('video', undefined, true);
       }
     } catch {
+      setNativeExoPlayerFailed(true);
       triggerQualityFallback('video', undefined, true);
     }
   }, [
@@ -3406,6 +3413,7 @@ export function VideoPlayerModal({
     streamUrl,
     ticketLoading,
     shouldUseNativeExoPlayer,
+    nativeExoPlayerFailed,
     nativeBridge,
     transcodeStartSec,
     triggerQualityFallback,
