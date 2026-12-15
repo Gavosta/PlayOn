@@ -3365,6 +3365,7 @@ export function VideoPlayerModal({
       setIsPlaying(false);
       persistPausedProgressForMedia(media, position, totalDuration);
       if (detail.reason === 'error') {
+        setNativeExoPlayerFailed(true);
         triggerQualityFallback('video', undefined, true);
       } else if (detail.reason === 'user') {
         handleClosePlayer();
