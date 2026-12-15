@@ -3823,81 +3823,6 @@ export default function App() {
         </div>
       )}
 
-      {playingMedia && (
-        <Suspense
-          fallback={
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black">
-              <AppChunkFallback label="Chargement du lecteur…" />
-            </div>
-          }
-        >
-          <LazyVideoPlayerModal
-            media={playingMedia}
-            catalog={catalog}
-            musicQueue={musicPlaybackQueue}
-            musicShuffleEnabled={musicShuffleEnabled}
-            musicRepeatMode={musicRepeatMode}
-            onMusicShuffleChange={handleMusicShuffleChange}
-            onMusicRepeatModeChange={setMusicRepeatMode}
-            network={network}
-            watchPartyConnection={watchPartyConnection}
-            initialTrailerMode={playTrailerInitial}
-            startFromBeginning={playStartFromBeginning}
-            disableHistory={effectiveDisableHistory}
-            isDownloadedOffline={vaultIdSet.has(playingMedia.id)}
-            allowOfflineDownloads={effectiveAllowOffline}
-            canCastTv={clientPermissions.canCastTv}
-            canUseWatchParty={clientPermissions.canUseWatchParty}
-            authToken={authToken}
-            streamTicket={playingTicket}
-            ticketLoading={playingTicketLoading}
-            activeAccountId={authState.user?.id}
-            activeProfileId={activeProfileId}
-            playerPreferences={playerPreferences}
-            onUpdatePlayerPreferences={(patch) => {
-              setPlayerPreferences(
-                savePlayerPreferences(patch, activeProfileId, playerPreferencesAccountId)
-              );
-            }}
-            onResetPlayerPreferences={() => {
-              resetPlayerPreferencesLocal(activeProfileId, playerPreferencesAccountId);
-              setPlayerPreferences(null);
-            }}
-            onProgressUpdated={handlePlayerProgressUpdated}
-            watchParty={watchParty}
-            watchPartyUserName={partyUserName}
-            onClose={() => {
-              if (watchParty) {
-                leaveWatchParty();
-              }
-              setPlayingMedia(null);
-              setPlayingTicket(null);
-              setPlayingTicketLoading(false);
-              setPlayTrailerInitial(false);
-              setPlayStartFromBeginning(false);
-              setMusicPlaybackQueue([]);
-              if (!effectiveDisableHistory) {
-                window.setTimeout(() => {
-                  void refreshProgress();
-                }, 450);
-              }
-            }}
-            onStop={handleStopPlayer}
-            onSwitchMedia={(next) => openMediaPlayer(next, { startFromBeginning: true })}
-            onCastToCode={(code, media) =>
-              sendCastCommandToCode(code, 'load', { mediaId: media.id })
-            }
-            activeCastCode={activeCastCode}
-            onVaultChanged={refreshVault}
-            onCreateWatchParty={createWatchParty}
-            onJoinWatchParty={joinWatchParty}
-            onSyncWatchParty={syncWatchParty}
-            onSendPartyChat={sendPartyChat}
-            onLeaveWatchParty={leaveWatchParty}
-          />
-        </Suspense>
-      )}
-
       {editingMedia && (
         <Suspense fallback={null}>
           <LazyEditMediaModal
@@ -4441,6 +4366,80 @@ export default function App() {
         onOpenManageProfiles={() => openFamilyModal('profiles')}
       />
       {renderAppShell()}
+      {playingMedia && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black">
+              <AppChunkFallback label="Chargement du lecteur…" />
+            </div>
+          }
+        >
+          <LazyVideoPlayerModal
+            media={playingMedia}
+            catalog={catalog}
+            musicQueue={musicPlaybackQueue}
+            musicShuffleEnabled={musicShuffleEnabled}
+            musicRepeatMode={musicRepeatMode}
+            onMusicShuffleChange={handleMusicShuffleChange}
+            onMusicRepeatModeChange={setMusicRepeatMode}
+            network={network}
+            watchPartyConnection={watchPartyConnection}
+            initialTrailerMode={playTrailerInitial}
+            startFromBeginning={playStartFromBeginning}
+            disableHistory={effectiveDisableHistory}
+            isDownloadedOffline={vaultIdSet.has(playingMedia.id)}
+            allowOfflineDownloads={effectiveAllowOffline}
+            canCastTv={clientPermissions.canCastTv}
+            canUseWatchParty={clientPermissions.canUseWatchParty}
+            authToken={authToken}
+            streamTicket={playingTicket}
+            ticketLoading={playingTicketLoading}
+            activeAccountId={authState.user?.id}
+            activeProfileId={activeProfileId}
+            playerPreferences={playerPreferences}
+            onUpdatePlayerPreferences={(patch) => {
+              setPlayerPreferences(
+                savePlayerPreferences(patch, activeProfileId, playerPreferencesAccountId)
+              );
+            }}
+            onResetPlayerPreferences={() => {
+              resetPlayerPreferencesLocal(activeProfileId, playerPreferencesAccountId);
+              setPlayerPreferences(null);
+            }}
+            onProgressUpdated={handlePlayerProgressUpdated}
+            watchParty={watchParty}
+            watchPartyUserName={partyUserName}
+            onClose={() => {
+              if (watchParty) {
+                leaveWatchParty();
+              }
+              setPlayingMedia(null);
+              setPlayingTicket(null);
+              setPlayingTicketLoading(false);
+              setPlayTrailerInitial(false);
+              setPlayStartFromBeginning(false);
+              setMusicPlaybackQueue([]);
+              if (!effectiveDisableHistory) {
+                window.setTimeout(() => {
+                  void refreshProgress();
+                }, 450);
+              }
+            }}
+            onStop={handleStopPlayer}
+            onSwitchMedia={(next) => openMediaPlayer(next, { startFromBeginning: true })}
+            onCastToCode={(code, media) =>
+              sendCastCommandToCode(code, 'load', { mediaId: media.id })
+            }
+            activeCastCode={activeCastCode}
+            onVaultChanged={refreshVault}
+            onCreateWatchParty={createWatchParty}
+            onJoinWatchParty={joinWatchParty}
+            onSyncWatchParty={syncWatchParty}
+            onSendPartyChat={sendPartyChat}
+            onLeaveWatchParty={leaveWatchParty}
+          />
+        </Suspense>
+      )}
     </>
   );
 }
