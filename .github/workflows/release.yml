@@ -314,7 +314,8 @@ jobs:
           $referenceAssemblyCandidates = @()
           if (Test-Path $referenceAssemblyRoot) {
             $referenceAssemblyCandidates += Get-ChildItem -Path $referenceAssemblyRoot -Directory |
-              Sort-Object { [version]$_.Name.TrimStart('v') } -Descending |
+              Where-Object { $_.Name -match '^v\d+(\.\d+)+$' } |
+              Sort-Object { [version]$_.Name.Substring(1) } -Descending |
               ForEach-Object { $_.FullName }
           }
           $runtimeWpfDirectory = Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\WPF"

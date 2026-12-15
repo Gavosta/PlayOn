@@ -4441,7 +4441,7 @@ namespace PlayOnPlayer
 title Compilation PlayOn-Player.exe
 set CSC=%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe
 if not exist "%CSC%" set CSC=%SystemRoot%\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe
-for /f "usebackq delims=" %%D in (\`powershell -NoProfile -Command "$root = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Reference Assemblies\\Microsoft\\Framework\\.NETFramework'; Get-ChildItem -LiteralPath $root -Directory | Sort-Object { [version]$_.Name.TrimStart('v') } -Descending | Where-Object { Test-Path (Join-Path $_.FullName 'WindowsFormsIntegration.dll') } | Select-Object -First 1 -ExpandProperty FullName"\`) do set WPFREF=%%D
+for /f "usebackq delims=" %%D in (\`powershell -NoProfile -Command "$root = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Reference Assemblies\\Microsoft\\Framework\\.NETFramework'; Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -match '^v\\d+(\\.\\d+)+$' } | Sort-Object { [version]$_.Name.Substring(1) } -Descending | Where-Object { Test-Path (Join-Path $_.FullName 'WindowsFormsIntegration.dll') } | Select-Object -First 1 -ExpandProperty FullName"\`) do set WPFREF=%%D
 if not defined WPFREF set WPFREF=%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\WPF
 if not exist "%WPFREF%\\WindowsFormsIntegration.dll" (
   echo [Erreur] Assemblies de reference WPF introuvables.

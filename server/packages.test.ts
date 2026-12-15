@@ -36,11 +36,13 @@ describe('Windows Player package', () => {
     assert.match(buildScript, /System\.Xaml\.dll/);
     assert.match(buildScript, /set WPFREF=%%D/);
     assert.match(buildScript, /\/reference:"%WPFREF%\\PresentationFramework\.dll"/);
+    assert.match(buildScript, /Where-Object \{ \$_.Name -match '\^v\\d\+/);
     const releaseWorkflow = fs.readFileSync(
       new URL('../.github/workflows/release.yml', import.meta.url),
       'utf8'
     );
     assert.match(releaseWorkflow, /\$referenceAssemblyRoot = Join-Path/);
+    assert.match(releaseWorkflow, /Where-Object \{ \$_.Name -match '\^v\\d\+/);
     assert.match(releaseWorkflow, /@playerReferenceArgs PlayOnPlayer\.cs/);
     for (const reference of [
       'WindowsFormsIntegration.dll',
