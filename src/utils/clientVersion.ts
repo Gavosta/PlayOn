@@ -63,6 +63,120 @@ export function getPlayOnServerOrigin(): string {
   return window.location.origin;
 }
 
+function isPrivateLanIpv4Hostname(hostname: string): boolean {
+  const parts = hostname.split('.');
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  return (
+    a === 192 && b === 168 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 169 && b === 254)
+  );
+}
+
+function scoreLocalServerCandidate(
+  candidateOrigin: string,
+  preferredOrigin: string,
+  targetHost?: string
+): number {
+  try {
+    const parsed = new URL(candidateOrigin);
+    if (parsed.protocol !== 'http:') return -Infinity;
+    const host = parsed.hostname;
+    if (!isPrivateLanIpv4Hostname(host)) return -Infinity;
+    const [a, b, c] = host.split('.').map(Number);
+    let score = 0;
+
+    if (a === 169 && b === 254) {
+      score -= 500;
+    } else if (a === 192 && b === 168) {
+      score += 100;
+    } else if (a === 10) {
+      score += 80;
+    } else if (a === 172 && b >= 16 && b <= 31) {
+      score += 60;
+    }
+
+    if (targetHost) {
+      const targetParts = targetHost.trim().split('.');
+      if (targetParts.length === 4 && targetParts.every((p) => /^\d{1,3}$/.test(p))) {
+        const [ta, tb, tc] = targetParts.map(Number);
+        if (a === ta && b === tb && c === tc) score += 1000;
+        else if (a === ta && b === tb) score += 200;
+      }
+    }
+
+    if (preferredOrigin && parsed.origin === preferredOrigin) {
+      score += 25;
+    }
+
+    return score;
+  } catch {
+    return -Infinity;
+  }
+}
+
+export function resolveAutoLocalServerUrl(
+  lanUrls?: string[] | null,
+  currentOrigin?: string,
+  targetHost?: string
+): string {
+  const originToCheck =
+    typeof currentOrigin === 'string'
+      ? currentOrigin
+      : typeof window !== 'undefined'
+        ? getPlayOnServerOrigin()
+        : '';
+
+  let normalizedCurrentOrigin = '';
+  if (originToCheck) {
+    try {
+      normalizedCurrentOrigin = new URL(originToCheck).origin;
+    } catch {
+      normalizedCurrentOrigin = '';
+    }
+  }
+
+  const rawCandidates = [
+    ...(normalizedCurrentOrigin ? [normalizedCurrentOrigin] : []),
+    ...(Array.isArray(lanUrls) ? lanUrls : []),
+  ];
+
+  const uniqueOrigins: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawCandidates) {
+    if (!raw || typeof raw !== 'string') continue;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol !== 'http:') continue;
+      if (!isPrivateLanIpv4Hostname(parsed.hostname)) continue;
+      if (!seen.has(parsed.origin)) {
+        seen.add(parsed.origin);
+        uniqueOrigins.push(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed candidate URL
+    }
+  }
+
+  if (uniqueOrigins.length === 0) return '';
+
+  let bestOrigin = uniqueOrigins[0];
+  let bestScore = scoreLocalServerCandidate(bestOrigin, normalizedCurrentOrigin, targetHost);
+  for (let i = 1; i < uniqueOrigins.length; i += 1) {
+    const candidate = uniqueOrigins[i];
+    const score = scoreLocalServerCandidate(candidate, normalizedCurrentOrigin, targetHost);
+    if (score > bestScore) {
+      bestScore = score;
+      bestOrigin = candidate;
+    }
+  }
+  return bestOrigin;
+}
+
 function ensureWindowsPlayerNativeBridge(): void {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
   try {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Cast,
   Check,
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { CastSessionState, MediaItem, NetworkStatus } from '../types/media';
 import { formatPlayerTime } from '../utils/format';
+import { getPlayOnServerOrigin, resolveAutoLocalServerUrl } from '../utils/clientVersion';
 
 export interface DiscoveredDlnaDevice {
   id: string;
@@ -73,18 +74,6 @@ export function QuickCastModal({
   const [busyKey, setBusyKey] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-
-  const lanServerUrls = useMemo(
-    () => network?.lanUrls?.filter((url) => /^http:\/\/.+/i.test(url)) || [],
-    [network?.lanUrls]
-  );
-  const [selectedServerUrl, setSelectedServerUrl] = useState('');
-
-  useEffect(() => {
-    if (!selectedServerUrl || !lanServerUrls.includes(selectedServerUrl)) {
-      setSelectedServerUrl(lanServerUrls[0] || '');
-    }
-  }, [lanServerUrls, selectedServerUrl]);
 
   useEffect(() => {
     if (activeCastCode && !manualCode) {
@@ -207,10 +196,11 @@ export function QuickCastModal({
       setError('La projection DLNA directe prend uniquement en charge les vidéos.');
       return;
     }
-    if (!selectedServerUrl) {
-      setError('Aucune adresse HTTP locale du serveur PlayOn détectée pour ce téléviseur.');
-      return;
-    }
+    const autoServerUrl = resolveAutoLocalServerUrl(
+      network?.lanUrls,
+      getPlayOnServerOrigin(),
+      device.host
+    );
     setError('');
     setNotice(
       device.protocol === 'lg-webos'
@@ -226,7 +216,7 @@ export function QuickCastModal({
         body: JSON.stringify({
           deviceId: device.id,
           mediaId: activeMedia.id,
-          serverUrl: selectedServerUrl,
+          ...(autoServerUrl ? { serverUrl: autoServerUrl } : {}),
           positionSec: Math.max(0, initialPositionSec || 0),
           status: 'playing',
         }),
@@ -614,21 +604,6 @@ export function QuickCastModal({
                 <span className="text-[11px] text-[#9AA3B2]">Scan réseau…</span>
               )}
             </div>
-
-            {lanServerUrls.length > 1 && activeMedia && dlnaDevices.length > 0 && (
-              <select
-                aria-label="Adresse locale du serveur pour DLNA"
-                value={selectedServerUrl}
-                onChange={(e) => setSelectedServerUrl(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7]"
-              >
-                {lanServerUrls.map((url) => (
-                  <option key={url} value={url}>
-                    Flux via {url}
-                  </option>
-                ))}
-              </select>
-            )}
 
             {dlnaDevices.length > 0 ? (
               <div className="space-y-2">

@@ -82,8 +82,8 @@ import {
   configureDlnaCastStorage,
   controlDlnaRenderer,
   discoverDlnaRenderers,
-  normalizeDlnaServerUrl,
   probeDlnaHost,
+  resolveAutoDlnaServerUrl,
   startPassiveSsdpListener,
   stopPassiveSsdpListener,
 } from './server/dlnaCast.ts';
@@ -3280,16 +3280,22 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
 
 function getLanUrls(port: number): string[] {
   const interfaces = os.networkInterfaces();
-  const urls: string[] = [];
+  const preferred: string[] = [];
+  const linkLocal: string[] = [];
   for (const entries of Object.values(interfaces)) {
     if (!entries) continue;
     for (const entry of entries) {
       if (entry.family === 'IPv4' && !entry.internal) {
-        urls.push(`http://${entry.address}:${port}`);
+        const url = `http://${entry.address}:${port}`;
+        if (entry.address.startsWith('169.254.')) {
+          if (!linkLocal.includes(url)) linkLocal.push(url);
+        } else if (!preferred.includes(url)) {
+          preferred.push(url);
+        }
       }
     }
   }
-  return urls;
+  return [...preferred, ...linkLocal];
 }
 
 function sanitizeSafeExternalUrl(raw: string): string {
@@ -10980,9 +10986,13 @@ async function startServer() {
     }
 
     try {
-      const serverUrl = normalizeDlnaServerUrl(
-        typeof req.body?.serverUrl === 'string' ? req.body.serverUrl : ''
-      );
+      const serverUrl = resolveAutoDlnaServerUrl({
+        requestedServerUrl: typeof req.body?.serverUrl === 'string' ? req.body.serverUrl : '',
+        deviceId,
+        lanUrls: getLanUrls(PORT),
+        requestHostHeader: typeof req.headers.host === 'string' ? req.headers.host : '',
+        port: PORT,
+      });
       const streamUrl = new URL(
         `/api/stream/${encodeURIComponent(mediaId)}`,
         serverUrl
@@ -11333,7 +11343,7 @@ async function startServer() {
     const userName =
       typeof body.userName === 'string' && body.userName.trim()
         ? body.userName.trim().slice(0, 32)
-        : caller?.displayName || 'Hôte';
+        : caller?.displayName || caller?.username || 'Hôte';
     const roomName =
       typeof body.roomName === 'string' && body.roomName.trim()
         ? body.roomName.trim().slice(0, 48)
@@ -11362,6 +11372,10 @@ async function startServer() {
     const now = Date.now();
     const catalog = readCatalog();
     const initialItem = mediaId ? catalog.find((m) => m.id === mediaId) : undefined;
+    if (initialItem && (initialItem.mediaKind === 'audio' || initialItem.category === 'Musique')) {
+      res.status(400).json({ error: 'La musique n’est pas disponible en Watch Party.' });
+      return;
+    }
     const initialLabel = formatWatchPartyMediaLabel(initialItem);
 
     const record: WatchPartyRecord = {
@@ -11415,7 +11429,7 @@ async function startServer() {
     const userName =
       typeof body.userName === 'string' && body.userName.trim()
         ? body.userName.trim().slice(0, 32)
-        : caller?.displayName || `Invité-${crypto.randomInt(10, 99)}`;
+        : caller?.displayName || caller?.username || `Invité-${crypto.randomInt(10, 99)}`;
     const participantId = crypto.randomUUID();
 
     const participant = {
@@ -11566,9 +11580,13 @@ async function startServer() {
     let historyDirty = false;
     if (typeof body.mediaId === 'string' && body.mediaId.trim()) {
       const nextId = body.mediaId.trim();
+      const item = readCatalog().find((m) => m.id === nextId);
+      if (item && (item.mediaKind === 'audio' || item.category === 'Musique')) {
+        res.status(400).json({ error: 'La musique n’est pas disponible en Watch Party.' });
+        return;
+      }
       if (record.state.mediaId !== nextId) {
         record.state.mediaId = nextId;
-        const item = readCatalog().find((m) => m.id === nextId);
         const label = formatWatchPartyMediaLabel(item);
         if (label && record.mediaLog[record.mediaLog.length - 1] !== label) {
           record.mediaLog.push(label);

@@ -3,9 +3,7 @@ import {
   Cast,
   Check,
   Copy,
-  ExternalLink,
   Film,
-  Music,
   Pause,
   Play,
   RefreshCw,
@@ -25,10 +23,22 @@ import type {
   NetworkStatus,
   WatchPartyState,
 } from '../types/media';
-import { formatDuration, formatPlayerTime, formatSeriesEpisodeLabel } from '../utils/format';
+import {
+  formatDuration,
+  formatPlayerTime,
+  formatSeriesEpisodeLabel,
+  getFastCoverUrl,
+} from '../utils/format';
 import { normalizeSearchText } from '../utils/search';
-import { getPlayOnServerOrigin } from '../utils/clientVersion';
-import { isSeriesMediaItem } from './MediaDetailView';
+import { getPlayOnServerOrigin, resolveAutoLocalServerUrl } from '../utils/clientVersion';
+import {
+  buildPartyCatalogEntries,
+  filterPartyCatalogEntries,
+  getPartyItemCoverUrl,
+  sanitizePartyCustomCodeInput,
+  validateCustomPartyCode,
+  type PartyCatalogEntry,
+} from '../utils/watchPartyCatalog';
 
 export interface CreateWatchPartyOptions {
   userName: string;
@@ -52,31 +62,11 @@ interface CastViewProps {
     action: 'load' | 'play' | 'pause' | 'seek' | 'volume' | 'mute' | 'stop',
     payload?: { mediaId?: string; positionSec?: number; volume?: number; muted?: boolean }
   ) => Promise<void>;
-  onOpenTvMode: () => void;
   onCreateWatchParty: (options: CreateWatchPartyOptions) => Promise<void>;
   onJoinWatchParty: (roomCode: string, userName: string) => Promise<void>;
   onLeaveWatchParty?: () => void;
   onOpenMedia: (item: MediaItem) => void;
 }
-
-type CatalogPickerEntry =
-  | {
-      kind: 'single';
-      key: string;
-      title: string;
-      subtitle: string;
-      item: MediaItem;
-      searchText: string;
-    }
-  | {
-      kind: 'series';
-      key: string;
-      title: string;
-      subtitle: string;
-      seasons: number[];
-      episodes: MediaItem[];
-      searchText: string;
-    };
 
 interface DlnaDevice {
   id: string;
@@ -103,7 +93,6 @@ export function CastView({
   onJoinSession,
   onDisconnectSession,
   onSendCommand,
-  onOpenTvMode,
   onCreateWatchParty,
   onJoinWatchParty,
   onLeaveWatchParty,
@@ -119,7 +108,6 @@ export function CastView({
   const [screensLoading, setScreensLoading] = useState(false);
   const [selectedDlnaId, setSelectedDlnaId] = useState('');
   const [selectedMediaId, setSelectedMediaId] = useState('');
-  const [selectedServerUrl, setSelectedServerUrl] = useState('');
   const [dlnaLoading, setDlnaLoading] = useState(false);
   const [dlnaBusy, setDlnaBusy] = useState(false);
   const [manualTvIp, setManualTvIp] = useState('');
@@ -135,12 +123,11 @@ export function CastView({
     updatedAt: number;
   } | null>(null);
 
-  const [partyUser, setPartyUser] = useState(defaultUserName || 'Hôte');
-  const [roomName, setRoomName] = useState('');
+  const partyAccountName = (defaultUserName || '').trim() || 'Hôte';
   const [customPin, setCustomPin] = useState('');
   const [mediaSearch, setMediaSearch] = useState('');
   const [selectedEntryKey, setSelectedEntryKey] = useState<string>('');
-  const [selectedSeason, setSelectedSeason] = useState<number>(1);
+  const [selectedSeason, setSelectedSeason] = useState<number | null>(null);
   const [selectedEpisodeId, setSelectedEpisodeId] = useState<string>('');
   const [autoPlayNextEpisode, setAutoPlayNextEpisode] = useState<boolean>(true);
   const [creatingParty, setCreatingParty] = useState(false);
@@ -148,84 +135,26 @@ export function CastView({
   const [partyError, setPartyError] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
 
-  const tvUrl = `${network?.lanUrls[0] || getPlayOnServerOrigin()}/?mode=tv`;
+  const autoTvBaseUrl = resolveAutoLocalServerUrl(network?.lanUrls, getPlayOnServerOrigin());
+  const tvUrl = `${autoTvBaseUrl || network?.lanUrls[0] || getPlayOnServerOrigin()}/?mode=tv`;
 
-  // Group server catalog into individual media + grouped series for clean selection
-  const catalogEntries = useMemo<CatalogPickerEntry[]>(() => {
-    const seriesMap = new Map<string, MediaItem[]>();
-    const singles: CatalogPickerEntry[] = [];
+  // Group server video catalog into films + series folders (no music, no subfolder clutter)
+  const catalogEntries = useMemo<PartyCatalogEntry[]>(
+    () => buildPartyCatalogEntries(catalog),
+    [catalog]
+  );
 
-    for (const item of catalog) {
-      if (isSeriesMediaItem(item)) {
-        const seriesKey = (item.seriesName || item.title || item.id).trim().toLowerCase();
-        const existing = seriesMap.get(seriesKey) || [];
-        existing.push(item);
-        seriesMap.set(seriesKey, existing);
-      } else {
-        singles.push({
-          kind: 'single',
-          key: `item:${item.id}`,
-          title: item.title,
-          subtitle: `${item.category}${item.year ? ` · ${item.year}` : ''}${item.durationSec > 0 ? ` · ${formatDuration(item.durationSec)}` : ''}`,
-          item,
-          searchText: `${item.title} ${item.category} ${item.artistName || ''} ${item.year || ''} ${item.description || ''}`.toLowerCase(),
-        });
-      }
-    }
+  const filteredEntries = useMemo(
+    () => filterPartyCatalogEntries(catalogEntries, mediaSearch),
+    [catalogEntries, mediaSearch]
+  );
 
-    const seriesEntries: CatalogPickerEntry[] = Array.from(seriesMap.entries()).map(
-      ([seriesKey, eps]) => {
-        const sortedEps = [...eps].sort((a, b) => {
-          const sa = a.seasonNumber || 1;
-          const sb = b.seasonNumber || 1;
-          if (sa !== sb) return sa - sb;
-          const ea = a.episodeNumber || 0;
-          const eb = b.episodeNumber || 0;
-          if (ea !== eb) return ea - eb;
-          return a.title.localeCompare(b.title);
-        });
-        const seasons = Array.from(
-          new Set(sortedEps.map((ep) => ep.seasonNumber || 1))
-        ).sort((a, b) => a - b);
-        const seriesTitle = (sortedEps[0]?.seriesName || sortedEps[0]?.title || 'Série').trim();
-        return {
-          kind: 'series',
-          key: `series:${seriesKey}`,
-          title: seriesTitle,
-          subtitle: `Série · ${seasons.length} saison${seasons.length > 1 ? 's' : ''} · ${sortedEps.length} épisode${sortedEps.length > 1 ? 's' : ''}`,
-          seasons,
-          episodes: sortedEps,
-          searchText: `${seriesTitle} séries ${sortedEps
-            .map((e) => `${e.title} ${e.description || ''}`)
-            .join(' ')}`.toLowerCase(),
-        };
-      }
-    );
-
-    return [...seriesEntries, ...singles].sort((a, b) => a.title.localeCompare(b.title));
-  }, [catalog]);
-
-  const filteredEntries = useMemo(() => {
-    const q = mediaSearch.trim().toLowerCase();
-    if (!q) return catalogEntries;
-    return catalogEntries.filter((entry) => entry.searchText.includes(q));
-  }, [catalogEntries, mediaSearch]);
-
-  // Keep a valid default selection whenever catalog loads
+  // Clear stale selection if the catalog changes and the selected entry no longer exists
   useEffect(() => {
-    if (catalogEntries.length === 0) return;
-    if (!selectedEntryKey || !catalogEntries.some((e) => e.key === selectedEntryKey)) {
-      const first = catalogEntries[0];
-      setSelectedEntryKey(first.key);
-      if (first.kind === 'series') {
-        const firstSeason = first.seasons[0] ?? 1;
-        setSelectedSeason(firstSeason);
-        const firstEp =
-          first.episodes.find((ep) => (ep.seasonNumber || 1) === firstSeason) || first.episodes[0];
-        setSelectedEpisodeId(firstEp?.id || '');
-      } else {
-        setSelectedEpisodeId(first.item.id);
-      }
+    if (selectedEntryKey && !catalogEntries.some((e) => e.key === selectedEntryKey)) {
+      setSelectedEntryKey('');
+      setSelectedSeason(null);
+      setSelectedEpisodeId('');
     }
   }, [catalogEntries, selectedEntryKey]);
 
@@ -235,35 +164,43 @@ export function CastView({
   );
 
   const selectedSeriesSeasonEpisodes = useMemo(() => {
-    if (!selectedEntry || selectedEntry.kind !== 'series') return [];
+    if (!selectedEntry || selectedEntry.kind !== 'series' || selectedSeason === null) return [];
     return selectedEntry.episodes.filter((ep) => (ep.seasonNumber || 1) === selectedSeason);
   }, [selectedEntry, selectedSeason]);
 
   const resolvedMedia = useMemo<MediaItem | null>(() => {
     if (!selectedEntry) return null;
     if (selectedEntry.kind === 'single') return selectedEntry.item;
+    if (selectedSeason === null) return null;
     return (
       selectedSeriesSeasonEpisodes.find((ep) => ep.id === selectedEpisodeId) ||
       selectedSeriesSeasonEpisodes[0] ||
-      selectedEntry.episodes[0] ||
       null
     );
-  }, [selectedEntry, selectedSeriesSeasonEpisodes, selectedEpisodeId]);
+  }, [selectedEntry, selectedSeason, selectedSeriesSeasonEpisodes, selectedEpisodeId]);
 
-  const handleSelectEntry = (entry: CatalogPickerEntry) => {
+  const handleSelectEntry = (entry: PartyCatalogEntry) => {
+    setPartyError('');
     setSelectedEntryKey(entry.key);
     if (entry.kind === 'series') {
-      const firstSeason = entry.seasons[0] ?? 1;
-      setSelectedSeason(firstSeason);
-      const firstEp =
-        entry.episodes.find((ep) => (ep.seasonNumber || 1) === firstSeason) || entry.episodes[0];
-      setSelectedEpisodeId(firstEp?.id || '');
+      if (entry.seasons.length === 1) {
+        const onlySeason = entry.seasons[0] ?? 1;
+        setSelectedSeason(onlySeason);
+        const firstEp =
+          entry.episodes.find((ep) => (ep.seasonNumber || 1) === onlySeason) || entry.episodes[0];
+        setSelectedEpisodeId(firstEp?.id || '');
+      } else {
+        setSelectedSeason(null);
+        setSelectedEpisodeId('');
+      }
     } else {
+      setSelectedSeason(null);
       setSelectedEpisodeId(entry.item.id);
     }
   };
 
   const handleSelectSeason = (seasonNum: number) => {
+    setPartyError('');
     setSelectedSeason(seasonNum);
     if (selectedEntry?.kind === 'series') {
       const firstEp =
@@ -331,27 +268,29 @@ export function CastView({
 
   const handleStartWatchParty = async () => {
     setPartyError('');
-    const targetMedia = resolvedMedia || catalog[0] || null;
-    if (!targetMedia) {
-      setPartyError('Aucun média disponible sur le serveur.');
+    if (!resolvedMedia) {
+      setPartyError(
+        selectedEntry?.kind === 'series' && selectedSeason === null
+          ? 'Choisissez d’abord une saison, puis un épisode.'
+          : 'Sélectionnez un film ou une série sur le serveur.'
+      );
       return;
     }
-    const cleanPin = customPin.replace(/\D/g, '');
-    if (customPin.trim() && cleanPin.length !== 4) {
-      setPartyError('Le code personnalisé doit contenir exactement 4 chiffres.');
+    const codeCheck = validateCustomPartyCode(customPin);
+    if (!codeCheck.ok) {
+      setPartyError(codeCheck.error);
       return;
     }
     setCreatingParty(true);
     try {
-      const cleanUser = partyUser.trim() || 'Hôte';
       await onCreateWatchParty({
-        userName: cleanUser,
-        roomName: roomName.trim() || `Salon de ${cleanUser}`,
-        mediaId: targetMedia.id,
-        customCode: cleanPin.length === 4 ? cleanPin : undefined,
+        userName: partyAccountName,
+        roomName: `Salon de ${partyAccountName}`,
+        mediaId: resolvedMedia.id,
+        customCode: codeCheck.customCode,
         autoPlayNextEpisode,
       });
-      onOpenMedia(targetMedia);
+      onOpenMedia(resolvedMedia);
     } catch (err) {
       setPartyError(
         err instanceof Error ? err.message : 'Impossible de créer le salon simultané.'
@@ -370,7 +309,7 @@ export function CastView({
       return;
     }
     try {
-      await onJoinWatchParty(rawCode, partyUser.trim() || 'Invité');
+      await onJoinWatchParty(rawCode, partyAccountName);
     } catch (err) {
       setPartyError(err instanceof Error ? err.message : 'Salon introuvable.');
     }
@@ -388,16 +327,19 @@ export function CastView({
     [catalog]
   );
   const selectedMedia = videoCatalog.find((item) => item.id === selectedMediaId) || null;
-  const lanServerUrls = useMemo(
-    () => network?.lanUrls?.filter((url) => /^http:\/\/.+/i.test(url)) || [],
-    [network?.lanUrls]
+  const selectedDlnaDevice = useMemo(
+    () => dlnaDevices.find((device) => device.id === selectedDlnaId) || null,
+    [dlnaDevices, selectedDlnaId]
   );
-
-  useEffect(() => {
-    if (!selectedServerUrl || !lanServerUrls.includes(selectedServerUrl)) {
-      setSelectedServerUrl(lanServerUrls[0] || '');
-    }
-  }, [lanServerUrls, selectedServerUrl]);
+  const autoLocalServerUrl = useMemo(
+    () =>
+      resolveAutoLocalServerUrl(
+        network?.lanUrls,
+        getPlayOnServerOrigin(),
+        selectedDlnaDevice?.host
+      ),
+    [network?.lanUrls, selectedDlnaDevice?.host]
+  );
 
   useEffect(() => {
     const partyMediaId = watchParty?.mediaId || null;
@@ -554,9 +496,13 @@ export function CastView({
 
   const castMediaToDlna = useCallback(
     async (media: MediaItem, deviceId: string) => {
-      if (!selectedServerUrl) {
-        throw new Error('Choisissez une adresse LAN du serveur PlayOn avant de diffuser.');
-      }
+      const targetDevice = dlnaDevices.find((device) => device.id === deviceId);
+      const serverUrl =
+        resolveAutoLocalServerUrl(
+          network?.lanUrls,
+          getPlayOnServerOrigin(),
+          targetDevice?.host
+        ) || autoLocalServerUrl;
       const party = watchParty?.mediaId === media.id ? watchParty : null;
       const response = await fetch('/api/cast/dlna/play', {
         method: 'POST',
@@ -564,7 +510,7 @@ export function CastView({
         body: JSON.stringify({
           deviceId,
           mediaId: media.id,
-          serverUrl: selectedServerUrl,
+          ...(serverUrl ? { serverUrl } : {}),
           positionSec: party?.positionSec || 0,
           status: party?.status || 'playing',
         }),
@@ -581,18 +527,18 @@ export function CastView({
           updatedAt: party.updatedAt,
         };
         setDlnaMessage(
-          `Lecture du salon « ${party.roomName} » envoyée à ${dlnaDevices.find((device) => device.id === deviceId)?.name || 'votre téléviseur'}.`
+          `Lecture du salon « ${party.roomName} » envoyée à ${targetDevice?.name || 'votre téléviseur'}.`
         );
       } else {
         setPartyCastTarget(null);
         lastPartyCastStateRef.current = null;
         setDlnaMessage(
-          `Lecture envoyée à ${dlnaDevices.find((device) => device.id === deviceId)?.name || 'votre téléviseur'}.`
+          `Lecture envoyée à ${targetDevice?.name || 'votre téléviseur'}.`
         );
       }
       setDlnaError('');
     },
-    [authHeaders, dlnaDevices, selectedServerUrl, watchParty]
+    [authHeaders, autoLocalServerUrl, dlnaDevices, network?.lanUrls, watchParty]
   );
 
   useEffect(() => {
@@ -996,7 +942,10 @@ export function CastView({
                   </h2>
                 </div>
                 <p className="text-xs sm:text-sm text-[#9AA3B2] leading-relaxed">
-                  Créez un salon avec nom et code à 4 chiffres, recherchez un film ou une série et regardez ensemble en temps réel.
+                  Créez un salon avec un code à 4 chiffres, choisissez un film ou une série et regardez ensemble en temps réel.
+                </p>
+                <p className="text-xs text-[#9AA3B2]">
+                  Utilisateur : <span className="font-medium text-[#F4F5F7]">{partyAccountName}</span>
                 </p>
               </div>
             </div>
@@ -1004,15 +953,33 @@ export function CastView({
             {watchParty && (
               <div className="p-4 rounded-xl bg-[#090B10] border border-[#22C55E]/35 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-[#F4F5F7] truncate">
-                      {watchParty.roomName || 'Salon actif'}
-                    </p>
-                    <p className="text-xs text-[#9AA3B2] truncate">
-                      {currentPartyMedia
-                        ? `${currentPartyMedia.seriesName ? `${currentPartyMedia.seriesName} · ` : ''}${formatSeriesEpisodeLabel(currentPartyMedia) ? `${formatSeriesEpisodeLabel(currentPartyMedia)} — ` : ''}${currentPartyMedia.title}`
-                        : 'Lecture synchronisée active'}
-                    </p>
+                  <div className="flex items-center gap-3 min-w-0">
+                    {currentPartyMedia && (currentPartyMedia.posterUrl || currentPartyMedia.backdropUrl) && (
+                      <img
+                        src={getFastCoverUrl(
+                          currentPartyMedia.posterUrl || currentPartyMedia.backdropUrl,
+                          'thumb'
+                        )}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                        className="w-10 aspect-[2/3] rounded-md object-cover shrink-0 bg-[#171C28]"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#F4F5F7] truncate">
+                        {watchParty.roomName || 'Salon actif'}
+                      </p>
+                      <p className="text-xs text-[#9AA3B2] truncate">
+                        {currentPartyMedia
+                          ? `${currentPartyMedia.seriesName ? `${currentPartyMedia.seriesName} · ` : ''}${formatSeriesEpisodeLabel(currentPartyMedia) ? `${formatSeriesEpisodeLabel(currentPartyMedia)} — ` : ''}${currentPartyMedia.title}`
+                          : 'Lecture synchronisée active'}
+                      </p>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1071,58 +1038,28 @@ export function CastView({
               </div>
             )}
 
-            {/* Salon Identity + 4-digit PIN */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label htmlFor="wp-room-name" className="block text-xs text-[#9AA3B2]">
-                  Nom du salon
-                </label>
-                <input
-                  id="wp-room-name"
-                  type="text"
-                  maxLength={48}
-                  value={roomName}
-                  onChange={(e) => setRoomName(e.target.value)}
-                  placeholder="Ex. Soirée Ciné"
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="wp-user-name" className="block text-xs text-[#9AA3B2]">
-                  Votre pseudo
-                </label>
-                <input
-                  id="wp-user-name"
-                  type="text"
-                  maxLength={32}
-                  value={partyUser}
-                  onChange={(e) => setPartyUser(e.target.value)}
-                  placeholder="Votre pseudo"
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="wp-custom-pin" className="block text-xs text-[#9AA3B2]">
-                  Code à 4 chiffres
-                </label>
-                <input
-                  id="wp-custom-pin"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={4}
-                  value={customPin}
-                  onChange={(e) => setCustomPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="Auto (ex. 4821)"
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 font-mono tabular-nums text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                />
-              </div>
+            {/* 4-digit PIN (account user name is applied automatically) */}
+            <div className="space-y-1">
+              <label htmlFor="wp-custom-pin" className="block text-xs text-[#9AA3B2]">
+                Code à 4 chiffres
+              </label>
+              <input
+                id="wp-custom-pin"
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                value={customPin}
+                onChange={(e) => setCustomPin(sanitizePartyCustomCodeInput(e.target.value))}
+                placeholder="Auto (ex. 4821)"
+                className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 font-mono tabular-nums text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C] min-h-[44px]"
+              />
             </div>
 
-            {/* Server-wide Media Search & Picker */}
+            {/* Server-wide Films & Series Search & Picker (No music, no subfolder clutter) */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="wp-media-search" className="text-xs font-medium text-[#F4F5F7]">
-                  Choisir un film, une série ou une musique sur le serveur
+                  Choisir un film ou une série sur le serveur
                 </label>
                 <span className="text-[11px] font-mono tabular-nums text-[#9AA3B2]">
                   {filteredEntries.length} résultat{filteredEntries.length > 1 ? 's' : ''}
@@ -1136,8 +1073,8 @@ export function CastView({
                   type="search"
                   value={mediaSearch}
                   onChange={(e) => setMediaSearch(e.target.value)}
-                  placeholder="Rechercher parmi tout le serveur (titre, série, année)..."
-                  className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                  placeholder="Rechercher un film ou un dossier série..."
+                  className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C] min-h-[44px]"
                 />
                 {mediaSearch && (
                   <button
@@ -1151,35 +1088,47 @@ export function CastView({
                 )}
               </div>
 
-              <div className="max-h-52 overflow-y-auto playon-scroll border border-white/[0.08] rounded-xl divide-y divide-white/[0.06] bg-[#090B10]/80">
+              <div className="max-h-60 overflow-y-auto playon-scroll border border-white/[0.08] rounded-xl divide-y divide-white/[0.06] bg-[#090B10]/80">
                 {filteredEntries.length === 0 ? (
                   <p className="px-4 py-6 text-center text-xs text-[#9AA3B2]">
-                    Aucun média ne correspond à « {mediaSearch} ».
+                    {mediaSearch
+                      ? `Aucun film ou série ne correspond à « ${mediaSearch} ».`
+                      : 'Aucun film ou série disponible sur le serveur.'}
                   </p>
                 ) : (
                   filteredEntries.map((entry) => {
                     const active = selectedEntry?.key === entry.key;
-                    const Icon =
-                      entry.kind === 'series'
-                        ? Tv
-                        : entry.item.mediaKind === 'audio'
-                          ? Music
-                          : Film;
+                    const Icon = entry.kind === 'series' ? Tv : Film;
                     return (
                       <button
                         key={entry.key}
                         type="button"
                         onClick={() => handleSelectEntry(entry)}
-                        className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                        className={`w-full px-3 py-2 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                           active ? 'bg-[#FB923C]/15' : 'hover:bg-[#171C28]/80'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <Icon
-                            className={`w-4 h-4 shrink-0 ${
-                              active ? 'text-[#FB923C]' : 'text-[#9AA3B2]'
-                            }`}
-                          />
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="relative flex aspect-[2/3] w-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-gradient-to-br from-[#1B2232] to-[#0D1119] text-[#9AA3B2]">
+                            <Icon
+                              className={`w-4 h-4 ${
+                                active ? 'text-[#FB923C]' : 'text-[#9AA3B2]'
+                              }`}
+                            />
+                            {entry.coverUrl && (
+                              <img
+                                src={entry.coverUrl}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  e.currentTarget.style.display = 'none';
+                                }}
+                                className="absolute inset-0 h-full w-full object-cover"
+                              />
+                            )}
+                          </div>
                           <div className="min-w-0">
                             <p
                               className={`text-xs font-medium truncate ${
@@ -1199,50 +1148,117 @@ export function CastView({
               </div>
             </div>
 
-            {/* Cascading Season -> Episode selector when a Series is chosen */}
+            {/* Cascading Season -> Episode selector shown ONLY after selecting a Series */}
             {selectedEntry?.kind === 'series' && (
-              <div className="p-3.5 rounded-xl bg-[#090B10] border border-[#FB923C]/30 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label htmlFor="wp-season-select" className="block text-xs text-[#9AA3B2]">
-                      Saison
-                    </label>
-                    <select
-                      id="wp-season-select"
-                      value={selectedSeason}
-                      onChange={(e) => handleSelectSeason(Number(e.target.value))}
-                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/15 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                    >
-                      {selectedEntry.seasons.map((seasonNum) => (
-                        <option key={seasonNum} value={seasonNum}>
-                          Saison {seasonNum}
-                        </option>
-                      ))}
-                    </select>
+              <div className="p-3.5 rounded-xl bg-[#090B10] border border-[#FB923C]/35 space-y-3">
+                <div className="flex items-center gap-3">
+                  <div className="relative flex aspect-[2/3] w-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-gradient-to-br from-[#1B2232] to-[#0D1119] text-[#FB923C]">
+                    <Tv className="w-4 h-4" />
+                    {selectedEntry.coverUrl && (
+                      <img
+                        src={selectedEntry.coverUrl}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                        className="absolute inset-0 h-full w-full object-cover"
+                      />
+                    )}
                   </div>
-
-                  <div className="space-y-1">
-                    <label htmlFor="wp-episode-select" className="block text-xs text-[#9AA3B2]">
-                      Épisode
-                    </label>
-                    <select
-                      id="wp-episode-select"
-                      value={resolvedMedia?.id || ''}
-                      onChange={(e) => setSelectedEpisodeId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/15 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                    >
-                      {selectedSeriesSeasonEpisodes.map((ep) => (
-                        <option key={ep.id} value={ep.id}>
-                          {ep.episodeNumber
-                            ? `Ép. ${String(ep.episodeNumber).padStart(2, '0')} · `
-                            : ''}
-                          {ep.title}
-                          {ep.durationSec > 0 ? ` (${formatDuration(ep.durationSec)})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#F4F5F7] truncate">
+                      {selectedEntry.title}
+                    </p>
+                    <p className="text-[11px] text-[#9AA3B2]">{selectedEntry.subtitle}</p>
                   </div>
                 </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-[#D1D5DB]">1. Choisir la saison</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedEntry.seasons.map((seasonNum) => {
+                      const isSeasonActive = selectedSeason === seasonNum;
+                      return (
+                        <button
+                          key={seasonNum}
+                          type="button"
+                          onClick={() => handleSelectSeason(seasonNum)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer min-h-[36px] ${
+                            isSeasonActive
+                              ? 'playon-btn-primary'
+                              : 'bg-[#11151E] border border-white/15 text-[#D1D5DB] hover:border-[#FB923C]/60'
+                          }`}
+                        >
+                          Saison {seasonNum}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {selectedSeason !== null && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-medium text-[#D1D5DB]">
+                      2. Choisir l’épisode (Saison {selectedSeason})
+                    </p>
+                    <div className="max-h-48 overflow-y-auto playon-scroll border border-white/[0.08] rounded-xl divide-y divide-white/[0.06] bg-[#11151E]/80">
+                      {selectedSeriesSeasonEpisodes.map((ep) => {
+                        const isEpActive = resolvedMedia?.id === ep.id;
+                        const epCover = getPartyItemCoverUrl(ep, selectedEntry.coverUrl);
+                        return (
+                          <button
+                            key={ep.id}
+                            type="button"
+                            onClick={() => setSelectedEpisodeId(ep.id)}
+                            className={`w-full px-3 py-2 flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer ${
+                              isEpActive ? 'bg-[#FB923C]/15' : 'hover:bg-[#171C28]/80'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="relative flex aspect-[2/3] w-8 shrink-0 items-center justify-center overflow-hidden rounded bg-[#090B10] text-[#9AA3B2]">
+                                <Tv className="w-3.5 h-3.5" />
+                                {epCover && (
+                                  <img
+                                    src={epCover}
+                                    alt=""
+                                    loading="lazy"
+                                    decoding="async"
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) => {
+                                      e.currentTarget.style.display = 'none';
+                                    }}
+                                    className="absolute inset-0 h-full w-full object-cover"
+                                  />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p
+                                  className={`text-xs font-medium truncate ${
+                                    isEpActive ? 'text-[#FDBA74]' : 'text-[#F4F5F7]'
+                                  }`}
+                                >
+                                  {ep.episodeNumber
+                                    ? `Ép. ${String(ep.episodeNumber).padStart(2, '0')} · `
+                                    : ''}
+                                  {ep.title}
+                                </p>
+                                {ep.durationSec > 0 && (
+                                  <p className="text-[11px] text-[#9AA3B2]">
+                                    {formatDuration(ep.durationSec)}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            {isEpActive && <Check className="w-4 h-4 text-[#FB923C] shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1281,7 +1297,7 @@ export function CastView({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
               <button
                 type="button"
-                disabled={creatingParty || catalog.length === 0}
+                disabled={creatingParty || !resolvedMedia}
                 onClick={handleStartWatchParty}
                 className="px-4 py-2.5 rounded-xl playon-btn-primary text-xs sm:text-sm cursor-pointer disabled:opacity-50 min-h-[44px]"
               >
@@ -1307,37 +1323,6 @@ export function CastView({
               </form>
             </div>
             {partyError && <p className="text-xs text-[#EF4444]">{partyError}</p>}
-          </div>
-
-          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
-            <div className="flex items-center gap-2.5">
-              <Tv className="w-5 h-5 text-[#FB923C]" />
-              <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                Écran Récepteur Fire TV Stick &amp; Android TV
-              </h2>
-            </div>
-            <p className="text-sm text-[#9AA3B2] leading-relaxed">
-              Affiche une interface plein écran pilotable à la télécommande (D-pad) et génère un code d’appairage temps réel.
-            </p>
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={onOpenTvMode}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
-              >
-                <Tv className="w-4 h-4" />
-                <span>Passer cet écran en Mode TV</span>
-              </button>
-              <a
-                href="/?mode=tv"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:bg-white/10"
-              >
-                <span>Nouvel onglet</span>
-                <ExternalLink className="w-4 h-4" />
-              </a>
-            </div>
           </div>
 
           <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
@@ -1422,22 +1407,6 @@ export function CastView({
                   </select>
                 </label>
                 <label className="space-y-1 text-xs text-[#9AA3B2]">
-                  Adresse locale du serveur
-                  <select
-                    name="cast-dlna-server-url"
-                    value={selectedServerUrl}
-                    onChange={(event) => setSelectedServerUrl(event.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7]"
-                  >
-                    {lanServerUrls.length === 0 && (
-                      <option value="" disabled>Adresse LAN introuvable</option>
-                    )}
-                    {lanServerUrls.map((url) => (
-                      <option key={url} value={url}>{url}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="space-y-1 text-xs text-[#9AA3B2] sm:col-span-2">
                   Film à projeter
                   <select
                     name="cast-dlna-media"
@@ -1454,13 +1423,7 @@ export function CastView({
                 </label>
                 <button
                   type="button"
-                  disabled={
-                    dlnaBusy ||
-                    !selectedDlnaId ||
-                    !selectedMedia ||
-                    !selectedServerUrl ||
-                    lanServerUrls.length === 0
-                  }
+                  disabled={dlnaBusy || !selectedDlnaId || !selectedMedia}
                   onClick={() => {
                     if (!selectedMedia || !selectedDlnaId) return;
                     setDlnaBusy(true);
@@ -1493,7 +1456,7 @@ export function CastView({
                 {dlnaError || dlnaMessage}
               </p>
             )}
-            {lanServerUrls.length === 0 && (
+            {network && !autoLocalServerUrl && (
               <p className="text-xs text-[#EF4444]">
                 PlayOn ne détecte pas d’adresse HTTP locale. La diffusion vers un téléviseur exige
                 que l’hôte soit accessible sur le même réseau.

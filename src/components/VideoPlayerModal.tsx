@@ -63,6 +63,7 @@ import {
   formatAudioTrackButtonLabel,
   formatAudioTrackOptionText,
   formatPlayerTime,
+  formatSeriesEpisodeLabel,
   getClientDeviceMeta,
   getClientTabSyncId,
   getFastCoverUrl,
@@ -83,6 +84,11 @@ import {
   shouldApplyWatchPartySeek,
   shouldRestartTranscodedPlaybackForPartySeek,
 } from '../utils/watchPartySync';
+import {
+  isWatchPartyEligibleMedia,
+  sanitizePartyCustomCodeInput,
+  validateCustomPartyCode,
+} from '../utils/watchPartyCatalog';
 import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
 import { resolveAdjacentMediaItems } from '../utils/playerQueue';
@@ -894,8 +900,7 @@ export function VideoPlayerModal({
     mediaKind: media?.mediaKind || 'video',
   };
 
-  const [partyNameInput, setPartyNameInput] = useState(watchPartyUserName || 'Spectateur');
-  const [partyRoomNameInput, setPartyRoomNameInput] = useState('');
+  const partyAccountName = (watchPartyUserName || '').trim() || 'Hôte';
   const [partyCustomPinInput, setPartyCustomPinInput] = useState('');
   const [partyAutoNextInput, setPartyAutoNextInput] = useState(true);
   const [partyCodeInput, setPartyCodeInput] = useState('');
@@ -4410,18 +4415,21 @@ export function VideoPlayerModal({
   const handleCreateParty = async () => {
     if (!media) return;
     setPartyError('');
-    const cleanPin = partyCustomPinInput.replace(/\D/g, '');
-    if (partyCustomPinInput.trim() && cleanPin.length !== 4) {
-      setPartyError('Le code personnalisé doit contenir exactement 4 chiffres.');
+    if (!isWatchPartyEligibleMedia(media)) {
+      setPartyError('La musique n’est pas disponible en Watch Party.');
+      return;
+    }
+    const codeCheck = validateCustomPartyCode(partyCustomPinInput);
+    if (!codeCheck.ok) {
+      setPartyError(codeCheck.error);
       return;
     }
     try {
-      const cleanUser = partyNameInput.trim() || 'Hôte';
       await onCreateWatchParty({
-        userName: cleanUser,
-        roomName: partyRoomNameInput.trim() || `Salon de ${cleanUser}`,
+        userName: partyAccountName,
+        roomName: `Salon de ${partyAccountName}`,
         mediaId: media.id,
-        customCode: cleanPin.length === 4 ? cleanPin : undefined,
+        customCode: codeCheck.customCode,
         autoPlayNextEpisode: partyAutoNextInput,
       });
     } catch (err) {
@@ -4435,7 +4443,7 @@ export function VideoPlayerModal({
     e.preventDefault();
     setPartyError('');
     try {
-      await onJoinWatchParty(partyCodeInput.trim().toUpperCase(), partyNameInput.trim() || 'Invité');
+      await onJoinWatchParty(partyCodeInput.trim().toUpperCase(), partyAccountName);
     } catch (err) {
       setPartyError(err instanceof Error ? err.message : 'Salon introuvable. Vérifiez le code à 4 chiffres.');
     }
@@ -5429,7 +5437,7 @@ export function VideoPlayerModal({
                 </button>
               )}
 
-              {canUseWatchParty && (
+              {canUseWatchParty && isWatchPartyEligibleMedia(media) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -5584,46 +5592,49 @@ export function VideoPlayerModal({
         >
           <div className="w-full max-w-none space-y-3">
             {/* Watch Party Drawer */}
-            {canUseWatchParty && drawerTab === 'party' && (
+            {canUseWatchParty && isWatchPartyEligibleMedia(media) && drawerTab === 'party' && (
               <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-4">
                 {!watchParty ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
                     <div className="space-y-2.5">
-                      <p className="text-sm font-semibold text-[#F4F5F7]">
-                        Créer une session de lecture simultanée
-                      </p>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <input
-                          name="player-party-room-name"
-                          type="text"
-                          maxLength={48}
-                          value={partyRoomNameInput}
-                          onChange={(e) => setPartyRoomNameInput(e.target.value)}
-                          placeholder="Nom du salon"
-                          className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
-                        />
-                        <input
-                          name="player-party-user-name"
-                          type="text"
-                          maxLength={32}
-                          value={partyNameInput}
-                          onChange={(e) => setPartyNameInput(e.target.value)}
-                          placeholder="Votre pseudo"
-                          className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
-                        />
-                        <input
-                          name="player-party-pin"
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={4}
-                          value={partyCustomPinInput}
-                          onChange={(e) =>
-                            setPartyCustomPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))
-                          }
-                          placeholder="Code 4 chiffres"
-                          className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 font-mono tabular-nums text-xs text-[#F4F5F7]"
-                        />
+                      <div className="flex items-center gap-3">
+                        {(media.posterUrl || media.backdropUrl) && (
+                          <img
+                            src={getFastCoverUrl(media.posterUrl || media.backdropUrl, 'thumb')}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="w-10 aspect-[2/3] rounded-md object-cover shrink-0 bg-[#090B10]"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#F4F5F7] truncate">
+                            Créer un Watch Party · {partyAccountName}
+                          </p>
+                          <p className="text-xs text-[#9AA3B2] truncate">
+                            {media.seriesName
+                              ? `${media.seriesName} · ${formatSeriesEpisodeLabel(media) || media.title}`
+                              : media.title}
+                          </p>
+                        </div>
                       </div>
+                      <input
+                        name="player-party-pin"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={partyCustomPinInput}
+                        onChange={(e) =>
+                          setPartyCustomPinInput(sanitizePartyCustomCodeInput(e.target.value))
+                        }
+                        placeholder="Code à 4 chiffres (optionnel)"
+                        aria-label="Code à 4 chiffres"
+                        className="w-full px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 font-mono tabular-nums text-xs text-[#F4F5F7]"
+                      />
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="inline-flex items-center gap-1.5 text-xs text-[#9AA3B2]">
                           <span>Enchaîner épisodes :</span>

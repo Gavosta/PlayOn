@@ -1218,7 +1218,11 @@ export default function App() {
 
       if (initialPartyCode && loadedItems.length > 0) {
         try {
-          await joinWatchParty(initialPartyCode, 'Invité', loadedItems);
+          const autoJoinName =
+            meJson?.user?.displayName ||
+            meJson?.user?.username ||
+            'Invité';
+          await joinWatchParty(initialPartyCode, autoJoinName, loadedItems);
         } catch {
           // Ignore invalid invite code
         }
@@ -2624,6 +2628,14 @@ export default function App() {
 
   const activeProfile =
     familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
+  const resolvedWatchPartyUserName =
+    (
+      authState.user?.displayName ||
+      authState.user?.username ||
+      activeProfile?.name ||
+      activeProfile?.username ||
+      ''
+    ).trim() || 'Hôte';
   const activeProfileLabel =
     activeProfile?.username ||
     activeProfile?.linkedUsername ||
@@ -2669,7 +2681,7 @@ export default function App() {
               canUseWatchParty={clientPermissions.canUseWatchParty}
               watchParty={watchParty}
               watchPartyConnection={watchPartyConnection}
-              defaultWatchPartyUserName={authState.user?.displayName || 'Hôte'}
+              defaultWatchPartyUserName={resolvedWatchPartyUserName}
               updateStatus={updateStatus}
               activeAccountId={authState.user?.id}
               activeProfileId={activeProfileId}
@@ -3743,16 +3755,12 @@ export default function App() {
                   pairedSession={pairedSession}
                   activeCastCode={activeCastCode}
                   watchParty={watchParty}
-                  defaultUserName={authState.user?.displayName || 'Hôte'}
+                  defaultUserName={resolvedWatchPartyUserName}
                   onJoinSession={joinCastSession}
                   onDisconnectSession={disconnectCastSession}
                   onSendCommand={(action, payload) =>
                     sendCastCommandToCode(activeCastCode, action, payload)
                   }
-                  onOpenTvMode={() => {
-                    reseedShuffleSeeds();
-                    setAppMode('tv');
-                  }}
                   onCreateWatchParty={createWatchParty}
                   onJoinWatchParty={joinWatchParty}
                   onLeaveWatchParty={leaveWatchParty}
@@ -4566,7 +4574,11 @@ export default function App() {
             }}
             onProgressUpdated={handlePlayerProgressUpdated}
             watchParty={watchParty}
-            watchPartyUserName={partyUserName}
+            watchPartyUserName={
+              partyUserName && partyUserName !== 'Spectateur'
+                ? partyUserName
+                : resolvedWatchPartyUserName
+            }
             onClose={() => {
               if (watchParty) {
                 leaveWatchParty();

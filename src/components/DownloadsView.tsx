@@ -19,7 +19,6 @@ import type {
 } from '../types/media';
 import { getPlayOnServerOrigin } from '../utils/clientVersion';
 import { PWAInstallButton } from './PWAInstallButton';
-import { ServerConnectionQrPanel } from './QrCodeTools';
 
 interface DownloadsViewProps {
   network: NetworkStatus | null;
@@ -317,8 +316,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
         </h1>
         <PWAInstallButton />
       </section>
-
-      <ServerConnectionQrPanel network={network} />
 
       {/* Client Player Apps */}
       <section className="space-y-3">

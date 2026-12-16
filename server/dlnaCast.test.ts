@@ -6,6 +6,7 @@ import {
   normalizeDlnaServerUrl,
   parseUpnpDeviceDescription,
   probeDlnaHost,
+  resolveAutoDlnaServerUrl,
 } from './dlnaCast.ts';
 
 test('DLNA playback accepts a private LAN server URL', () => {
@@ -23,6 +24,27 @@ test('DLNA playback rejects non-local or HTTPS server URLs', () => {
   assert.throws(
     () => normalizeDlnaServerUrl('https://192.168.1.25:3000'),
     /adresse HTTP locale/
+  );
+});
+
+test('resolveAutoDlnaServerUrl automatically selects best private LAN address from host or lanUrls', () => {
+  assert.equal(
+    resolveAutoDlnaServerUrl({
+      requestedServerUrl: '',
+      lanUrls: ['http://169.254.10.20:3000', 'http://192.168.2.50:3000'],
+      requestHostHeader: 'mon-tunnel.example.com',
+      port: 3000,
+    }),
+    'http://192.168.2.50:3000'
+  );
+  assert.equal(
+    resolveAutoDlnaServerUrl({
+      requestedServerUrl: '',
+      lanUrls: ['http://192.168.2.50:3000'],
+      requestHostHeader: '192.168.2.55:3000',
+      port: 3000,
+    }),
+    'http://192.168.2.55:3000'
   );
 });
 

@@ -235,6 +235,12 @@ export function stopPassiveSsdpListener(): void {
   }
 }
 
+export function getRendererHost(deviceId: string): string | null {
+  const renderer = rendererTargets.get(deviceId);
+  if (!renderer || renderer.expiresAt <= Date.now()) return null;
+  return renderer.host || null;
+}
+
 export function normalizeDlnaServerUrl(value: string): string {
   let url: URL;
   try {
@@ -251,6 +257,104 @@ export function normalizeDlnaServerUrl(value: string): string {
     throw new Error('La diffusion DLNA exige une adresse HTTP locale du serveur PlayOn.');
   }
   return url.origin;
+}
+
+export function resolveAutoDlnaServerUrl(options: {
+  requestedServerUrl?: string;
+  deviceId?: string;
+  lanUrls?: string[];
+  requestHostHeader?: string;
+  port?: number;
+}): string {
+  const candidates: string[] = [];
+  const tryPush = (raw: string | undefined) => {
+    if (!raw || typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    try {
+      const normalized = normalizeDlnaServerUrl(trimmed);
+      if (!candidates.includes(normalized)) {
+        candidates.push(normalized);
+      }
+    } catch {
+      // Ignore invalid/non-LAN URLs such as localhost or public HTTPS tunnels
+    }
+  };
+
+  tryPush(options.requestedServerUrl);
+
+  const hostHeader = typeof options.requestHostHeader === 'string' ? options.requestHostHeader.trim() : '';
+  if (hostHeader) {
+    const withScheme = hostHeader.includes('://') ? hostHeader : `http://${hostHeader}`;
+    try {
+      const parsed = new URL(withScheme);
+      if (!parsed.port && options.port) {
+        parsed.port = String(options.port);
+      }
+      tryPush(parsed.origin);
+    } catch {
+      // Ignore malformed Host header
+    }
+  }
+
+  for (const lanUrl of options.lanUrls || []) {
+    tryPush(lanUrl);
+  }
+
+  if (candidates.length === 0) {
+    if (options.requestedServerUrl && options.requestedServerUrl.trim()) {
+      return normalizeDlnaServerUrl(options.requestedServerUrl.trim());
+    }
+    throw new Error('Aucune adresse HTTP locale du serveur PlayOn détectée sur le réseau.');
+  }
+
+  const targetHost = options.deviceId ? getRendererHost(options.deviceId) : null;
+  const targetParts =
+    targetHost && isIP(targetHost) === 4 ? targetHost.split('.').map(Number) : null;
+
+  let normalizedRequested = '';
+  if (options.requestedServerUrl) {
+    try {
+      normalizedRequested = normalizeDlnaServerUrl(options.requestedServerUrl);
+    } catch {
+      normalizedRequested = '';
+    }
+  }
+
+  const scoreCandidate = (origin: string): number => {
+    const hostname = new URL(origin).hostname;
+    let score = 0;
+    if (isIP(hostname) === 4) {
+      const [a, b, c] = hostname.split('.').map(Number);
+      if (a === 169 && b === 254) score -= 500;
+      else if (a === 192 && b === 168) score += 100;
+      else if (a === 10) score += 80;
+      else if (a === 172 && b >= 16 && b <= 31) score += 60;
+
+      if (targetParts) {
+        if (a === targetParts[0] && b === targetParts[1] && c === targetParts[2]) {
+          score += 1000;
+        } else if (a === targetParts[0] && b === targetParts[1]) {
+          score += 200;
+        }
+      }
+    }
+    if (normalizedRequested && origin === normalizedRequested) {
+      score += 20;
+    }
+    return score;
+  };
+
+  let best = candidates[0];
+  let bestScore = scoreCandidate(best);
+  for (let i = 1; i < candidates.length; i += 1) {
+    const score = scoreCandidate(candidates[i]);
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidates[i];
+    }
+  }
+  return best;
 }
 
 function decodeXml(value: string): string {

@@ -107,6 +107,7 @@ import {
 import {
   buildPartyCatalogEntries,
   filterPartyCatalogEntries,
+  getPartyItemCoverUrl,
   sanitizePartyCustomCodeInput,
   validateCustomPartyCode,
 } from '../utils/watchPartyCatalog';
@@ -352,7 +353,7 @@ export function TvReceiverScreen({
   const [partyCustomCode, setPartyCustomCode] = useState('');
   const [partyMediaSearch, setPartyMediaSearch] = useState('');
   const [partySelectedKey, setPartySelectedKey] = useState('');
-  const [partySeason, setPartySeason] = useState(1);
+  const [partySeason, setPartySeason] = useState<number | null>(null);
   const [partyEpisodeId, setPartyEpisodeId] = useState('');
   const [partyRoomCode, setPartyRoomCode] = useState('');
   const [partyError, setPartyError] = useState('');
@@ -367,23 +368,10 @@ export function TvReceiverScreen({
     [partyCatalogEntries, partyMediaSearch]
   );
   useEffect(() => {
-    if (partyCatalogEntries.length === 0) {
+    if (partySelectedKey && !partyCatalogEntries.some((entry) => entry.key === partySelectedKey)) {
       setPartySelectedKey('');
+      setPartySeason(null);
       setPartyEpisodeId('');
-      return;
-    }
-    if (!partySelectedKey || !partyCatalogEntries.some((entry) => entry.key === partySelectedKey)) {
-      const first = partyCatalogEntries[0];
-      setPartySelectedKey(first.key);
-      if (first.kind === 'series') {
-        const firstSeason = first.seasons[0] ?? 1;
-        setPartySeason(firstSeason);
-        const firstEp =
-          first.episodes.find((ep) => (ep.seasonNumber || 1) === firstSeason) || first.episodes[0];
-        setPartyEpisodeId(firstEp?.id || '');
-      } else {
-        setPartyEpisodeId(first.item.id);
-      }
     }
   }, [partyCatalogEntries, partySelectedKey]);
   const selectedPartyEntry = useMemo(
@@ -391,7 +379,7 @@ export function TvReceiverScreen({
     [partyCatalogEntries, partySelectedKey]
   );
   const selectedPartySeasonEpisodes = useMemo(() => {
-    if (!selectedPartyEntry || selectedPartyEntry.kind !== 'series') return [];
+    if (!selectedPartyEntry || selectedPartyEntry.kind !== 'series' || partySeason === null) return [];
     return selectedPartyEntry.episodes.filter(
       (ep) => (ep.seasonNumber || 1) === partySeason
     );
@@ -399,13 +387,13 @@ export function TvReceiverScreen({
   const resolvedPartyMedia = useMemo<MediaItem | null>(() => {
     if (!selectedPartyEntry) return null;
     if (selectedPartyEntry.kind === 'single') return selectedPartyEntry.item;
+    if (partySeason === null) return null;
     return (
       selectedPartySeasonEpisodes.find((ep) => ep.id === partyEpisodeId) ||
       selectedPartySeasonEpisodes[0] ||
-      selectedPartyEntry.episodes[0] ||
       null
     );
-  }, [selectedPartyEntry, selectedPartySeasonEpisodes, partyEpisodeId]);
+  }, [selectedPartyEntry, partySeason, selectedPartySeasonEpisodes, partyEpisodeId]);
   const [streamTicket, setStreamTicket] = useState<string | null>(null);
   const [ticketLoading, setTicketLoading] = useState(false);
   const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
@@ -4015,16 +4003,23 @@ export function TvReceiverScreen({
                                 role="option"
                                 aria-selected={isSelected}
                                 onClick={() => {
+                                  setPartyError('');
                                   setPartySelectedKey(entry.key);
                                   if (entry.kind === 'series') {
-                                    const firstSeason = entry.seasons[0] ?? 1;
-                                    setPartySeason(firstSeason);
-                                    const firstEp =
-                                      entry.episodes.find(
-                                        (ep) => (ep.seasonNumber || 1) === firstSeason
-                                      ) || entry.episodes[0];
-                                    setPartyEpisodeId(firstEp?.id || '');
+                                    if (entry.seasons.length === 1) {
+                                      const onlySeason = entry.seasons[0] ?? 1;
+                                      setPartySeason(onlySeason);
+                                      const firstEp =
+                                        entry.episodes.find(
+                                          (ep) => (ep.seasonNumber || 1) === onlySeason
+                                        ) || entry.episodes[0];
+                                      setPartyEpisodeId(firstEp?.id || '');
+                                    } else {
+                                      setPartySeason(null);
+                                      setPartyEpisodeId('');
+                                    }
                                   } else {
+                                    setPartySeason(null);
                                     setPartyEpisodeId(entry.item.id);
                                   }
                                 }}
@@ -4073,46 +4068,101 @@ export function TvReceiverScreen({
                     </div>
 
                     {selectedPartyEntry?.kind === 'series' && (
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <label className="block space-y-1">
-                          <span className="text-xs text-[#9AA3B2]">Saison</span>
-                          <select
-                            value={partySeason}
-                            onChange={(event) => {
-                              const nextSeason = Number(event.target.value) || 1;
-                              setPartySeason(nextSeason);
-                              const firstEp =
-                                selectedPartyEntry.episodes.find(
-                                  (ep) => (ep.seasonNumber || 1) === nextSeason
-                                ) || selectedPartyEntry.episodes[0];
-                              setPartyEpisodeId(firstEp?.id || '');
-                            }}
-                            aria-label="Saison"
-                            className="min-h-[44px] w-full rounded-lg border border-white/10 bg-[#11151E] px-3 py-2 text-sm text-[#F4F5F7] outline-none focus:border-[#FB923C]"
-                          >
-                            {selectedPartyEntry.seasons.map((seasonNum) => (
-                              <option key={seasonNum} value={seasonNum}>
-                                Saison {seasonNum}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-xs text-[#9AA3B2]">Épisode</span>
-                          <select
-                            value={resolvedPartyMedia?.id || ''}
-                            onChange={(event) => setPartyEpisodeId(event.target.value)}
-                            aria-label="Épisode"
-                            className="min-h-[44px] w-full rounded-lg border border-white/10 bg-[#11151E] px-3 py-2 text-sm text-[#F4F5F7] outline-none focus:border-[#FB923C]"
-                          >
-                            {selectedPartySeasonEpisodes.map((ep) => (
-                              <option key={ep.id} value={ep.id}>
-                                {ep.episodeNumber ? `Ep. ${ep.episodeNumber} · ` : ''}
-                                {ep.title}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                      <div className="space-y-3 rounded-xl border border-[#FB923C]/30 bg-[#11151E]/80 p-3">
+                        <div className="space-y-1.5">
+                          <span className="block text-xs font-medium text-[#D1D5DB]">
+                            1. Choisir la saison
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {selectedPartyEntry.seasons.map((seasonNum) => {
+                              const activeSeason = partySeason === seasonNum;
+                              return (
+                                <button
+                                  key={seasonNum}
+                                  type="button"
+                                  onClick={() => {
+                                    setPartyError('');
+                                    setPartySeason(seasonNum);
+                                    const firstEp =
+                                      selectedPartyEntry.episodes.find(
+                                        (ep) => (ep.seasonNumber || 1) === seasonNum
+                                      ) || selectedPartyEntry.episodes[0];
+                                    setPartyEpisodeId(firstEp?.id || '');
+                                  }}
+                                  className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:ring-2 focus-visible:ring-[#FB923C] ${
+                                    activeSeason
+                                      ? 'playon-btn-primary'
+                                      : 'border border-white/15 bg-[#090B10] text-[#D1D5DB] hover:border-[#FB923C]/60'
+                                  }`}
+                                >
+                                  Saison {seasonNum}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {partySeason !== null && (
+                          <div className="space-y-1.5">
+                            <span className="block text-xs font-medium text-[#D1D5DB]">
+                              2. Choisir l’épisode (Saison {partySeason})
+                            </span>
+                            <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
+                              {selectedPartySeasonEpisodes.map((ep) => {
+                                const activeEp = resolvedPartyMedia?.id === ep.id;
+                                const epCover = getPartyItemCoverUrl(
+                                  ep,
+                                  selectedPartyEntry.coverUrl
+                                );
+                                return (
+                                  <button
+                                    key={ep.id}
+                                    type="button"
+                                    onClick={() => setPartyEpisodeId(ep.id)}
+                                    className={`flex min-h-[48px] w-full items-center gap-2.5 rounded-lg border px-2.5 py-1.5 text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                                      activeEp
+                                        ? 'border-[#FB923C] bg-[#FB923C]/12'
+                                        : 'border-white/[0.08] bg-[#090B10] hover:border-white/20'
+                                    }`}
+                                  >
+                                    <div className="relative flex aspect-[2/3] w-8 shrink-0 items-center justify-center overflow-hidden rounded bg-[#171C28] text-[#9AA3B2]">
+                                      <Tv className="h-3.5 w-3.5" />
+                                      {epCover && (
+                                        <img
+                                          src={epCover}
+                                          alt=""
+                                          loading="lazy"
+                                          decoding="async"
+                                          referrerPolicy="no-referrer"
+                                          className="absolute inset-0 h-full w-full object-cover"
+                                          onError={(event) => {
+                                            event.currentTarget.style.display = 'none';
+                                          }}
+                                        />
+                                      )}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="truncate text-xs font-medium text-[#F4F5F7]">
+                                        {ep.episodeNumber
+                                          ? `Ép. ${String(ep.episodeNumber).padStart(2, '0')} · `
+                                          : ''}
+                                        {ep.title}
+                                      </p>
+                                      {ep.durationSec > 0 && (
+                                        <p className="text-[11px] text-[#9AA3B2]">
+                                          {formatDuration(ep.durationSec)}
+                                        </p>
+                                      )}
+                                    </div>
+                                    {activeEp && (
+                                      <Check className="h-4 w-4 shrink-0 text-[#FDBA74]" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 

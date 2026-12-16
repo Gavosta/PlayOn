@@ -10,11 +10,6 @@ import {
 } from 'lucide-react';
 import type { NetworkStatus, PublicUser } from '../types/media';
 import { getClientDeviceMeta } from '../utils/format';
-import { getPlayOnServerOrigin } from '../utils/clientVersion';
-import {
-  ServerConnectionQrPanel,
-  type ParsedPlayOnQr,
-} from './QrCodeTools';
 import { PlayOnWordmark } from './PlayOnBrand';
 
 const REMEMBERED_LOGIN_STORAGE_KEY = 'playon_remembered_login_v1';
@@ -80,7 +75,7 @@ export function AuthGatePanel({
   requireInviteCode = false,
   initialInviteCode = '',
   serverName,
-  network = null,
+  network: _network = null,
   forceClaimOnly = false,
   compactFormOnly = false,
   onAuthenticated,
@@ -111,7 +106,6 @@ export function AuthGatePanel({
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [qrConnectStatus, setQrConnectStatus] = useState('');
 
   useEffect(() => {
     if (!allowClaimMode && mode === 'claim') {
@@ -155,28 +149,6 @@ export function AuthGatePanel({
       active = false;
     };
   }, [inviteCode]);
-
-  const applyHttpServerConnection = (parsed: ParsedPlayOnQr) => {
-    if (parsed.inviteCode) {
-      setInviteCode(parsed.inviteCode);
-      if (hasAdmin) setMode('register');
-    }
-    const currentOrigin =
-      typeof window !== 'undefined' ? getPlayOnServerOrigin().replace(/\/$/, '') : '';
-    const targetOrigin = parsed.serverUrl.replace(/\/$/, '');
-
-    if (currentOrigin && targetOrigin.toLowerCase() === currentOrigin.toLowerCase()) {
-      setQrConnectStatus(
-        'Connexion établie avec ce serveur. Connectez-vous maintenant au compte principal du foyer.'
-      );
-      return;
-    }
-
-    const inviteSuffix = parsed.inviteCode
-      ? `&invite=${encodeURIComponent(parsed.inviteCode)}`
-      : '';
-    window.location.href = `${targetOrigin}/?mode=client&server=${encodeURIComponent(targetOrigin)}${inviteSuffix}`;
-  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -282,19 +254,6 @@ export function AuthGatePanel({
                   : 'Connectez-vous avec votre nom et votre mot de passe pour accéder au streaming.'}
             </p>
           </div>
-
-          <ServerConnectionQrPanel
-            network={network}
-            compact={true}
-            onConnectUrl={applyHttpServerConnection}
-          />
-
-          {qrConnectStatus && (
-            <p className="text-xs text-[#22C55E] flex items-center gap-1.5 bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-xl px-3 py-2">
-              <Check className="w-4 h-4 shrink-0" />
-              <span>{qrConnectStatus}</span>
-            </p>
-          )}
         </>
       )}
 
