@@ -85,6 +85,7 @@ import {
   stopPassiveSsdpListener,
 } from './server/dlnaCast.ts';
 import {
+  extractExplicitYearFromText,
   getActiveOpenMetadataSources,
   isTmdbConfigured,
   parseMediaFilename,
@@ -2769,18 +2770,57 @@ async function applyMetadataCandidateToItem(
     ? chosen.collectionName || item.collectionName
     : item.collectionName || chosen.collectionName;
 
-  const nextReleaseDate = opts?.forceReplaceMetadata
-    ? chosen.releaseDate || extraReleaseDate || item.releaseDate
-    : item.releaseDate || extraReleaseDate || chosen.releaseDate;
+  const explicitSourceYear =
+    extractExplicitYearFromText(item.filename || '') ||
+    extractExplicitYearFromText(item.sourcePath || '') ||
+    extractExplicitYearFromText(item.title || '');
+  const hasLockedYear = Boolean(
+    item.yearVerified === true ||
+      isManualMetadataLocked(item) ||
+      (explicitSourceYear && explicitSourceYear === item.year)
+  );
+  const rawCandidateReleaseDate = extraReleaseDate || chosen.releaseDate;
+  const candidateReleaseYear =
+    rawCandidateReleaseDate && /^(\d{4})/.test(rawCandidateReleaseDate.trim())
+      ? parseInt(rawCandidateReleaseDate.trim().slice(0, 4), 10)
+      : undefined;
+  const resolvedCandidateYear =
+    chosen.year ||
+    (candidateReleaseYear && candidateReleaseYear >= 1888 ? candidateReleaseYear : undefined);
 
-  const nextYear = opts?.forceReplaceMetadata
-    ? chosen.year || item.year || new Date().getFullYear()
-    : item.year || chosen.year || new Date().getFullYear();
+  let nextReleaseDate = item.releaseDate;
+  let nextYear = item.year || resolvedCandidateYear || new Date().getFullYear();
+  let nextYearVerified = item.yearVerified;
+
+  if (opts?.forceReplaceMetadata) {
+    nextReleaseDate = rawCandidateReleaseDate || item.releaseDate;
+    nextYear = resolvedCandidateYear || item.year || new Date().getFullYear();
+    nextYearVerified = Boolean(resolvedCandidateYear || nextReleaseDate || item.yearVerified);
+  } else if (hasLockedYear) {
+    nextYear = item.year || resolvedCandidateYear || new Date().getFullYear();
+    nextYearVerified = true;
+    const relMatchesLockedYear =
+      Boolean(rawCandidateReleaseDate) &&
+      (!candidateReleaseYear || !nextYear || candidateReleaseYear === nextYear);
+    if (!nextReleaseDate && relMatchesLockedYear) {
+      nextReleaseDate = rawCandidateReleaseDate;
+    }
+  } else {
+    if (resolvedCandidateYear && resolvedCandidateYear >= 1888) {
+      nextYear = resolvedCandidateYear;
+      nextYearVerified = true;
+    }
+    if (!nextReleaseDate && rawCandidateReleaseDate) {
+      nextReleaseDate = rawCandidateReleaseDate;
+      nextYearVerified = true;
+    }
+  }
 
   return {
     ...item,
     title: keepTitle ? item.title : chosen.title || item.title,
     year: nextYear,
+    yearVerified: nextYearVerified,
     releaseDate: nextReleaseDate,
     category: nextCategory,
     genre: nextGenre,
@@ -2915,6 +2955,22 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
             }
           }
         }
+        if (parsed.year && !isManualMetadataLocked(existingMatch)) {
+          if (!existingMatch.yearVerified && existingMatch.year !== parsed.year) {
+            existingMatch.year = parsed.year;
+            if (
+              existingMatch.releaseDate &&
+              !existingMatch.releaseDate.startsWith(String(parsed.year))
+            ) {
+              existingMatch.releaseDate = undefined;
+            }
+            existingMatch.yearVerified = true;
+            itemUpdated = true;
+          } else if (!existingMatch.yearVerified && existingMatch.year === parsed.year) {
+            existingMatch.yearVerified = true;
+            itemUpdated = true;
+          }
+        }
         const dirCtx = extractDirectoryMediaContext({
           sourcePath: fullFilePath,
           rootFolderPath: resolvedDir,
@@ -3002,6 +3058,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
             undefined
           : audioMetadata?.genre || parsed.detectedGenre || undefined;
 
+      const explicitScannedYear = parsed.year || audioMetadata?.year;
       const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
         title: audioMetadata?.title || parsed.cleanTitle,
@@ -3020,7 +3077,8 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         collectionName: audioMetadata?.albumName,
         seasonNumber: parsed.seasonNumber,
         episodeNumber: parsed.episodeNumber,
-        year: parsed.year || audioMetadata?.year || new Date(stat.mtimeMs).getFullYear(),
+        year: explicitScannedYear || new Date(stat.mtimeMs).getFullYear(),
+        yearVerified: Boolean(explicitScannedYear),
         durationSec: probed?.durationSec || 0,
         resolution:
           probed?.resolution || (mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte'),
@@ -7601,6 +7659,11 @@ async function startServer() {
             Number.isFinite(rawYear) && rawYear >= 1900 && rawYear <= 2100
               ? year
               : audioMetadata?.year || year,
+          yearVerified: Boolean(
+            (Number.isFinite(rawYear) && rawYear >= 1900 && rawYear <= 2100) ||
+              parsed.year ||
+              audioMetadata?.year
+          ),
           durationSec: probed?.durationSec || 0,
           resolution:
             probed?.resolution || (mediaKind === 'audio' ? 'Audio HQ' : 'Source locale'),
@@ -8651,6 +8714,8 @@ async function startServer() {
                 }).genre || current.genre
               : current.genre;
 
+    const hasManualYearUpdate =
+      Number.isFinite(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100;
     const requestedReleaseDate =
       typeof body.releaseDate === 'string'
         ? /^\d{4}-\d{2}-\d{2}/.test(body.releaseDate.trim())
@@ -8658,7 +8723,11 @@ async function startServer() {
           : body.releaseDate.trim() === ''
             ? undefined
             : current.releaseDate
-        : current.releaseDate;
+        : hasManualYearUpdate &&
+            current.releaseDate &&
+            !current.releaseDate.startsWith(String(nextYear))
+          ? undefined
+          : current.releaseDate;
 
     const nextSeriesName =
       typeof body.seriesName === 'string'
@@ -8685,6 +8754,7 @@ async function startServer() {
       category: nextCategory,
       genre: requestedGenre,
       year: nextYear,
+      yearVerified: hasManualYearUpdate ? true : current.yearVerified,
       durationSec: nextDurationSec,
       releaseDate: requestedReleaseDate,
       visibility: nextVisibility,
@@ -8761,6 +8831,7 @@ async function startServer() {
               ? requestedGenre
               : sibling.genre,
           year: propagateYear ? nextYear : sibling.year,
+          yearVerified: propagateYear ? true : sibling.yearVerified,
           description:
             typeof body.description === 'string' ? nextDescription : sibling.description,
           visibility: nextVisibility,

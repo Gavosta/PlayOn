@@ -30,3 +30,16 @@ test('keeps episodes in a season folder classified as series', () => {
   assert.equal(parsed.seasonNumber, 1);
   assert.equal(parsed.episodeNumber, 1);
 });
+
+test('extracts release year from standalone 2026 subfolder without treating 2026 as movie title', () => {
+  const root = path.resolve('/media/Films');
+  const file = path.join(root, '2026', 'Nouveau Film.mkv');
+
+  const parsed = parseMediaFromPath(file, root, 'Film');
+
+  assert.equal(parsed.cleanTitle, 'Nouveau Film');
+  assert.equal(parsed.year, 2026);
+  assert.equal(parsed.detectedCategory, 'Film');
+  assert.equal(parsed.detectedGenre, undefined);
+});
+

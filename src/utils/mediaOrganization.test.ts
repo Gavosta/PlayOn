@@ -893,3 +893,95 @@ test('Plex source paths do not create Plex shelves or derived subfolder shelves'
     ['plex-root-film', 'plex-subfolder-film']
   );
 });
+
+test('Nouveautés Films keeps explicit/verified 2026 films ahead of unverified mtime=2026 films, preserves Animation/Documentaire movies, and ignores mismatched releaseDate', () => {
+  const refNowMs = Date.UTC(2026, 11, 15);
+  // 75 older movies whose file mtime defaulted to 2026 without an explicit year or releaseDate
+  const unverifiedMtime2026Films = Array.from({ length: 75 }, (_, i) =>
+    mediaItem(
+      `mtime-2026-${i}`,
+      'Film',
+      new Date(Date.UTC(2026, 11, 15, 12, i)).toISOString(),
+      {
+        title: `Classic Film ${i}`,
+        filename: `Classic.Film.${i}.mkv`,
+        year: 2026,
+      }
+    )
+  );
+
+  // Real 2026 films added slightly earlier than the batch above:
+  // 1) Explicit (2026) filename even with a wrongly matched 2021 releaseDate from metadata
+  const explicit2026MismatchedMeta = mediaItem('real-2026-explicit', 'Film', '2026-12-10T10:00:00.000Z', {
+    title: 'Action Horizon',
+    filename: 'Action Horizon (2026).mkv',
+    sourcePath: 'D:\\Films\\Action Horizon (2026).mkv',
+    year: 2026,
+    releaseDate: '2021-05-10',
+  });
+  // 2) Standalone 2026 Animation feature film
+  const animated2026Film = mediaItem('real-2026-anim', 'Animation', '2026-12-11T10:00:00.000Z', {
+    title: 'Animated Odyssey',
+    filename: 'Animated Odyssey (2026).mkv',
+    year: 2026,
+    yearVerified: true,
+    releaseDate: '2026-06-19',
+  });
+  // 3) Standalone 2026 Documentaire film
+  const doc2026Film = mediaItem('real-2026-doc', 'Documentaire', '2026-12-09T10:00:00.000Z', {
+    title: 'Ocean 2026',
+    filename: 'Ocean 2026.mkv',
+    year: 2026,
+    releaseDate: '2026-03-01',
+  });
+  // 4) Animated series must NOT appear in Nouveautés Films
+  const animatedSeries = mediaItem('anim-series-ep1', 'Animation', '2026-12-14T10:00:00.000Z', {
+    title: 'Pilot',
+    seriesName: 'Animated Show',
+    year: 2026,
+    yearVerified: true,
+  });
+
+  const shelves = buildLibraryShelves(
+    [
+      ...unverifiedMtime2026Films,
+      explicit2026MismatchedMeta,
+      animated2026Film,
+      doc2026Film,
+      animatedSeries,
+    ],
+    {},
+    refNowMs
+  );
+  const recentFilms = shelves.find((s) => s.filterKind === 'recent-films');
+  assert.ok(recentFilms);
+  assert.deepEqual(
+    recentFilms?.entries.slice(0, 3).map((e) => e.item.id),
+    ['real-2026-anim', 'real-2026-explicit', 'real-2026-doc']
+  );
+  assert.equal(
+    recentFilms?.entries.some((e) => e.item.id === 'anim-series-ep1'),
+    false
+  );
+
+  // Even when a client/TV clock lags in 2025, 2026 films stay at the very top
+  const laggedClockShelves = buildLibraryShelves(
+    [
+      mediaItem('film-2025-existing', 'Film', '2025-12-20T10:00:00.000Z', {
+        title: 'Older 2025',
+        year: 2025,
+        yearVerified: true,
+      }),
+      animated2026Film,
+      explicit2026MismatchedMeta,
+    ],
+    {},
+    Date.UTC(2025, 11, 25)
+  );
+  const laggedRecent = laggedClockShelves.find((s) => s.filterKind === 'recent-films');
+  assert.deepEqual(
+    laggedRecent?.entries.map((e) => e.item.id),
+    ['real-2026-anim', 'real-2026-explicit', 'film-2025-existing']
+  );
+});
+

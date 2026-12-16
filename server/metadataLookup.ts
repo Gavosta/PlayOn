@@ -302,16 +302,25 @@ export function parseMediaFromPath(
       ? relDir.split(path.sep).map((s) => s.trim()).filter(Boolean)
       : [];
 
+  const YEAR_ONLY_DIR_REGEX = /^(?:19\d{2}|20[0-3]\d)$/;
   let folderSeasonNumber: number | undefined;
+  let folderYear: number | undefined;
   for (const seg of rawDirs) {
     const seasonFolderMatch = /^(?:season|saison|series|s)\s*(\d{1,2})$/i.exec(seg);
     if (seasonFolderMatch) {
       folderSeasonNumber = parseInt(seasonFolderMatch[1], 10);
+      continue;
+    }
+    if (YEAR_ONLY_DIR_REGEX.test(seg)) {
+      const y = parseInt(seg, 10);
+      if (y >= 1900 && y <= 2035) folderYear = y;
     }
   }
 
   const meaningfulDirs = rawDirs.filter((seg) => !GENERIC_WRAPPER_DIR_REGEX.test(seg));
-  const titleCandidateDirs = meaningfulDirs.filter((seg) => !isGenreOrCategoryDirectory(seg));
+  const titleCandidateDirs = meaningfulDirs.filter(
+    (seg) => !isGenreOrCategoryDirectory(seg) && !YEAR_ONLY_DIR_REGEX.test(seg)
+  );
   const deepestDir = titleCandidateDirs[titleCandidateDirs.length - 1];
   const parentDir =
     titleCandidateDirs.length >= 2 ? titleCandidateDirs[titleCandidateDirs.length - 2] : undefined;
@@ -331,12 +340,13 @@ export function parseMediaFromPath(
   const resolvedFallbackCategory =
     tempContext.categoryFromPath || fallbackCategory;
   const directoryYear = deepestDir ? extractTitleAndYear(deepestDir).year : undefined;
+  const resolvedFallbackYear = directoryYear || parsedFile.year || folderYear;
   const isLikelyMovieInSeriesLibrary =
     mediaKind === 'video' &&
     resolvedFallbackCategory === 'Séries' &&
     seasonNumber === undefined &&
     episodeNumber === undefined &&
-    Boolean(parsedFile.year || directoryYear);
+    Boolean(resolvedFallbackYear);
 
   const isExplicitNonSeriesCategory =
     !tempContext.categoryFromPath &&
@@ -355,6 +365,7 @@ export function parseMediaFromPath(
   if (!deepestDir) {
     return {
       ...parsedFile,
+      year: parsedFile.year || folderYear,
       seasonNumber,
       detectedCategory:
         isLikelyMovieInSeriesLibrary
@@ -393,7 +404,7 @@ export function parseMediaFromPath(
         : 'Séries';
     return {
       cleanTitle: dirTitle || parsedFile.cleanTitle,
-      year: dirInfo.year || parsedFile.year,
+      year: dirInfo.year || parsedFile.year || folderYear,
       seriesName: finalSeriesName,
       seasonNumber,
       episodeNumber,
@@ -418,7 +429,7 @@ export function parseMediaFromPath(
     });
     return {
       cleanTitle,
-      year: dirInfo.year || parsedFile.year,
+      year: dirInfo.year || parsedFile.year || folderYear,
       artistName: artistRaw || (siblingMediaCount > 1 ? dirTitle : undefined),
       detectedCategory:
         tempContext.categoryFromPath ||
@@ -440,7 +451,7 @@ export function parseMediaFromPath(
 
   return {
     cleanTitle,
-    year: dirInfo.year || parsedFile.year,
+    year: dirInfo.year || parsedFile.year || folderYear,
     seriesName: parsedFile.seriesName,
     seasonNumber,
     episodeNumber,

@@ -309,6 +309,8 @@ const GENERIC_SOURCE_LABELS = new Set([
 const WRAPPER_DIR_REGEX =
   /^(?:season|saison|series|s|disc|disque|cd|part|partie|volume|vol)\s*\d+$|^(?:extras?|bonus|featurettes?|samples?|subs?|subtitles?|sous[-_\s]?titres?|video_ts|bdmv|stream|audio|tracks?|trailers?|bande[-_\s]?annonce|2160p|1080p|720p|480p|4k|uhd|hdr|vf|vostfr|multi)$/i;
 
+const YEAR_ONLY_DIR_REGEX = /^(?:19\d{2}|20[0-3]\d)$/;
+
 export function normalizeDirectoryToken(value: string): string {
   return value
     .normalize('NFD')
@@ -600,6 +602,7 @@ export function extractDirectoryMediaContext(opts: {
       const afterCategory = dirs.slice(categoryIdx + 1);
       const meaningfulAfter = afterCategory.filter((seg, idx) => {
         if (idx === afterCategory.length - 1 && isOwnTitleFolder(seg)) return false;
+        if (YEAR_ONLY_DIR_REGEX.test(seg.trim()) && !isOwnTitleFolder(seg)) return false;
         return true;
       });
 
@@ -618,6 +621,7 @@ export function extractDirectoryMediaContext(opts: {
     );
     const candidates = nonGenericDirs.filter((seg, idx) => {
       if (idx === nonGenericDirs.length - 1 && isOwnTitleFolder(seg)) return false;
+      if (YEAR_ONLY_DIR_REGEX.test(seg.trim()) && !isOwnTitleFolder(seg)) return false;
       return true;
     });
 
@@ -780,6 +784,15 @@ export function isVerifiedCurrentYearRelease(
 ): boolean {
   const currentYear = new Date(referenceNowMs).getFullYear();
 
+  if (
+    item.year === currentYear &&
+    (item.yearVerified === true ||
+      item.metadataSource === 'Manuel' ||
+      hasExplicitYearInSource(item, currentYear))
+  ) {
+    return true;
+  }
+
   if (item.releaseDate && item.releaseDate.trim().length >= 4) {
     const raw = item.releaseDate.trim();
     const parsedUtc = parseIsoDateUtcMidday(raw);
@@ -796,9 +809,7 @@ export function isVerifiedCurrentYearRelease(
     }
   }
 
-  if (item.year !== currentYear) return false;
-  if (item.yearVerified === true || item.metadataSource === 'Manuel') return true;
-  return hasExplicitYearInSource(item, currentYear);
+  return false;
 }
 
 export function isCurrentYearFeaturedMovie(
@@ -2379,16 +2390,17 @@ function isYearExplicitOrVerified(
   item: Pick<MediaItem, 'year' | 'releaseDate' | 'yearVerified' | 'metadataSource' | 'filename' | 'sourcePath' | 'title'>,
   currentYear: number
 ): boolean {
+  const maxValidYear = currentYear + 2;
   if (item.yearVerified === true || item.metadataSource === 'Manuel') return true;
   if (item.releaseDate) {
     const parsedRelease = parseIsoDateUtcMidday(item.releaseDate);
-    if (parsedRelease && parsedRelease.year >= 1888 && parsedRelease.year <= currentYear) {
+    if (parsedRelease && parsedRelease.year >= 1888 && parsedRelease.year <= maxValidYear) {
       return true;
     }
   }
   if (typeof item.year === 'number' && Number.isFinite(item.year)) {
     const rounded = Math.trunc(item.year);
-    if (rounded >= 1888 && rounded <= currentYear && hasExplicitYearInSource(item as MediaItem, rounded)) {
+    if (rounded >= 1888 && rounded <= maxValidYear && hasExplicitYearInSource(item as MediaItem, rounded)) {
       return true;
     }
   }
@@ -2396,21 +2408,28 @@ function isYearExplicitOrVerified(
 }
 
 function getEffectiveShelfSortYear(
-  item: Pick<MediaItem, 'year' | 'releaseDate' | 'yearVerified' | 'metadataSource'>,
+  item: Pick<
+    MediaItem,
+    'year' | 'releaseDate' | 'yearVerified' | 'metadataSource' | 'filename' | 'sourcePath' | 'title'
+  >,
   currentYear: number
 ): number {
+  const maxValidYear = currentYear + 2;
   const parsedRawYear =
     typeof item.year === 'number' && Number.isFinite(item.year) ? Math.trunc(item.year) : 0;
   const validRawYear =
-    parsedRawYear >= 1888 && parsedRawYear <= currentYear ? parsedRawYear : 0;
+    parsedRawYear >= 1888 && parsedRawYear <= maxValidYear ? parsedRawYear : 0;
   const parsedRelease = item.releaseDate ? parseIsoDateUtcMidday(item.releaseDate) : null;
   const validReleaseYear =
-    parsedRelease && parsedRelease.year >= 1888 && parsedRelease.year <= currentYear
+    parsedRelease && parsedRelease.year >= 1888 && parsedRelease.year <= maxValidYear
       ? parsedRelease.year
       : 0;
 
   if (item.yearVerified === true || item.metadataSource === 'Manuel') {
     return validRawYear || validReleaseYear;
+  }
+  if (validRawYear > 0 && hasExplicitYearInSource(item as MediaItem, validRawYear)) {
+    return validRawYear;
   }
   if (validReleaseYear > 0) {
     return validReleaseYear;
@@ -2644,33 +2663,52 @@ export function buildLibraryShelves(
     }
   }
 
-  // 1. Show up to 70 movies ranked by release year descending from current year (e.g. 2026 -> 2025 -> 2024...),
-  //    breaking ties within the same year by newest added on the server.
-  const recentFilmEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
+  // 1. Show up to 70 movies (Film, standalone Animation, standalone Documentaire) ranked by release year
+  //    descending from current year (e.g. 2026 -> 2025 -> 2024...), prioritizing verified/explicit years
+  //    over unverified mtime fallbacks within the same year, then newest added on the server.
+  const recentFilmEntries: Array<LibraryShelfEntry & { sortYear: number; isVerifiedYear: boolean }> = [];
   for (const item of catalog) {
-    if (isSeriesCatalogEntry(item) || item.category !== 'Film') continue;
+    if (
+      item.mediaKind === 'audio' ||
+      isSeriesCatalogEntry(item) ||
+      isSeriesForMediaEdit(item) ||
+      Boolean(item.seriesName && item.seriesName.trim())
+    ) {
+      continue;
+    }
+    if (
+      item.category !== 'Film' &&
+      item.category !== 'Animation' &&
+      item.category !== 'Documentaire'
+    ) {
+      continue;
+    }
     const exactMs = getExactAddedTimestampMs(item);
-    if (exactMs === null) continue;
+    const sortYear = getEffectiveShelfSortYear(item, currentYear);
+    if (exactMs === null && sortYear === 0) continue;
     recentFilmEntries.push({
       key: `recent-film-${item.id}`,
       item,
-      addedAtMs: exactMs,
-      sortYear: getEffectiveShelfSortYear(item, currentYear),
+      addedAtMs: exactMs ?? getItemAddedTimestampMs(item),
+      sortYear,
+      isVerifiedYear: isYearExplicitOrVerified(item, currentYear),
     });
   }
-  recentFilmEntries.sort((a, b) =>
-    compareByCurrentYearDescendingThenRecent(
-      a.sortYear,
-      a.addedAtMs,
-      a.item.title,
-      b.sortYear,
-      b.addedAtMs,
-      b.item.title
-    )
-  );
+  recentFilmEntries.sort((a, b) => {
+    if (a.sortYear !== b.sortYear) {
+      if (a.sortYear === 0) return 1;
+      if (b.sortYear === 0) return -1;
+      return b.sortYear - a.sortYear;
+    }
+    if (a.isVerifiedYear !== b.isVerifiedYear) {
+      return a.isVerifiedYear ? -1 : 1;
+    }
+    if (b.addedAtMs !== a.addedAtMs) return b.addedAtMs - a.addedAtMs;
+    return FR_BASE_COLLATOR.compare(a.item.title, b.item.title);
+  });
   const cappedRecentFilms: LibraryShelfEntry[] = recentFilmEntries
     .slice(0, RECENT_SHELF_LIMIT)
-    .map(({ sortYear: _sortYear, ...entry }) => entry);
+    .map(({ sortYear: _sortYear, isVerifiedYear: _isVerifiedYear, ...entry }) => entry);
   if (cappedRecentFilms.length > 0) {
     topRecentShelves.push({
       id: 'recent::films',
