@@ -149,6 +149,9 @@ const TV_DIRECT_CONTAINER_EXTS = [
   '.opus',
 ];
 
+const DARK_TV_POSTER_FALLBACK =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
 function detectTvCodecCaps(): TvClientCaps {
   if (typeof document === 'undefined' || typeof navigator === 'undefined') {
     return {
@@ -481,6 +484,8 @@ export function TvReceiverScreen({
   const supportsMseHls = useMemo(() => isMseHlsSupported(), []);
   const [safeMode, setSafeMode] = useState<boolean>(() => tvCodecCaps.isFireTvDevice);
   const [mseHlsFailed, setMseHlsFailed] = useState(false);
+  const [hasVideoPicture, setHasVideoPicture] = useState(false);
+  const hasVideoPictureRef = useRef(false);
   const [streamRetryCount, setStreamRetryCount] = useState(0);
   const tvHlsControllerRef = useRef<MseHlsController | null>(null);
   const tvHlsFatalRetriesRef = useRef(0);
@@ -662,6 +667,8 @@ export function TvReceiverScreen({
     const activeTok = authTokenRef.current;
     setSafeMode(tvCodecCaps.isFireTvDevice);
     setMseHlsFailed(false);
+    hasVideoPictureRef.current = false;
+    setHasVideoPicture(false);
     tvHlsFatalRetriesRef.current = 0;
     setFallbackLevel(0);
     setStreamRetryCount(0);
@@ -1859,6 +1866,9 @@ export function TvReceiverScreen({
               transcodeStartSec: transcodeStartSecRef.current,
             })
           );
+          if (isUsingMseHlsRef.current) {
+            setMseHlsFailed(true);
+          }
           if (!safeMode) {
             internalReloadingRef.current = true;
             setSafeMode(true);
@@ -1885,6 +1895,9 @@ export function TvReceiverScreen({
         stalledTicks += 1;
         if (stalledTicks >= 10) {
           stalledTicks = 0;
+          if (isUsingMseHlsRef.current) {
+            setMseHlsFailed(true);
+          }
           const pos = Math.floor(
             resolveRecoveryPositionSec({
               livePosSec: tvTimeHelpersRef.current.getActualCurrentTime(),
@@ -2355,7 +2368,7 @@ export function TvReceiverScreen({
         );
         internalReloadingRef.current = true;
         tvHlsFatalRetriesRef.current += 1;
-        if (tvHlsFatalRetriesRef.current >= 2) {
+        if (!hasMediaStartedRef.current || tvHlsFatalRetriesRef.current >= 2) {
           setMseHlsFailed(true);
           setSafeMode(true);
           setFallbackLevel((f) => (f < 1 ? 1 : f));
@@ -2531,8 +2544,8 @@ export function TvReceiverScreen({
             src={useMseHls ? undefined : streamSrc || undefined}
             data-transcode-start={activeTvStreamStartSec}
             poster={
-              !isPlaying
-                ? getFastCoverUrl(localMedia.backdropUrl || localMedia.posterUrl, 'hero') || undefined
+              !hasVideoPicture
+                ? getFastCoverUrl(localMedia.backdropUrl || localMedia.posterUrl, 'hero') || DARK_TV_POSTER_FALLBACK
                 : undefined
             }
             autoPlay
@@ -2544,11 +2557,21 @@ export function TvReceiverScreen({
               internalReloadingRef.current = false;
               seekLockUntilRef.current = 0;
               hasMediaStartedRef.current = true;
+              const el = videoRef.current;
+              if (el && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+                hasVideoPictureRef.current = true;
+                setHasVideoPicture(true);
+              }
             }}
             onCanPlay={() => {
               internalReloadingRef.current = false;
               seekLockUntilRef.current = 0;
               hasMediaStartedRef.current = true;
+              const el = videoRef.current;
+              if (el && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+                hasVideoPictureRef.current = true;
+                setHasVideoPicture(true);
+              }
             }}
             onLoadedMetadata={() => {
               internalReloadingRef.current = false;
@@ -2640,12 +2663,20 @@ export function TvReceiverScreen({
             }}
             onPlay={() => {
               userPausedRef.current = false;
-              setIsPlaying(true);
+              const el = videoRef.current;
+              if (hasMediaStartedRef.current || (el && el.readyState >= 2)) {
+                setIsPlaying(true);
+              }
             }}
             onPlaying={() => {
               internalReloadingRef.current = false;
               seekLockUntilRef.current = 0;
               hasMediaStartedRef.current = true;
+              const el = videoRef.current;
+              if (el && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+                hasVideoPictureRef.current = true;
+                setHasVideoPicture(true);
+              }
               userPausedRef.current = false;
               setIsPlaying(true);
             }}
@@ -2693,6 +2724,13 @@ export function TvReceiverScreen({
               if (!el || isTvStoppingRef.current || internalReloadingRef.current) return;
               if (el.currentTime > 0.2) {
                 hasMediaStartedRef.current = true;
+                if (el.videoWidth > 0 && !hasVideoPictureRef.current) {
+                  hasVideoPictureRef.current = true;
+                  setHasVideoPicture(true);
+                }
+                if (!isPlaying && !userPausedRef.current && el.readyState >= 2) {
+                  setIsPlaying(true);
+                }
               }
               if (Date.now() < seekLockUntilRef.current) return;
               const pos = getActualCurrentTime();

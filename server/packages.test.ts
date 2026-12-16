@@ -229,6 +229,7 @@ describe('Amazon Fire TV Stick APK package', () => {
     assert.match(activity, /onReceivedSslError/);
     assert.match(activity, /verifyWebAppBooted/);
     assert.match(activity, /buildTvLoadingView/);
+    assert.match(activity, /override fun getDefaultVideoPoster\(\): Bitmap\?/);
   });
 });
 
@@ -260,8 +261,10 @@ describe('Android native video playback package', () => {
     assert.match(activity, /setReadTimeoutMs\(30_000\)/);
     assert.match(activity, /setAllowCrossProtocolRedirects\(true\)/);
     assert.match(activity, /if \(startPositionMs > 0L\)/);
+    assert.match(activity, /import android\.graphics\.Bitmap/);
+    assert.match(activity, /override fun getDefaultVideoPoster\(\): Bitmap\?/);
     assert.match(activity, /scheduleNativePlayerStartupTimeout\(\)/);
-    assert.match(activity, /postDelayed\(nativePlayerStartupTimeoutRunnable, 20000L\)/);
+    assert.match(activity, /postDelayed\(nativePlayerStartupTimeoutRunnable, 35000L\)/);
     assert.match(activity, /if \(player\.playWhenReady && !player\.isPlaying\) \{\s*stopNativeExoPlayer\("error"\)/);
     assert.match(activity, /PlayerView\(this\)/);
     assert.match(activity, /playon-exoplayer-event/);

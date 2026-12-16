@@ -1765,7 +1765,8 @@ export async function startOrServeHlsPlaylist(
   res.on('close', onReqClose);
 
   try {
-  const deadline = Date.now() + 26000;
+  const deadline =
+    Date.now() + (allowCpuFallbackRetry && !opts.forceSafeCpu ? 10000 : 26000);
   let rawPlaylist = '';
   while (Date.now() < deadline && !clientClosed) {
     if (fs.existsSync(sess.playlistPath)) {

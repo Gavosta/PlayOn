@@ -5333,6 +5333,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -5661,6 +5662,12 @@ class MainActivity : Activity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun getDefaultVideoPoster(): Bitmap? {
+                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                    eraseColor(Color.BLACK)
+                }
+            }
+
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view == null) return
                 if (customView != null) {
@@ -6115,7 +6122,7 @@ class MainActivity : Activity() {
 
     private fun scheduleNativePlayerStartupTimeout() {
         mainHandler.removeCallbacks(nativePlayerStartupTimeoutRunnable)
-        mainHandler.postDelayed(nativePlayerStartupTimeoutRunnable, 20000L)
+        mainHandler.postDelayed(nativePlayerStartupTimeoutRunnable, 35000L)
     }
 
     private fun stopNativeExoPlayer(reason: String, notifyWeb: Boolean = true, errorMessage: String? = null) {
@@ -7288,6 +7295,12 @@ class TvMainActivity : Activity() {
         }
         webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")
         webView.webChromeClient = object : WebChromeClient() {
+            override fun getDefaultVideoPoster(): Bitmap? {
+                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                    eraseColor(Color.BLACK)
+                }
+            }
+
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view == null) return
                 if (customView != null) {

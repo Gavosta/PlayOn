@@ -47,6 +47,9 @@ export function mountMseHlsPlayer({
     enableWorker,
     startPosition: 0,
     lowLatencyMode: false,
+    xhrSetup: (xhr: XMLHttpRequest) => {
+      xhr.withCredentials = true;
+    },
     backBufferLength: lowMemDevice ? 12 : 24,
     maxBufferLength: lowMemDevice ? 40 : 60,
     maxMaxBufferLength: lowMemDevice ? 72 : 100,
@@ -79,9 +82,23 @@ export function mountMseHlsPlayer({
   let mediaRecoverAttempts = 0;
   let networkRecoverAttempts = 0;
   let healthySegmentsSinceRecovery = 0;
+  let hasBufferedFirstSegment = false;
+  let startupSoftErrors = 0;
   let lastMediaRecoverAt = 0;
   let lastSoftNudgeAt = 0;
   let networkRetryTimer: number | null = null;
+  let startupWatchdogTimer: number | null = window.setTimeout(() => {
+    startupWatchdogTimer = null;
+    if (destroyed || hasBufferedFirstSegment) return;
+    onFatalError?.('hls-startup-timeout');
+  }, 15_000);
+
+  const clearStartupWatchdog = () => {
+    if (startupWatchdogTimer !== null) {
+      window.clearTimeout(startupWatchdogTimer);
+      startupWatchdogTimer = null;
+    }
+  };
 
   const nudge = () => {
     if (destroyed) return;
@@ -119,6 +136,9 @@ export function mountMseHlsPlayer({
 
   hls.on(Hls.Events.FRAG_BUFFERED, () => {
     if (destroyed) return;
+    hasBufferedFirstSegment = true;
+    startupSoftErrors = 0;
+    clearStartupWatchdog();
     healthySegmentsSinceRecovery += 1;
     // Reset transient error budgets after sustained healthy playback so multi-hour films stay resilient
     if (healthySegmentsSinceRecovery >= 5) {
@@ -132,6 +152,20 @@ export function mountMseHlsPlayer({
 
     // Proactively nudge over buffer holes or transient stall errors
     if (!data.fatal) {
+      if (
+        !hasBufferedFirstSegment &&
+        (data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
+          data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR ||
+          data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
+          data.details === Hls.ErrorDetails.BUFFER_APPEND_ERROR)
+      ) {
+        startupSoftErrors += 1;
+        if (startupSoftErrors >= 3) {
+          clearStartupWatchdog();
+          onFatalError?.(data.details || 'hls-startup-decode-error');
+          return;
+        }
+      }
       if (
         data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
         data.details === Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE ||
@@ -178,6 +212,7 @@ export function mountMseHlsPlayer({
       return;
     }
 
+    clearStartupWatchdog();
     onFatalError?.(data.details || data.type || 'hls-fatal-error');
   });
 
@@ -186,6 +221,7 @@ export function mountMseHlsPlayer({
 
   return () => {
     destroyed = true;
+    clearStartupWatchdog();
     if (networkRetryTimer !== null) {
       window.clearTimeout(networkRetryTimer);
       networkRetryTimer = null;

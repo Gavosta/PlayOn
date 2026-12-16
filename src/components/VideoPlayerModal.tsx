@@ -118,6 +118,8 @@ interface NativeExoPlayerEventDetail {
 }
 
 const MINI_RECT_STORAGE_KEY = 'playon_mini_player_rect_v1';
+const DARK_POSTER_FALLBACK =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
 function getDefaultMiniRect(): MiniRect {
   if (typeof window === 'undefined') {
@@ -806,6 +808,9 @@ export function VideoPlayerModal({
   const [fallbackStep, setFallbackStep] = useState(0);
   const [playbackError, setPlaybackError] = useState('');
   const [nativeExoPlayerFailed, setNativeExoPlayerFailed] = useState(false);
+  const [nativeExoHlsFailed, setNativeExoHlsFailed] = useState(false);
+  const [hasVideoPicture, setHasVideoPicture] = useState(false);
+  const hasVideoPictureRef = useRef(false);
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [needsPlaybackGesture, setNeedsPlaybackGesture] = useState(false);
 
@@ -1888,6 +1893,9 @@ export function VideoPlayerModal({
     userChangedQualityRef.current = false;
     userChangedAudioRef.current = false;
     setNativeExoPlayerFailed(false);
+    setNativeExoHlsFailed(false);
+    hasVideoPictureRef.current = false;
+    setHasVideoPicture(false);
     prematureEofRetriesRef.current = 0;
     setTrailerMode(initialTrailerMode);
     setTrailerTicket(null);
@@ -2373,9 +2381,12 @@ export function VideoPlayerModal({
         el.volume = mutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
         setAutoplayMutedNotice(false);
       }
+      const hasStartedPlayback = el.readyState >= 2 || hasMediaStartedRef.current;
       setNeedsPlaybackGesture(false);
-      setIsBuffering(false);
-      setIsPlaying(true);
+      setIsBuffering(!hasStartedPlayback);
+      if (hasStartedPlayback) {
+        setIsPlaying(true);
+      }
     };
     const getErrorName = (error: unknown) =>
       error && typeof error === 'object' && 'name' in error
@@ -2799,6 +2810,9 @@ export function VideoPlayerModal({
       if (fromDecoderError && clientCaps.isAppleWebKit) {
         setAppleHlsFailed(true);
       }
+      if (isUsingMseHlsRef.current && kind === 'video') {
+        setMseHlsFailed(true);
+      }
       if (reasonLabel) {
         setStreamNotice(reasonLabel);
         window.setTimeout(() => setStreamNotice(''), 4000);
@@ -2924,10 +2938,10 @@ export function VideoPlayerModal({
   if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
   if (
     shouldForceSafeVideoTranscode({
-      safeMode,
+      safeMode: safeMode || nativeExoHlsFailed,
       isNativeAndroidWebView,
       isVideo: media?.mediaKind !== 'audio',
-      usingNativeExoPlayer: shouldUseNativeExoPlayer,
+      usingNativeExoPlayer: shouldUseNativeExoPlayer && !nativeExoHlsFailed,
     })
   ) {
     streamParams.set('safe', '1');
@@ -2957,7 +2971,7 @@ export function VideoPlayerModal({
   const streamTransportMode = selectTvStreamTransport({
     isAppleWebKit: clientCaps.isAppleWebKit,
     isAndroidOrFireTv: clientCaps.isAndroidOrFireTv,
-    preferDirect: clientCaps.isFireTvDevice,
+    preferDirect: isNativeAndroidWebView || clientCaps.isFireTvDevice,
     isAudio: media?.mediaKind === 'audio' || trailerMode || Boolean(offlineBlobUrl),
     needsTranscodeStream,
     fallbackLevel: fallbackStep,
@@ -2973,6 +2987,7 @@ export function VideoPlayerModal({
   const useAppleHlsTransport = streamTransportMode === 'apple-native-hls';
   const useNativeExoHls =
     shouldUseNativeExoPlayer &&
+    !nativeExoHlsFailed &&
     media?.mediaKind !== 'audio' &&
     !trailerMode &&
     !offlineBlobUrl &&
@@ -3025,6 +3040,8 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     hasMediaStartedRef.current = false;
+    hasVideoPictureRef.current = false;
+    setHasVideoPicture(false);
     bufferingStartedAtRef.current = null;
     stallTimestampsRef.current = [];
     lastMonitorTimeRef.current = -1;
@@ -3082,6 +3099,10 @@ export function VideoPlayerModal({
         ) {
           lastAdvancingTimeRef.current = rawTime;
           hasMediaStartedRef.current = true;
+          if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+            hasVideoPictureRef.current = true;
+            setHasVideoPicture(true);
+          }
           bufferingStartedAtRef.current = null;
           if (isBufferingRef.current) {
             isBufferingRef.current = false;
@@ -3384,7 +3405,7 @@ export function VideoPlayerModal({
       internalReloadingRef.current = true;
       setIsBuffering(true);
       hlsFatalRetriesRef.current += 1;
-      if (hlsFatalRetriesRef.current >= 2) {
+      if (!hasMediaStartedRef.current || hlsFatalRetriesRef.current >= 2) {
         setMseHlsFailed(true);
         setSafeMode(true);
         setFallbackStep((f) => Math.max(f, 1));
@@ -3579,8 +3600,18 @@ export function VideoPlayerModal({
       setIsPlaying(false);
       setIsBuffering(false);
       if (detail.reason === 'error') {
-        setNativeExoPlayerFailed(true);
-        triggerQualityFallback('video', 'Bascule automatique vers le lecteur Web compatible', true);
+        if (useNativeExoHls && !nativeExoHlsFailed) {
+          setNativeExoHlsFailed(true);
+          setFallbackStep((f) => Math.max(f, 1));
+          setSafeMode(true);
+          setAudioLayout('stereo');
+          setBitDepthMode('8bit');
+          setRetryNonce((n) => n + 1);
+          setIsBuffering(true);
+        } else {
+          setNativeExoPlayerFailed(true);
+          triggerQualityFallback('video', 'Bascule automatique vers le lecteur Web compatible', true);
+        }
       } else if (detail.reason === 'user') {
         if (position >= 1) {
           recordLastKnownPlayback(media, position, totalDuration, ended);
@@ -3597,6 +3628,8 @@ export function VideoPlayerModal({
   }, [
     media,
     shouldUseNativeExoPlayer,
+    useNativeExoHls,
+    nativeExoHlsFailed,
     activeStreamStartSec,
     knownDuration,
     nativeExoPlayerFailed,
@@ -3638,18 +3671,34 @@ export function VideoPlayerModal({
         Math.max(0, Math.floor(resumePositionSec * 1000))
       );
       if (!started) {
+        if (useNativeExoHls && !nativeExoHlsFailed) {
+          setNativeExoHlsFailed(true);
+          setFallbackStep((f) => Math.max(f, 1));
+          setSafeMode(true);
+          setRetryNonce((n) => n + 1);
+        } else {
+          setNativeExoPlayerFailed(true);
+          triggerQualityFallback('video', undefined, true);
+        }
+      }
+    } catch {
+      if (useNativeExoHls && !nativeExoHlsFailed) {
+        setNativeExoHlsFailed(true);
+        setFallbackStep((f) => Math.max(f, 1));
+        setSafeMode(true);
+        setRetryNonce((n) => n + 1);
+      } else {
         setNativeExoPlayerFailed(true);
         triggerQualityFallback('video', undefined, true);
       }
-    } catch {
-      setNativeExoPlayerFailed(true);
-      triggerQualityFallback('video', undefined, true);
     }
   }, [
     media,
     streamUrl,
     ticketLoading,
     shouldUseNativeExoPlayer,
+    useNativeExoHls,
+    nativeExoHlsFailed,
     nativeExoPlayerFailed,
     nativeBridge,
     activeStreamStartSec,
@@ -3915,6 +3964,13 @@ export function VideoPlayerModal({
     if (!el.paused && el.readyState >= 2 && (rawTime > lastAdvancingTimeRef.current + 0.04 || el.readyState >= 3)) {
       lastAdvancingTimeRef.current = rawTime;
       hasMediaStartedRef.current = true;
+      if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+        hasVideoPictureRef.current = true;
+        setHasVideoPicture(true);
+      }
+      if (!isPlaying && !userPausedRef.current) {
+        setIsPlaying(true);
+      }
       bufferingStartedAtRef.current = null;
       if (isBufferingRef.current) {
         isBufferingRef.current = false;
@@ -4621,7 +4677,11 @@ export function VideoPlayerModal({
                   setIsPlaying(false);
                   return;
                 }
-                setIsPlaying(true);
+                if (hasMediaStartedRef.current || (el && el.readyState >= 2)) {
+                  setIsPlaying(true);
+                } else {
+                  setIsBuffering(true);
+                }
               }}
               onPause={() => {
                 const el = mediaElRef.current;
@@ -4672,7 +4732,11 @@ export function VideoPlayerModal({
             }}
             src={shouldUseNativeExoPlayer || useMseHlsTransport ? undefined : streamUrl || undefined}
             data-transcode-start={activeStreamStartSec}
-            poster={!isPlaying && !hasMediaStartedRef.current ? getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined : undefined}
+            poster={
+              !hasVideoPicture
+                ? getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || DARK_POSTER_FALLBACK
+                : undefined
+            }
             className="w-full h-full object-contain bg-black pointer-events-none"
             autoPlay
             muted={muted}
@@ -4690,14 +4754,23 @@ export function VideoPlayerModal({
               internalReloadingRef.current = false;
               seekLockUntilRef.current = 0;
               hasMediaStartedRef.current = true;
+              const el = mediaElRef.current;
+              if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+                hasVideoPictureRef.current = true;
+                setHasVideoPicture(true);
+              }
               setIsBuffering(false);
             }}
             onCanPlay={() => {
               internalReloadingRef.current = false;
               seekLockUntilRef.current = 0;
               hasMediaStartedRef.current = true;
-              setIsBuffering(false);
               const el = mediaElRef.current;
+              if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+                hasVideoPictureRef.current = true;
+                setHasVideoPicture(true);
+              }
+              setIsBuffering(false);
               if (
                 el &&
                 el.paused &&
@@ -4775,6 +4848,10 @@ export function VideoPlayerModal({
                 }
                 el.muted = mutedRef.current;
                 el.volume = mutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
+                if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+                  hasVideoPictureRef.current = true;
+                  setHasVideoPicture(true);
+                }
               }
               if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
                 try {
@@ -4798,7 +4875,11 @@ export function VideoPlayerModal({
                 setIsPlaying(false);
                 return;
               }
-              setIsPlaying(true);
+              if (hasMediaStartedRef.current || (el && el.readyState >= 2)) {
+                setIsPlaying(true);
+              } else {
+                setIsBuffering(true);
+              }
             }}
             onPause={() => {
               const el = mediaElRef.current;
@@ -4852,6 +4933,22 @@ export function VideoPlayerModal({
             onTimeUpdate={handleTimeUpdate}
             onEnded={handlePlaybackEnded}
           />
+          {!hasVideoPicture && !shouldUseNativeExoPlayer && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[2] bg-black overflow-hidden"
+            >
+              {(media.backdropUrl || media.posterUrl) && (
+                <img
+                  src={getFastCoverUrl(media.backdropUrl || media.posterUrl, isInAppFloating ? 'thumb' : 'hero')}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover opacity-35 blur-sm scale-105"
+                />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-black via-black/45 to-black/75" />
+            </div>
+          )}
           {!isMiniMode && !isOsPipActive && (
             <div
               aria-hidden="true"
