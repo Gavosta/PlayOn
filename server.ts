@@ -41,6 +41,7 @@ import {
 import {
   buildSourceMediaTags,
   buildSyncedSourceFilename,
+  cleanupStalePlayonTempFiles,
   resolveUniqueTargetFilePath,
   updateSourceMediaMetadata,
   type SourceMetadataUpdate,
@@ -3100,6 +3101,10 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
   const seenCanonicalFilesInRun = new Set<string>();
 
   const newlyAdded: MediaItem[] = [];
+  cleanupStalePlayonTempFiles(
+    existingFolders.map((folder) => folder.path),
+    { minAgeMs: 5 * 60 * 1000 }
+  );
   for (const folder of existingFolders) {
     const resolvedDir = path.resolve(folder.path);
     const files = collectMediaFilesRecursive(resolvedDir, 6);
@@ -13416,6 +13421,12 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
       startAutoTunnel().catch(() => {});
     }
     scheduleCoverCacheWarmup(COVERS_DIR, readCatalog());
+    setTimeout(() => {
+      cleanupStalePlayonTempFiles(
+        [UPLOADS_DIR, ...readHostFolders().map((folder) => folder.path)],
+        { minAgeMs: 0 }
+      );
+    }, 1500).unref?.();
     configureDlnaCastStorage(path.resolve(STORAGE_ROOT, 'lg-webos-keys.json'));
     startPassiveSsdpListener();
   };

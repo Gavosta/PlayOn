@@ -556,6 +556,106 @@ async function buildFfmpegArgs(
   return args;
 }
 
+const activeTempPaths = new Set<string>();
+
+const STALE_PLAYON_TEMP_FILE_RE =
+  /^\.playon-(?:cover-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.[^.]+)?$/i;
+
+function normalizeTempTrackingPath(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+async function unlinkWithRetry(filePath: string): Promise<void> {
+  const delaysMs = [0, 150, 350, 700, 1200];
+  for (let i = 0; i < delaysMs.length; i += 1) {
+    if (delaysMs[i] > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delaysMs[i]));
+    }
+    try {
+      if (!fs.existsSync(filePath)) return;
+      fs.unlinkSync(filePath);
+      return;
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+      const retryable = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
+      if (!retryable || i === delaysMs.length - 1) {
+        return;
+      }
+    }
+  }
+}
+
+export function cleanupStalePlayonTempFiles(
+  rootDirs: string[],
+  options?: { minAgeMs?: number; maxDepth?: number }
+): number {
+  const minAgeMs = options?.minAgeMs ?? 5 * 60 * 1000;
+  const maxDepth = options?.maxDepth ?? 6;
+  const nowMs = Date.now();
+  const visitedDirs = new Set<string>();
+  let removedCount = 0;
+
+  const walk = (dir: string, depth: number) => {
+    if (depth > maxDepth) return;
+    let dirKey = '';
+    try {
+      dirKey = fs.realpathSync.native?.(dir) || fs.realpathSync(dir);
+    } catch {
+      dirKey = path.resolve(dir);
+    }
+    const normalizedDirKey =
+      process.platform === 'win32' ? dirKey.toLowerCase() : dirKey;
+    if (visitedDirs.has(normalizedDirKey)) return;
+    visitedDirs.add(normalizedDirKey);
+
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith('.')) {
+          walk(fullPath, depth + 1);
+        }
+        continue;
+      }
+      if (!entry.isFile() || !STALE_PLAYON_TEMP_FILE_RE.test(entry.name)) {
+        continue;
+      }
+      if (activeTempPaths.has(normalizeTempTrackingPath(fullPath))) {
+        continue;
+      }
+      try {
+        const stat = fs.statSync(fullPath);
+        if (minAgeMs > 0 && nowMs - stat.mtimeMs < minAgeMs) {
+          continue;
+        }
+        fs.unlinkSync(fullPath);
+        removedCount += 1;
+      } catch {
+        // Skip locked or inaccessible temp files; next sweep will retry.
+      }
+    }
+  };
+
+  for (const rootDir of rootDirs) {
+    if (!rootDir) continue;
+    try {
+      if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) continue;
+      walk(path.resolve(rootDir), 0);
+    } catch {
+      // Ignore unreachable roots
+    }
+  }
+
+  return removedCount;
+}
+
 async function writeOneUpdate(
   update: SourceMetadataUpdate,
   options: SourceMetadataOptions
@@ -576,7 +676,10 @@ async function writeOneUpdate(
   const token = crypto.randomUUID();
   const stagedPath = path.join(path.dirname(update.filePath), `.playon-${token}${ext}`);
   const backupPath = path.join(path.dirname(update.filePath), `.playon-backup-${token}${ext}`);
+  activeTempPaths.add(normalizeTempTrackingPath(stagedPath));
+  activeTempPaths.add(normalizeTempTrackingPath(backupPath));
   let normalizedCoverPath: string | undefined;
+  let handoffToBatch = false;
 
   try {
     const containerTags = options.runFfmpeg
@@ -591,6 +694,7 @@ async function writeOneUpdate(
       const containerFriendlyCoverExts = new Set(['.jpg', '.jpeg', '.png']);
       if (!containerFriendlyCoverExts.has(coverExt) && !options.runFfmpeg && options.ffmpegPath) {
         normalizedCoverPath = path.join(path.dirname(update.filePath), `.playon-cover-${token}.jpg`);
+        activeTempPaths.add(normalizeTempTrackingPath(normalizedCoverPath));
         await runFfmpeg(options.ffmpegPath, [
           '-nostdin',
           '-hide_banner',
@@ -627,6 +731,7 @@ async function writeOneUpdate(
     } else {
       await verifyOutputWithFfprobe(options.ffprobePath!, effectiveUpdate, stagedPath);
     }
+    handoffToBatch = true;
     return {
       sourcePath: update.filePath,
       stagedPath,
@@ -634,19 +739,16 @@ async function writeOneUpdate(
       original,
     };
   } catch (error) {
-    try {
-      fs.unlinkSync(stagedPath);
-    } catch {
-      // The temporary output may not have been created.
-    }
+    await unlinkWithRetry(stagedPath);
     throw error;
   } finally {
+    if (!handoffToBatch) {
+      activeTempPaths.delete(normalizeTempTrackingPath(stagedPath));
+      activeTempPaths.delete(normalizeTempTrackingPath(backupPath));
+    }
     if (normalizedCoverPath) {
-      try {
-        if (fs.existsSync(normalizedCoverPath)) fs.unlinkSync(normalizedCoverPath);
-      } catch {
-        // Ignore temp cover cleanup error.
-      }
+      await unlinkWithRetry(normalizedCoverPath);
+      activeTempPaths.delete(normalizeTempTrackingPath(normalizedCoverPath));
     }
   }
 }
@@ -729,12 +831,10 @@ async function applyBatch(
         ? [entry.stagedPath]
         : [entry.stagedPath, entry.backupPath];
       for (const filePath of cleanupPaths) {
-        try {
-          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-        } catch {
-          // Temporary files are cleaned up when possible; source restoration errors are reported above.
-        }
+        await unlinkWithRetry(filePath);
       }
+      activeTempPaths.delete(normalizeTempTrackingPath(entry.stagedPath));
+      activeTempPaths.delete(normalizeTempTrackingPath(entry.backupPath));
     }
   }
 }

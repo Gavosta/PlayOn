@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import {
   buildSourceMediaTags,
   buildSyncedSourceFilename,
+  cleanupStalePlayonTempFiles,
   filterTagsForContainer,
   resolveUniqueTargetFilePath,
   updateSourceMediaMetadata,
@@ -273,5 +274,39 @@ describe('source media metadata', () => {
       assert.equal(tagsLower.title, 'Nouveau Titre');
       assert.equal(tagsLower.date, '2025');
     }
+  });
+
+  it('cleans up stale .playon-<uuid> temp files in source folders without deleting real media or backups', async () => {
+    const directory = await createTempDir();
+    const nestedDir = path.join(directory, 'Films');
+    await fs.mkdir(nestedDir, { recursive: true });
+
+    const realMovie = path.join(nestedDir, 'Mon Film (2024).mp4');
+    const staleTemp = path.join(nestedDir, '.playon-a2c46a2c-64df-48a3-8573-ba732905c694.mp4');
+    const staleCover = path.join(nestedDir, '.playon-cover-a2c46a2c-64df-48a3-8573-ba732905c694.jpg');
+    const backupFile = path.join(nestedDir, '.playon-backup-a2c46a2c-64df-48a3-8573-ba732905c694.mp4');
+    const recentTemp = path.join(nestedDir, '.playon-11111111-2222-3333-4444-555555555555.mkv');
+
+    await fs.writeFile(realMovie, 'movie');
+    await fs.writeFile(staleTemp, 'stale');
+    await fs.writeFile(staleCover, 'cover');
+    await fs.writeFile(backupFile, 'backup');
+    await fs.writeFile(recentTemp, 'recent');
+
+    const pastTime = new Date(Date.now() - 10 * 60 * 1000);
+    await fs.utimes(staleTemp, pastTime, pastTime);
+    await fs.utimes(staleCover, pastTime, pastTime);
+    await fs.utimes(backupFile, pastTime, pastTime);
+
+    const removed = cleanupStalePlayonTempFiles([directory], { minAgeMs: 5 * 60 * 1000 });
+    assert.equal(removed, 2);
+    assert.deepEqual((await fs.readdir(nestedDir)).sort(), [
+      '.playon-11111111-2222-3333-4444-555555555555.mkv',
+      '.playon-backup-a2c46a2c-64df-48a3-8573-ba732905c694.mp4',
+      'Mon Film (2024).mp4',
+    ]);
+
+    const removedOnStartup = cleanupStalePlayonTempFiles([directory], { minAgeMs: 0 });
+    assert.equal(removedOnStartup, 1);
   });
 });
