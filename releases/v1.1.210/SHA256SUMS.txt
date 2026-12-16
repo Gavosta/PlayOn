@@ -1,0 +1,1 @@
+# Les empreintes SHA-256 finales sont calculées automatiquement lors de la publication GitHub Actions des installateurs .exe et .apk.
