@@ -479,12 +479,57 @@ test('buildLibraryShelves displays Temps des Fêtes with only Christmas movies f
   const jan31Shelves = buildLibraryShelves(catalog, {}, new Date(2027, 0, 31, 23, 0, 0).getTime());
   assert.ok(jan31Shelves.some((s) => s.filterKind === 'holiday'));
 
-  // Hidden on February 1
+  // Active on February 1 -> hidden
   const feb1Shelves = buildLibraryShelves(catalog, {}, new Date(2027, 1, 1, 0, 0, 0).getTime());
   assert.equal(
     feb1Shelves.some((s) => s.filterKind === 'holiday'),
     false
   );
+});
+
+test('isHolidayChristmasMovie matches Quebec/French titles, Fêtes folders, and TMDB descriptions mentioning Noël', () => {
+  const quebecPolarExpress = mediaItem('boreal-express', 'Animation', '2026-12-01T10:00:00.000Z', {
+    title: 'Le Boréal Express',
+    genre: 'Animation',
+  });
+  const miracle34 = mediaItem('miracle-34', 'Film', '2026-12-01T10:00:00.000Z', {
+    title: 'Miracle sur la 34e rue',
+    genre: 'Familial',
+  });
+  const homeAlone2Fr = mediaItem('maman-2', 'Film', '2026-12-01T10:00:00.000Z', {
+    title: "Maman, j'ai encore raté l'avion !",
+    genre: 'Comédie',
+  });
+  const princessSwitch = mediaItem('princess-switch', 'Film', '2026-12-01T10:00:00.000Z', {
+    title: 'La Princesse de Chicago',
+    genre: 'Romance',
+  });
+  const noelleFilm = mediaItem('noelle', 'Film', '2026-12-01T10:00:00.000Z', {
+    title: 'Noëlle',
+    genre: 'Comédie',
+  });
+  const synopsisChristmas = mediaItem('hallmark-tmdb', 'Film', '2026-12-01T10:00:00.000Z', {
+    title: 'Un chalet pour deux',
+    genre: 'Romance, Téléfilm',
+    description: "À l'approche de Noël, Clara retourne dans sa ville natale.",
+  });
+  const fetesFolderFilm = mediaItem('fetes-folder', 'Film', '2026-12-01T10:00:00.000Z', {
+    title: 'Un hiver surprise',
+    sourcePath: 'D:\\Cinéma\\Fêtes\\Un hiver surprise.mkv',
+    genre: 'Comédie',
+  });
+
+  for (const item of [
+    quebecPolarExpress,
+    miracle34,
+    homeAlone2Fr,
+    princessSwitch,
+    noelleFilm,
+    synopsisChristmas,
+    fetesFolderFilm,
+  ]) {
+    assert.equal(isHolidayChristmasMovie(item), true, `Expected ${item.title} to match Temps des Fêtes`);
+  }
 });
 
 test('isRemembranceSeasonActive returns true strictly from November 1 to November 14 and hides on November 15', () => {

@@ -1847,26 +1847,27 @@ export interface LibraryShelf {
 
 function normalizeHolidaySearchText(raw?: string | null): string {
   return String(raw || '')
+    .replace(/([a-z\u00e0-\u00ff])([A-Z\u00c0-\u00df])/g, '$1 $2')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/['’`´]/g, ' ')
-    .replace(/[._\-:/\\|()[\]]+/g, ' ')
+    .replace(/[._\-:/\\|()[\],!?]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 const HOLIDAY_GENRE_REGEX =
-  /\b(noel|temps des fetes|christmas|xmas|x mas|fetes de noel|films de noel|christmas movies|holiday|holidays)\b/;
+  /\b(noel|noelle|temps des fetes|fetes|christmas|xmas|x mas|fetes de noel|films? de noel|films? des fetes|christmas movies?|holiday|holidays)\b/;
 
 const HOLIDAY_FOLDER_REGEX =
-  /\b(noel|temps des fetes|christmas|xmas|x mas|fetes de noel|films de noel|christmas movies|films des fetes|holiday movies|holidays)\b/;
+  /\b(noel|noelle|temps des fetes|fetes|fetes de noel|films? de noel|films? des fetes|telefilms? de noel|telefilms? des fetes|special noel|special fetes|christmas|xmas|x mas|christmas movies?|holiday movies?|holidays?)\b/;
 
 const HOLIDAY_TITLE_REGEX =
-  /\b(noel|christmas|xmas|x mas|temps des fetes|pere noel|mere noel|papa noel|saint nicolas|santa claus|the santa clause|santa clause|bad santa|secret santa|dear santa|santa baby|santa paws|santa buddies|mrs claus|mrs santa|fred claus|grinch|scrooge|krampus|reveillon|jour de l an|joyeux noel|merry christmas|happy holidays|drole de noel|maman j ai rate l avion|home alone|polar express|pole express|etrange noel|nightmare before christmas|casse noisette|nutcracker|rudolph the red nosed|rudolph le renne|frosty the snowman|frosty le bonhomme|jack frost|miracle sur la 34|miracle on 34th|love actually|the holiday|holiday inn|last holiday|holiday rush|holidate|red one|violent night|violente nuit|arthur christmas|mission noel|christmas chronicles|chroniques de noel|calendrier de l avent|advent calendar|lutin de noel|lutins de noel|buddy le lutin|nico le petit renne|petit renne|jingle all the way|la course au jouet|candy cane lane|sapin de noel|white christmas|christmas carol|cantique de noel|boule de neige|snow globe|feliz navidad|yuletide)\b/;
+  /\b(noel|noelle|christmas|xmas|x mas|temps des fetes|joyeuses fetes|pere noel|mere noel|papa noel|saint nicolas|santa claus|the santa clause|santa clause|bad santa|secret santa|dear santa|santa baby|santa paws|santa buddies|get santa|santa with muscles|santa s slay|mrs claus|mrs santa|fred claus|grinch|scrooge|scrooged|fantomes en fete|krampus|reveillon|jour de l an|joyeux noel|merry christmas|merry madagascar|joyeux madagascar|happy holidays?|drole de noel|maman j ai (?:encore )?rate l avion|maman je m occupe des mechants|home alone|polar express|pole express|boreal express|etrange noel|nightmare before christmas|casse noisette|nutcracker|rudolph the red nosed|rudolph le renne|frosty the snowman|frosty le bonhomme|jack frost|miracle sur la 34(?:e|eme)?|miracle on 34th|love actually|the holiday|holiday inn|last holiday|holiday rush|holidate|red one|violent night|violente nuit|arthur christmas|mission noel|christmas chronicles|chroniques de noel|calendrier de l avent|advent calendar|lutin de noel|lutins de noel|buddy le lutin|buddy l elfe|nico le petit renne|petit renne|jingle all the way|la course au jouet|candy cane lane|sapin de noel|le sapin a les boules|sapin a les boules|white christmas|christmas carol|cantique de noel|boule de neige|snow globe|feliz navidad|yuletide|la princesse de chicago|princess switch|joyeux bordel|office christmas party|happiest season|flocons d amour|let it snow|que souffle la romance|single all the way|love hard|voisin contre voisin|deck the halls|tout sauf en famille|four christmases|la vie est belle|its a wonderful life|it s a wonderful life|famille de coeur|the family man|esprit de famille|the family stone|l amour a tout prix|while you were sleeping|un amour a new york|serendipity|bad moms 2|retour de papa 2|daddy s home 2|the night before|piege de cristal|die hard|gremlins|les cinq legendes|rise of the guardians|shrek the halls|shrek joyeuses fetes|trolls holiday|special fetes|la guerre des tuques|snowtime|la course des tuques|homme qui inventa noel|bonhomme de neige|the snowman)\b/;
 
 const HOLIDAY_DESCRIPTION_REGEX =
-  /\b(pere noel|mere noel|veille de noel|soir de noel|matin de noel|nuit de noel|magie de noel|esprit de noel|temps des fetes|joyeux noel|santa claus|christmas eve|christmas spirit|christmas morning|christmas magic|north pole|pole nord|fetes de fin d annee|reveillon de noel)\b/;
+  /\b(noel|noelle|christmas|xmas|x mas|temps des fetes|fetes de fin d annee|fetes de noel|joyeuses fetes|pere noel|mere noel|papa noel|santa claus|north pole|pole nord|reveillon|veille de noel|soir de noel|matin de noel|nuit de noel|jour de noel|magie de noel|esprit de noel|miracle de noel|vacances de noel|sapin de noel|cadeaux? de noel|magie des fetes|esprit des fetes|holiday season|holiday spirit|festive season|christmas eve|christmas spirit|christmas morning|christmas magic|christmas day|christmas time)\b/;
 
 /**
  * Visible strictly from December 1 (month 11) through January 31 (month 0) every year;
@@ -1932,12 +1933,16 @@ export function isHolidayChristmasMovie(
   const cleanTitle = normalizeHolidaySearchText(item.title);
   if (
     cleanTitle === 'klaus' ||
-    /^klaus\s+(?:19|20)\d{2}$/.test(cleanTitle) ||
+    /^klaus\s+(?:(?:19|20)\d{2}|le secret|1080p|720p|4k|french|truefrench|multi|bluray|web)/.test(
+      cleanTitle
+    ) ||
     cleanTitle === 'spirited' ||
-    /^spirited\s+202\d$/.test(cleanTitle) ||
+    /^spirited\s+(?:202\d|1080p|720p|4k|french|multi|web)/.test(cleanTitle) ||
     cleanTitle === 'elf' ||
     cleanTitle === 'elfe' ||
-    /^(?:elf|elfe)\s+(?:19|20)\d{2}$/.test(cleanTitle)
+    /^(?:elf|elfe)\s+(?:(?:19|20)\d{2}|1080p|720p|4k|french|truefrench|multi|bluray|web)/.test(
+      cleanTitle
+    )
   ) {
     return true;
   }
