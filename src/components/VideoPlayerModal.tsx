@@ -11,9 +11,11 @@ import {
   AlertTriangle,
   Cast,
   Check,
+  ChevronDown,
   Copy,
   Download,
   Film,
+  Languages,
   Lock,
   Maximize2,
   Minimize2,
@@ -58,6 +60,8 @@ import {
   resolveInitialTranscodedMediaQuality,
 } from '../utils/transcodePresets';
 import {
+  formatAudioTrackButtonLabel,
+  formatAudioTrackOptionText,
   formatPlayerTime,
   getClientDeviceMeta,
   getClientTabSyncId,
@@ -731,6 +735,8 @@ export function VideoPlayerModal({
   const [offlineMessage, setOfflineMessage] = useState('');
 
   const [drawerTab, setDrawerTab] = useState<'none' | 'party' | 'quality'>('none');
+  const [audioTrackMenuOpen, setAudioTrackMenuOpen] = useState(false);
+  const audioTrackMenuRef = useRef<HTMLDivElement | null>(null);
   const onSyncWatchPartyRef = useRef(onSyncWatchParty);
   onSyncWatchPartyRef.current = onSyncWatchParty;
   const partyStateRef = useRef(watchParty);
@@ -1007,11 +1013,11 @@ export function VideoPlayerModal({
 
   const scheduleAutoHide = useCallback(() => {
     clearHideTimer();
-    if (!isPlaying || drawerTab !== 'none') return;
+    if (!isPlaying || drawerTab !== 'none' || audioTrackMenuOpen) return;
     hideTimerRef.current = window.setTimeout(() => {
       setControlsVisible(false);
     }, HIDE_CONTROLS_DELAY_MS);
-  }, [clearHideTimer, isPlaying, drawerTab]);
+  }, [clearHideTimer, isPlaying, drawerTab, audioTrackMenuOpen]);
 
   const revealControls = useCallback(() => {
     const wasHidden = !controlsVisibleRef.current;
@@ -1028,17 +1034,38 @@ export function VideoPlayerModal({
     scheduleAutoHide();
   }, [getActualCurrentTime, scheduleAutoHide]);
 
-  // Keep controls visible while paused or drawer open; auto-hide 10s after playback starts
+  // Keep controls visible while paused or drawer/menu open; auto-hide 10s after playback starts
   useEffect(() => {
     if (!media) return;
-    if (!isPlaying || drawerTab !== 'none') {
+    if (!isPlaying || drawerTab !== 'none' || audioTrackMenuOpen) {
       clearHideTimer();
       setControlsVisible(true);
       return;
     }
     scheduleAutoHide();
     return () => clearHideTimer();
-  }, [media?.id, isPlaying, drawerTab, clearHideTimer, scheduleAutoHide]);
+  }, [media?.id, isPlaying, drawerTab, audioTrackMenuOpen, clearHideTimer, scheduleAutoHide]);
+
+  useEffect(() => {
+    if (!audioTrackMenuOpen) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      const root = audioTrackMenuRef.current;
+      if (root && !root.contains(ev.target as Node)) {
+        setAudioTrackMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setAudioTrackMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [audioTrackMenuOpen]);
 
   const revealControlsRef = useRef(revealControls);
   revealControlsRef.current = revealControls;
@@ -1853,6 +1880,7 @@ export function VideoPlayerModal({
     setAutoplayMutedNotice(false);
     setNeedsPlaybackGesture(false);
     setDrawerTab('none');
+    setAudioTrackMenuOpen(false);
     setControlsVisible(true);
     setIsExternalPipActive(false);
     setIsMiniMode(false);
@@ -3864,6 +3892,12 @@ export function VideoPlayerModal({
     setSafeMode(false);
     setFallbackStep(0);
 
+    const nextTrack = typeof next.trackIndex === 'number' ? next.trackIndex : audioTrackIndex;
+    const nextLayout =
+      next.layout !== undefined && canChangeTranscode ? next.layout : audioLayout;
+    const nextBitDepth =
+      next.bitDepth !== undefined && canChangeTranscode ? next.bitDepth : bitDepthMode;
+
     const prefsPatch: Partial<UserPlayerPreferences> = {};
     if (typeof next.trackIndex === 'number') {
       setAudioTrackIndex(next.trackIndex);
@@ -3892,8 +3926,19 @@ export function VideoPlayerModal({
     if (Object.keys(prefsPatch).length > 0) {
       onUpdatePlayerPreferences?.(prefsPatch, true);
     }
-    pendingNativeSeekRef.current = null;
-    setTranscodeStartSec(Math.floor(pos));
+    const staysDirectPlay =
+      effectiveStreamQuality === 'original' &&
+      nextTrack === 0 &&
+      nextLayout === 'auto' &&
+      nextBitDepth === 'auto' &&
+      !isLikelyAutoTranscoded(media, clientCaps);
+    if (staysDirectPlay) {
+      pendingNativeSeekRef.current = pos;
+      setTranscodeStartSec(0);
+    } else {
+      pendingNativeSeekRef.current = null;
+      setTranscodeStartSec(Math.floor(pos));
+    }
     setCurrentTime(pos);
   };
 
@@ -4040,6 +4085,21 @@ export function VideoPlayerModal({
       : isVideoTranscodeQuality(quality)
         ? getVideoQualityPreset(quality).shortLabel
         : quality.replace('audio-', '').toUpperCase();
+
+  const availableAudioTracks = useMemo(
+    () => (media?.audioTracks?.length ? media.audioTracks : probedAudioTracks),
+    [media?.audioTracks, probedAudioTracks]
+  );
+  const selectedAudioTrack = useMemo(
+    () =>
+      availableAudioTracks.find((t) => t.audioIndex === audioTrackIndex) ||
+      availableAudioTracks[0],
+    [audioTrackIndex, availableAudioTracks]
+  );
+  const activeAudioTrackLabel = useMemo(
+    () => formatAudioTrackButtonLabel(selectedAudioTrack, availableAudioTracks),
+    [availableAudioTracks, selectedAudioTrack]
+  );
 
   const displayedTime = scrubTime !== null ? scrubTime : currentTime;
   const knownDurationSafe = Number.isFinite(duration) && duration > 0 ? duration : 0;
@@ -4907,10 +4967,89 @@ export function VideoPlayerModal({
                 </button>
               )}
 
+              {!offlineBlobUrl && !trailerMode && availableAudioTracks.length > 1 && (
+                <div ref={audioTrackMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      revealControls();
+                      setDrawerTab((t) => (t === 'quality' ? 'none' : t));
+                      setAudioTrackMenuOpen((v) => !v);
+                    }}
+                    aria-expanded={audioTrackMenuOpen}
+                    aria-haspopup="listbox"
+                    aria-label={`Piste audio : ${activeAudioTrackLabel}`}
+                    title="Sélectionner la piste audio"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                      audioTrackMenuOpen || audioTrackIndex > 0
+                        ? 'playon-btn-primary'
+                        : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15 hover:border-[#FB923C]/60'
+                    }`}
+                  >
+                    <Languages className="w-3.5 h-3.5 shrink-0" />
+                    <span>{activeAudioTrackLabel}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                        audioTrackMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {audioTrackMenuOpen && (
+                    <div
+                      role="listbox"
+                      aria-label="Sélection de la piste audio"
+                      className="absolute right-0 top-full mt-2 z-30 min-w-[215px] max-w-[min(90vw,280px)] p-1.5 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/15 shadow-2xl space-y-1"
+                    >
+                      <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                        Piste audio
+                      </p>
+                      {availableAudioTracks.map((track) => {
+                        const active = audioTrackIndex === track.audioIndex;
+                        const { primary, detail } = formatAudioTrackOptionText(
+                          track,
+                          availableAudioTracks
+                        );
+                        return (
+                          <button
+                            key={track.audioIndex}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onClick={() => {
+                              setAudioTrackMenuOpen(false);
+                              if (audioTrackIndex !== track.audioIndex) {
+                                handleAudioConfigChange({ trackIndex: track.audioIndex });
+                              }
+                            }}
+                            className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left text-xs transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#FB923C]/20 border border-[#FB923C]/50 text-[#F4F5F7] font-semibold'
+                                : 'text-[#D1D5DB] border border-transparent hover:bg-white/10 hover:text-[#F4F5F7]'
+                            }`}
+                          >
+                            <span className="min-w-0">
+                              <span className="block truncate">{primary}</span>
+                              {detail && (
+                                <span className="block text-[10px] text-[#9AA3B2] truncate">
+                                  {detail}
+                                </span>
+                              )}
+                            </span>
+                            {active && <Check className="w-3.5 h-3.5 shrink-0 text-[#FB923C]" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {!offlineBlobUrl && !trailerMode && (
                 <button
                   type="button"
                   onClick={() => {
+                    setAudioTrackMenuOpen(false);
                     setDrawerTab((t) => (t === 'quality' ? 'none' : 'quality'));
                     setControlsVisible(true);
                   }}
@@ -5242,14 +5381,18 @@ export function VideoPlayerModal({
                   })}
                 </div>
 
-                {(media.audioTracks?.length || probedAudioTracks.length) > 1 && (
+                {availableAudioTracks.length > 1 && (
                   <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
                     <p className="text-[11px] font-medium text-[#9AA3B2]">
                       Piste audio / Duo (VF · VO · Multi-pistes)
                     </p>
                     <div className="flex flex-wrap gap-1.5">
-                      {(media.audioTracks?.length ? media.audioTracks : probedAudioTracks).map((track) => {
+                      {availableAudioTracks.map((track) => {
                         const active = audioTrackIndex === track.audioIndex;
+                        const { primary, detail } = formatAudioTrackOptionText(
+                          track,
+                          availableAudioTracks
+                        );
                         return (
                           <button
                             key={track.audioIndex}
@@ -5261,7 +5404,7 @@ export function VideoPlayerModal({
                                 : 'bg-[#090B10] border border-white/10 text-[#D1D5DB] hover:border-[#FB923C]/50'
                             }`}
                           >
-                            {track.label}
+                            {detail ? `${primary} · ${detail}` : primary}
                           </button>
                         );
                       })}
