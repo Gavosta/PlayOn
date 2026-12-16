@@ -248,10 +248,15 @@ describe('Android native video playback package', () => {
     assert.ok(gradle);
     assert.ok(activity);
     assert.match(gradle, /androidx\.media3:media3-exoplayer:1\.8\.0/);
+    assert.match(gradle, /androidx\.media3:media3-exoplayer-hls:1\.8\.0/);
     assert.match(gradle, /androidx\.media3:media3-ui:1\.8\.0/);
     assert.match(activity, /fun playWithExoPlayer\(/);
+    assert.match(activity, /fun seekExoPlayer\(/);
     assert.match(activity, /isTrustedMediaStreamUrl\(url\)/);
     assert.match(activity, /ExoPlayer\.Builder\(this\)\.build\(\)/);
+    assert.match(activity, /setReadTimeoutMs\(30_000\)/);
+    assert.match(activity, /setAllowCrossProtocolRedirects\(true\)/);
+    assert.match(activity, /if \(startPositionMs > 0L\)/);
     assert.match(activity, /scheduleNativePlayerStartupTimeout\(\)/);
     assert.match(activity, /postDelayed\(nativePlayerStartupTimeoutRunnable, 20000L\)/);
     assert.match(activity, /if \(player\.playWhenReady && !player\.isPlaying\) \{\s*stopNativeExoPlayer\("error"\)/);

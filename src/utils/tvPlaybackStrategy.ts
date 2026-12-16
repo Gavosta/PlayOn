@@ -93,8 +93,11 @@ export function shouldForceSafeVideoTranscode(opts: {
   safeMode: boolean;
   isNativeAndroidWebView: boolean;
   isVideo: boolean;
+  usingNativeExoPlayer?: boolean;
 }): boolean {
-  return opts.safeMode || (opts.isNativeAndroidWebView && opts.isVideo);
+  if (opts.safeMode) return true;
+  if (opts.usingNativeExoPlayer) return false;
+  return opts.isNativeAndroidWebView && opts.isVideo;
 }
 
 /**

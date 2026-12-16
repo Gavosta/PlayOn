@@ -1540,6 +1540,13 @@ export function VideoPlayerModal({
       persistPausedProgressForMedia(media, posSec, durSec, ended);
     }
     teardownMediaElement();
+    if (isNativeAndroidWebView) {
+      try {
+        (window as Window & { PlayOnNative?: PlayOnNativeBridgeInfo }).PlayOnNative?.stopExoPlayer?.();
+      } catch {
+        // Ignore native bridge error
+      }
+    }
     sendPlaybackStop(media?.id);
     clearHideTimer();
     if (!keepFullscreen) {
@@ -1560,6 +1567,7 @@ export function VideoPlayerModal({
     }
   }, [
     clearHideTimer,
+    isNativeAndroidWebView,
     isNativeWebView,
     media,
     persistPausedProgressForMedia,
@@ -1583,8 +1591,15 @@ export function VideoPlayerModal({
       isClosedOrUnmountedRef.current = true;
       hasExitedAndFlushedRef.current = true;
       teardownMediaElement();
+      if (isNativeAndroidWebView) {
+        try {
+          (window as Window & { PlayOnNative?: PlayOnNativeBridgeInfo }).PlayOnNative?.stopExoPlayer?.();
+        } catch {
+          // Ignore native bridge error
+        }
+      }
     };
-  }, [media?.id, teardownMediaElement]);
+  }, [media?.id, isNativeAndroidWebView, teardownMediaElement]);
 
   const handleClosePlayer = useCallback(
     (fromPopState = false) => {
@@ -2767,44 +2782,6 @@ export function VideoPlayerModal({
       !offlineBlobUrl
   );
 
-  const streamParams = new URLSearchParams();
-  if (stableTicketForStream) streamParams.set('ticket', stableTicketForStream);
-  if (media?.mediaKind !== 'audio' && !trailerMode && !offlineBlobUrl) {
-    streamParams.set('transcode', '1');
-  }
-  if (effectiveStreamQuality !== 'original') streamParams.set('quality', effectiveStreamQuality);
-  if (audioTrackIndex > 0) streamParams.set('atrack', String(audioTrackIndex));
-  if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
-  if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
-  if (
-    shouldForceSafeVideoTranscode({
-      safeMode,
-      isNativeAndroidWebView,
-      isVideo: media?.mediaKind !== 'audio',
-    })
-  ) {
-    streamParams.set('safe', '1');
-  }
-  if (
-    clientCaps.isFireTvDevice ||
-    clientCaps.isTouchClient ||
-    safeMode ||
-    fallbackStep >= 1
-  ) {
-    streamParams.set('lite', '1');
-  }
-  if (transcodeStartSec > 0) {
-    streamParams.set('t', String(Math.floor(transcodeStartSec)));
-  }
-  if (retryNonce > 0) {
-    streamParams.set('r', String(retryNonce));
-  }
-  if (clientCaps.supportsHevc8) streamParams.set('hevc', '1');
-  if (clientCaps.supportsHevc10) streamParams.set('hevc10', '1');
-  if (clientCaps.supportsAc3) streamParams.set('ac3', '1');
-  if (clientCaps.supportsEac3) streamParams.set('eac3', '1');
-  if (clientCaps.supportsAv1) streamParams.set('av1', '1');
-
   const isLiveTranscodeRequested =
     Boolean(media) &&
     !offlineBlobUrl &&
@@ -2826,13 +2803,57 @@ export function VideoPlayerModal({
           )
         : false));
 
+  const streamParams = new URLSearchParams();
+  if (stableTicketForStream) streamParams.set('ticket', stableTicketForStream);
+  if (
+    media?.mediaKind !== 'audio' &&
+    !trailerMode &&
+    !offlineBlobUrl &&
+    (isLiveTranscodeRequested || fallbackStep > 0 || safeMode)
+  ) {
+    streamParams.set('transcode', '1');
+  }
+  if (effectiveStreamQuality !== 'original') streamParams.set('quality', effectiveStreamQuality);
+  if (audioTrackIndex > 0) streamParams.set('atrack', String(audioTrackIndex));
+  if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
+  if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
+  if (
+    shouldForceSafeVideoTranscode({
+      safeMode,
+      isNativeAndroidWebView,
+      isVideo: media?.mediaKind !== 'audio',
+      usingNativeExoPlayer: shouldUseNativeExoPlayer,
+    })
+  ) {
+    streamParams.set('safe', '1');
+  }
+  if (
+    clientCaps.isFireTvDevice ||
+    clientCaps.isTouchClient ||
+    safeMode ||
+    fallbackStep >= 1
+  ) {
+    streamParams.set('lite', '1');
+  }
+  if (transcodeStartSec > 0 && (isLiveTranscodeRequested || fallbackStep > 0 || safeMode)) {
+    streamParams.set('t', String(Math.floor(transcodeStartSec)));
+  }
+  if (retryNonce > 0) {
+    streamParams.set('r', String(retryNonce));
+  }
+  if (clientCaps.supportsHevc8) streamParams.set('hevc', '1');
+  if (clientCaps.supportsHevc10) streamParams.set('hevc10', '1');
+  if (clientCaps.supportsAc3) streamParams.set('ac3', '1');
+  if (clientCaps.supportsEac3) streamParams.set('eac3', '1');
+  if (clientCaps.supportsAv1) streamParams.set('av1', '1');
+
   const streamQuery = streamParams.toString();
   const streamTransportMode = selectTvStreamTransport({
     isAppleWebKit: clientCaps.isAppleWebKit,
     isAndroidOrFireTv: clientCaps.isAndroidOrFireTv,
-    preferDirect: isNativeAndroidWebView || clientCaps.isFireTvDevice,
+    preferDirect: shouldUseNativeExoPlayer || clientCaps.isFireTvDevice,
     isAudio: media?.mediaKind === 'audio' || trailerMode || Boolean(offlineBlobUrl),
-    needsTranscodeStream: isLiveTranscodeRequested,
+    needsTranscodeStream: isLiveTranscodeRequested || fallbackStep > 0 || safeMode,
     fallbackLevel: fallbackStep,
     supportsMseHls,
     mseHlsFailed,
@@ -2847,12 +2868,23 @@ export function VideoPlayerModal({
   const useMseHlsTransport = streamTransportMode === 'mse-hls';
   isUsingMseHlsRef.current = useMseHlsTransport;
   const activeStreamStartSec =
-    transcodeStartSec > 0 && isLiveTranscodeRequested ? Math.floor(transcodeStartSec) : 0;
+    transcodeStartSec > 0 && (isLiveTranscodeRequested || fallbackStep > 0 || safeMode)
+      ? Math.floor(transcodeStartSec)
+      : 0;
   const baseStreamPath =
     useAppleHlsTransport || useMseHlsTransport
       ? `/api/stream/${encodeURIComponent(media?.id || '')}/hls/index.m3u8`
       : `/api/stream/${encodeURIComponent(media?.id || '')}`;
-  const baseStreamUrl = streamQuery ? `${baseStreamPath}?${streamQuery}` : baseStreamPath;
+  const relativeStreamUrl = streamQuery ? `${baseStreamPath}?${streamQuery}` : baseStreamPath;
+  const baseStreamUrl = isNativeAndroidWebView
+    ? (() => {
+        try {
+          return new URL(relativeStreamUrl, `${getPlayOnServerOrigin()}/`).toString();
+        } catch {
+          return relativeStreamUrl;
+        }
+      })()
+    : relativeStreamUrl;
 
   const resolvedTrailerUrl =
     media?.trailerUrl && media.trailerUrl.startsWith('/api/stream/') && trailerTicket
@@ -3010,7 +3042,7 @@ export function VideoPlayerModal({
 
   // Playback health watchdog: detect unplayable source or stalled video with missing picture/frames/audio
   useEffect(() => {
-    if (!media || !streamUrl || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
     const isVideo = media.mediaKind !== 'audio';
     const isHlsStream = streamUrl.includes('/hls/index.m3u8');
     const skipFrameChecks = clientCaps.isAppleWebKit || clientCaps.isAndroidOrFireTv || isHlsStream;
@@ -3044,11 +3076,11 @@ export function VideoPlayerModal({
     }, waitMs);
 
     return () => window.clearTimeout(checkTimer);
-  }, [media?.id, media?.mediaKind, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
+  }, [media?.id, media?.mediaKind, quality, safeMode, transcodeStartSec, fallbackStep, shouldUseNativeExoPlayer, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
 
   // Continuous mid-playback stall & frozen-frame rescue (stays active even after fallbackStep >= 2)
   useEffect(() => {
-    if (!media || !streamUrl || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
     const isVideo = media.mediaKind !== 'audio';
     const isHlsStream = streamUrl.includes('/hls/index.m3u8');
     const skipFrameChecks = clientCaps.isAppleWebKit || clientCaps.isAndroidOrFireTv || isHlsStream;
@@ -3153,11 +3185,11 @@ export function VideoPlayerModal({
     }, 2000);
 
     return () => window.clearInterval(monitorTimer);
-  }, [media?.id, media?.mediaKind, streamUrl, trailerMode, offlineBlobUrl, playbackError, ticketLoading, fallbackStep, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
+  }, [media?.id, media?.mediaKind, streamUrl, shouldUseNativeExoPlayer, trailerMode, offlineBlobUrl, playbackError, ticketLoading, fallbackStep, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
 
   // Startup stall watchdog: never trap the user on an endless black screen if the stream fails to start
   useEffect(() => {
-    if (!media || !streamUrl || ticketLoading || playbackError || trailerMode || offlineBlobUrl) {
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || ticketLoading || playbackError || trailerMode || offlineBlobUrl) {
       return;
     }
     const isVideo = media.mediaKind !== 'audio';
@@ -3194,6 +3226,7 @@ export function VideoPlayerModal({
     media?.mediaKind,
     mediaElementKey,
     streamUrl,
+    shouldUseNativeExoPlayer,
     ticketLoading,
     playbackError,
     trailerMode,
@@ -3241,7 +3274,7 @@ export function VideoPlayerModal({
   };
 
   useEffect(() => {
-    if (!media || !streamUrl || !useMseHlsTransport || ticketLoading || playbackError) return;
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || !useMseHlsTransport || ticketLoading || playbackError) return;
     const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
     if (!videoEl) return;
     return mountMseHlsPlayer({
@@ -3255,19 +3288,20 @@ export function VideoPlayerModal({
     media?.id,
     mediaElementKey,
     streamUrl,
+    shouldUseNativeExoPlayer,
     useMseHlsTransport,
     ticketLoading,
     playbackError,
   ]);
 
   useEffect(() => {
-    if (!media || !streamUrl || useMseHlsTransport || ticketLoading || playbackError) return;
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || useMseHlsTransport || ticketLoading || playbackError) return;
     const el = mediaElRef.current;
     if (!el) return;
     if (!userPausedRef.current && !isClosedOrUnmountedRef.current && (!watchParty || watchParty.status === 'playing')) {
       attemptPlay(el);
     }
-  }, [media?.id, streamUrl, useMseHlsTransport, ticketLoading, playbackError, attemptPlay, watchParty?.status]);
+  }, [media?.id, streamUrl, shouldUseNativeExoPlayer, useMseHlsTransport, ticketLoading, playbackError, attemptPlay, watchParty?.status]);
 
   const handlePlaybackEnded = useCallback(() => {
     const pos = resolveRecoveryPositionSec({
@@ -3383,34 +3417,54 @@ export function VideoPlayerModal({
     const handleNativePlayerEvent = (event: Event) => {
       const detail = (event as CustomEvent<NativeExoPlayerEventDetail>).detail;
       if (!detail || !Number.isFinite(detail.positionSec)) return;
-      const position = Math.max(0, detail.positionSec);
-      const totalDuration = Number.isFinite(detail.durationSec)
+      const offsetSec = activeStreamStartSec;
+      const position = offsetSec + Math.max(0, detail.positionSec);
+      const rawDuration = Number.isFinite(detail.durationSec)
         ? Math.max(0, detail.durationSec)
         : 0;
+      const totalDuration =
+        knownDuration > 0
+          ? knownDuration
+          : rawDuration > 0
+            ? offsetSec + rawDuration
+            : 0;
       const ended = detail.type === 'ended';
-      recordLastKnownPlayback(media, position, totalDuration, ended);
-      setCurrentTime(position);
-      if (totalDuration > 0) setDuration(totalDuration);
 
       if (detail.type === 'progress') {
+        if (detail.isPlaying || detail.positionSec > 0.1) {
+          hasMediaStartedRef.current = true;
+          internalReloadingRef.current = false;
+          setIsBuffering(false);
+          setPlaybackError('');
+        }
+        recordLastKnownPlayback(media, position, totalDuration, false);
+        setCurrentTime(position);
+        if (totalDuration > 0) setDuration(totalDuration);
         setIsPlaying(detail.isPlaying);
-        setIsBuffering(false);
         persistProgressForMedia(media, position, totalDuration);
         return;
       }
 
       if (detail.type === 'ended') {
+        recordLastKnownPlayback(media, position, totalDuration, true);
+        setCurrentTime(position);
+        if (totalDuration > 0) setDuration(totalDuration);
         setIsPlaying(false);
+        setIsBuffering(false);
         handlePlaybackEnded();
         return;
       }
 
       setIsPlaying(false);
-      persistPausedProgressForMedia(media, position, totalDuration);
+      setIsBuffering(false);
       if (detail.reason === 'error') {
         setNativeExoPlayerFailed(true);
-        triggerQualityFallback('video', undefined, true);
+        triggerQualityFallback('video', 'Bascule automatique vers le lecteur Web compatible', true);
       } else if (detail.reason === 'user') {
+        if (position >= 1) {
+          recordLastKnownPlayback(media, position, totalDuration, ended);
+          persistPausedProgressForMedia(media, position, totalDuration);
+        }
         handleClosePlayer();
       }
     };
@@ -3422,6 +3476,8 @@ export function VideoPlayerModal({
   }, [
     media,
     shouldUseNativeExoPlayer,
+    activeStreamStartSec,
+    knownDuration,
     nativeExoPlayerFailed,
     handleClosePlayer,
     handlePlaybackEnded,
@@ -3446,12 +3502,19 @@ export function VideoPlayerModal({
     try {
       const serverOrigin = getPlayOnServerOrigin();
       const absoluteStreamUrl = new URL(streamUrl, `${serverOrigin}/`).toString();
-      const startPosition =
-        lastKnownPlaybackByMediaRef.current[media.id]?.posSec || transcodeStartSec;
+      // When the HTTP stream already starts at `t=activeStreamStartSec`, FFmpeg emits PTS starting at 0:00
+      // over a non-seekable pipe (`Accept-Ranges: none`). Passing a non-zero seek offset to ExoPlayer
+      // on that pipe would seek past the stream and fail; only pass seek position for direct Range files.
+      const isServerSeekedStream = activeStreamStartSec > 0 || isLiveTranscodeRequested || fallbackStep > 0 || safeMode;
+      const resumePositionSec = isServerSeekedStream
+        ? 0
+        : lastKnownPlaybackByMediaRef.current[media.id]?.posSec || transcodeStartSec || 0;
+      setIsBuffering(true);
+      setPlaybackError('');
       const started = nativePlayback(
         absoluteStreamUrl,
         media.title || media.filename,
-        Math.max(0, Math.floor(startPosition * 1000))
+        Math.max(0, Math.floor(resumePositionSec * 1000))
       );
       if (!started) {
         setNativeExoPlayerFailed(true);
@@ -3468,6 +3531,10 @@ export function VideoPlayerModal({
     shouldUseNativeExoPlayer,
     nativeExoPlayerFailed,
     nativeBridge,
+    activeStreamStartSec,
+    isLiveTranscodeRequested,
+    fallbackStep,
+    safeMode,
     transcodeStartSec,
     triggerQualityFallback,
   ]);

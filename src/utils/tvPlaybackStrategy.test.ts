@@ -21,12 +21,30 @@ describe('Fire TV playback strategy', () => {
     assert.equal(getPlaybackStallRecoveryMs(true), 18_000);
   });
 
-  it('forces safe transcoding for native Android video while leaving audio unchanged', () => {
+  it('forces safe transcoding for native Android WebView fallback while letting ExoPlayer use fast direct/GPU playback first', () => {
     assert.equal(
       shouldForceSafeVideoTranscode({
         safeMode: false,
         isNativeAndroidWebView: true,
         isVideo: true,
+      }),
+      true
+    );
+    assert.equal(
+      shouldForceSafeVideoTranscode({
+        safeMode: false,
+        isNativeAndroidWebView: true,
+        isVideo: true,
+        usingNativeExoPlayer: true,
+      }),
+      false
+    );
+    assert.equal(
+      shouldForceSafeVideoTranscode({
+        safeMode: true,
+        isNativeAndroidWebView: true,
+        isVideo: true,
+        usingNativeExoPlayer: true,
       }),
       true
     );

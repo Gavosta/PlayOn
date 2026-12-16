@@ -5375,6 +5375,8 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -5553,7 +5555,7 @@ class MainActivity : Activity() {
         }
 
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
         val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
         val cachedVerCode = prefs.getInt("last_version_code", 0)
@@ -5944,14 +5946,19 @@ class MainActivity : Activity() {
         durationMs: Long,
         isPlaying: Boolean,
         reason: String? = null,
+        errorMessage: String? = null,
     ) {
         if (!::webView.isInitialized) return
         val duration = durationMs.takeIf { it > 0L } ?: 0L
         val reasonDetail = reason?.let { ",reason:'$it'" } ?: ""
+        val errorDetail = errorMessage?.let { msg ->
+            val escaped = msg.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\r", " ").replace("\\n", " ")
+            ",errorMessage:'$escaped'"
+        } ?: ""
         val js =
             "window.dispatchEvent(new CustomEvent('playon-exoplayer-event',{detail:{type:'$type'," +
                 "positionSec:\${positionMs.coerceAtLeast(0L) / 1000.0}," +
-                "durationSec:\${duration / 1000.0},isPlaying:$isPlaying$reasonDetail}}));"
+                "durationSec:\${duration / 1000.0},isPlaying:$isPlaying$reasonDetail$errorDetail}}));"
         webView.evaluateJavascript(js, null)
     }
 
@@ -5969,6 +5976,14 @@ class MainActivity : Activity() {
         stopNativeExoPlayer("replaced", false)
         try {
             val player = ExoPlayer.Builder(this).build()
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true
+            )
+            player.setHandleAudioBecomingNoisy(true)
             nativePlayer = player
             val playerView = PlayerView(this).apply {
                 useController = true
@@ -5991,6 +6006,9 @@ class MainActivity : Activity() {
             if (!cookie.isNullOrBlank()) requestProperties["Cookie"] = cookie
             val httpFactory = DefaultHttpDataSource.Factory()
                 .setUserAgent("PlayOnAndroid/${RELEASE_VERSION}")
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000)
+                .setAllowCrossProtocolRedirects(true)
                 .setDefaultRequestProperties(requestProperties)
             val mediaSourceFactory = DefaultMediaSourceFactory(
                 DefaultDataSource.Factory(this, httpFactory)
@@ -6015,6 +6033,7 @@ class MainActivity : Activity() {
             )
             nativePlayerContainer.visibility = View.VISIBLE
             nativePlayerContainer.bringToFront()
+            playerView.requestFocus()
 
             player.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -6060,7 +6079,8 @@ class MainActivity : Activity() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    stopNativeExoPlayer("error")
+                    val msg = error.errorCodeName + ": " + (error.localizedMessage ?: error.message ?: "PlaybackException")
+                    stopNativeExoPlayer("error", true, msg)
                 }
             })
 
@@ -6073,15 +6093,17 @@ class MainActivity : Activity() {
                 )
                 .build()
             player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItem))
-            player.seekTo(startPositionMs.coerceAtLeast(0L))
+            if (startPositionMs > 0L) {
+                player.seekTo(startPositionMs)
+            }
             player.prepare()
             player.playWhenReady = true
             scheduleNativePlayerStartupTimeout()
             videoPlaybackActive = true
             mainHandler.removeCallbacks(nativePlayerProgressRunnable)
             mainHandler.post(nativePlayerProgressRunnable)
-        } catch (_: Exception) {
-            stopNativeExoPlayer("error")
+        } catch (ex: Exception) {
+            stopNativeExoPlayer("error", true, ex.message)
         }
     }
 
@@ -6090,7 +6112,7 @@ class MainActivity : Activity() {
         mainHandler.postDelayed(nativePlayerStartupTimeoutRunnable, 20000L)
     }
 
-    private fun stopNativeExoPlayer(reason: String, notifyWeb: Boolean = true) {
+    private fun stopNativeExoPlayer(reason: String, notifyWeb: Boolean = true, errorMessage: String? = null) {
         mainHandler.removeCallbacks(nativePlayerProgressRunnable)
         mainHandler.removeCallbacks(nativePlayerStartupTimeoutRunnable)
         val player = nativePlayer
@@ -6109,7 +6131,7 @@ class MainActivity : Activity() {
         videoPlaybackActive = false
         if (::webView.isInitialized) webView.visibility = View.VISIBLE
         if (notifyWeb) {
-            dispatchNativePlayerEvent("closed", position, duration, isPlaying, reason)
+            dispatchNativePlayerEvent("closed", position, duration, isPlaying, reason, errorMessage)
         }
     }
 
@@ -6379,6 +6401,19 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 startNativeExoPlayer(url, title.take(240), safePosition)
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun seekExoPlayer(positionMs: Double): Boolean {
+            val safePosition = if (positionMs.isFinite()) {
+                positionMs.coerceAtLeast(0.0).toLong()
+            } else {
+                0L
+            }
+            runOnUiThread {
+                nativePlayer?.seekTo(safePosition)
             }
             return true
         }
@@ -6773,6 +6808,7 @@ android {
 dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
 }
 `;
