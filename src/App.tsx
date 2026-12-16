@@ -60,7 +60,11 @@ import type {
 } from './types/media';
 import { getPlayOnServerOrigin } from './utils/clientVersion';
 import { buildMusicPlaybackQueue } from './utils/musicLibrary';
-import { handleTvVerticalKeyDown } from './utils/tvRemoteNavigation';
+import { handleTvVerticalKeyDown, moveTvFocusDirection } from './utils/tvRemoteNavigation';
+import {
+  createGamepadRepeatState,
+  stepGamepadInput,
+} from './utils/gamepadNavigation';
 
 import {
   buildSeriesWatchLookup,
@@ -323,6 +327,55 @@ export default function App() {
     };
     window.addEventListener('keydown', onRemoteKeyDown);
     return () => window.removeEventListener('keydown', onRemoteKeyDown);
+  }, [appMode]);
+
+  useEffect(() => {
+    if (appMode === 'tv') return;
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return;
+    }
+    const repeatState = createGamepadRepeatState();
+    let rafId = 0;
+
+    const tick = (nowMs: number) => {
+      const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+      const hasConnectedPad = pads.some((pad) => Boolean(pad && pad.connected));
+      if (hasConnectedPad || Object.keys(repeatState.pressedSinceMs).length > 0) {
+        const events = stepGamepadInput(pads, nowMs, repeatState);
+        for (const { action, repeat } of events) {
+          if (action === 'up' || action === 'down' || action === 'left' || action === 'right') {
+            moveTvFocusDirection(action, { isRepeat: repeat });
+          } else if (action === 'confirm' || action === 'playPause') {
+            const activeEl =
+              document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            if (activeEl && activeEl !== document.body) {
+              activeEl.click();
+            } else {
+              const firstBtn = document.querySelector<HTMLElement>(
+                'button:not([disabled]), a[href]'
+              );
+              firstBtn?.focus({ preventScroll: true });
+              firstBtn?.click();
+            }
+          } else if (action === 'back') {
+            const closeBtn = document.querySelector<HTMLElement>(
+              '[role="dialog"] button[aria-label="Fermer"], [aria-modal="true"] button[aria-label="Fermer"]'
+            );
+            if (closeBtn) {
+              closeBtn.click();
+            } else {
+              const activeEl =
+                document.activeElement instanceof HTMLElement ? document.activeElement : null;
+              activeEl?.blur();
+            }
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
   }, [appMode]);
 
   const [authChecked, setAuthChecked] = useState(false);

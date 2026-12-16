@@ -99,7 +99,11 @@ import {
 } from '../utils/clientVersion';
 import { resolveAdjacentMediaItems } from '../utils/playerQueue';
 import { getContentFollowKey } from '../utils/contentFollow';
-import { handleTvVerticalKeyDown } from '../utils/tvRemoteNavigation';
+import { handleTvVerticalKeyDown, moveTvFocusDirection } from '../utils/tvRemoteNavigation';
+import {
+  createGamepadRepeatState,
+  stepGamepadInput,
+} from '../utils/gamepadNavigation';
 import {
   buildPartyCatalogEntries,
   filterPartyCatalogEntries,
@@ -1634,15 +1638,156 @@ export function TvReceiverScreen({
     return () => window.cancelAnimationFrame(rafId);
   }, [localMedia?.id, isPlaying, getActualCurrentTime, getEffectiveDuration]);
 
-  // Fast Fire TV / Android TV D-pad vertical scrolling across catalog, detail & admin screens
+  // Fast Fire TV / Android TV / Xbox D-pad 4-way scrolling & focus across catalog, detail & admin screens
   useEffect(() => {
     if (localMedia) return;
     const onTvBrowseKeyDown = (e: KeyboardEvent) => {
-      handleTvVerticalKeyDown(e);
+      if (handleTvVerticalKeyDown(e)) return;
+      if (
+        !e.defaultPrevented &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        const moved = moveTvFocusDirection(e.key === 'ArrowRight' ? 'right' : 'left', {
+          isRepeat: e.repeat,
+        });
+        if (moved) {
+          e.preventDefault();
+        }
+      }
     };
     window.addEventListener('keydown', onTvBrowseKeyDown);
     return () => window.removeEventListener('keydown', onTvBrowseKeyDown);
   }, [localMedia]);
+
+  // Xbox Series S/X & W3C Gamepad controller support across navigation and video playback
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return;
+    }
+    const repeatState = createGamepadRepeatState();
+    let rafId = 0;
+
+    const tick = (nowMs: number) => {
+      const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+      const hasConnectedPad = pads.some((pad) => Boolean(pad && pad.connected));
+      if (hasConnectedPad || Object.keys(repeatState.pressedSinceMs).length > 0) {
+        const events = stepGamepadInput(pads, nowMs, repeatState);
+        for (const { action, repeat } of events) {
+          const activeMedia = localMediaRef.current;
+          if (activeMedia) {
+            revealTvControls();
+            const videoEl = videoRef.current;
+            const activeEl =
+              document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            const isSlider =
+              activeEl?.tagName === 'INPUT' &&
+              (activeEl as HTMLInputElement).type === 'range';
+
+            if (action === 'playPause') {
+              if (videoEl) {
+                if (videoEl.paused) {
+                  userPausedRef.current = false;
+                  void attemptTvPlayback(videoEl);
+                } else {
+                  userPausedRef.current = true;
+                  videoEl.pause();
+                }
+              }
+            } else if (action === 'back') {
+              if (audioTrackMenuOpen) {
+                setAudioTrackMenuOpen(false);
+              } else {
+                handleStopTvPlayback();
+              }
+            } else if (action === 'seekBack') {
+              tvSeekHelperRef.current(tvTimeHelpersRef.current.getActualCurrentTime() - 15);
+            } else if (action === 'seekForward') {
+              tvSeekHelperRef.current(tvTimeHelpersRef.current.getActualCurrentTime() + 15);
+            } else if (action === 'prevMedia') {
+              tvTrackNavRef.current.previous();
+            } else if (action === 'nextMedia') {
+              tvTrackNavRef.current.next();
+            } else if (action === 'confirm') {
+              if (
+                activeEl &&
+                activeEl !== document.body &&
+                activeEl.tagName !== 'VIDEO' &&
+                !isSlider
+              ) {
+                activeEl.click();
+              } else if (videoEl) {
+                if (videoEl.paused) {
+                  userPausedRef.current = false;
+                  void attemptTvPlayback(videoEl);
+                } else {
+                  userPausedRef.current = true;
+                  videoEl.pause();
+                }
+              }
+            } else if (action === 'left' || action === 'right') {
+              if (audioTrackMenuOpen || (activeEl && activeEl !== document.body && activeEl.tagName !== 'VIDEO')) {
+                const moved = moveTvFocusDirection(action, { isRepeat: repeat });
+                if (!moved && !isSlider) {
+                  tvSeekHelperRef.current(
+                    tvTimeHelpersRef.current.getActualCurrentTime() + (action === 'right' ? 10 : -10)
+                  );
+                }
+              } else {
+                tvSeekHelperRef.current(
+                  tvTimeHelpersRef.current.getActualCurrentTime() + (action === 'right' ? 10 : -10)
+                );
+              }
+            } else if (action === 'up' || action === 'down') {
+              moveTvFocusDirection(action, { isRepeat: repeat });
+            }
+            continue;
+          }
+
+          // Catalog / Detail / Modal navigation
+          if (action === 'up' || action === 'down' || action === 'left' || action === 'right') {
+            moveTvFocusDirection(action, { isRepeat: repeat });
+          } else if (action === 'confirm' || action === 'playPause') {
+            const activeEl =
+              document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            if (activeEl && activeEl !== document.body) {
+              activeEl.click();
+            } else {
+              const firstFocus = document.querySelector<HTMLElement>(
+                '.playon-tv-card button, button:not([disabled]), a[href]'
+              );
+              firstFocus?.focus({ preventScroll: true });
+              firstFocus?.click();
+            }
+          } else if (action === 'back') {
+            if (!closeTvOverlayRef.current()) {
+              const activeEl =
+                document.activeElement instanceof HTMLElement ? document.activeElement : null;
+              activeEl?.blur();
+            }
+          } else if (action === 'search') {
+            const searchInput = document.querySelector<HTMLInputElement>(
+              'input[aria-label="Rechercher un film ou une série"]'
+            );
+            if (searchInput) {
+              searchInput.scrollIntoView({ behavior: 'auto', block: 'center' });
+              searchInput.focus();
+            }
+          } else if (action === 'seekBack') {
+            setTvViewMode('library');
+          } else if (action === 'seekForward') {
+            setTvViewMode('categories');
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [attemptTvPlayback, audioTrackMenuOpen, handleStopTvPlayback, revealTvControls]);
 
   // Stall recovery watchdog on Fire TV: rescue stuck/frozen streams while preserving current timestamp
   useEffect(() => {

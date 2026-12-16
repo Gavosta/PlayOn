@@ -905,7 +905,7 @@ export function getClientDeviceId(): string {
 export function getClientDeviceMeta(): {
   deviceId: string;
   deviceName: string;
-  deviceType: 'windows' | 'android' | 'firestick' | 'tv' | 'ios' | 'macos' | 'linux' | 'web';
+  deviceType: 'windows' | 'android' | 'firestick' | 'xbox' | 'tv' | 'ios' | 'macos' | 'linux' | 'web';
 } {
   const deviceId = getClientDeviceId();
   if (typeof navigator === 'undefined') {
@@ -916,6 +916,12 @@ export function getClientDeviceMeta(): {
     navigator as Navigator & { userAgentData?: { platform?: string } }
   ).userAgentData;
   const search = typeof window !== 'undefined' ? window.location.search : '';
+  if (/PlayOnXbox/i.test(ua)) {
+    return { deviceId, deviceName: 'PlayOn Xbox Series S / X', deviceType: 'xbox' };
+  }
+  if (/\bXbox\b/i.test(ua)) {
+    return { deviceId, deviceName: 'Xbox Series S / X · Edge', deviceType: 'xbox' };
+  }
   if (/PlayOnFireTV/i.test(ua)) {
     return { deviceId, deviceName: 'PlayOn Fire TV / Android TV', deviceType: 'firestick' };
   }

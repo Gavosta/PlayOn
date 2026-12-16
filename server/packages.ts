@@ -8696,6 +8696,552 @@ try {
       };
     }
 
+    case 'xbox': {
+      const root = `PlayOn-v${RELEASE_VERSION}-Xbox-Series`;
+      const primaryTvUrl = `${safePrimaryUrl}/?mode=tv`;
+      const lanTvUrl = `${safeLanUrl}/?mode=tv`;
+      const xmlSafeName = safeServerName
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+      const fourPartVersion = `${RELEASE_VERSION.replace(/[^0-9.]/g, '') || '1.0.0'}.0`;
+      const slnGuid = '8B3F51A2-7D4C-4F1E-9E2D-1C5B7A8E3D01';
+      const projGuid = 'A4D81C6E-2E7B-4A9F-8F14-7B2C5D6E9A12';
+
+      const slnContent = `Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PlayOnXbox", "PlayOnXbox\\PlayOnXbox.csproj", "{${projGuid}}"
+EndProject
+Global
+\tGlobalSection(SolutionConfigurationPlatforms) = preSolution
+\t\tRelease|x64 = Release|x64
+\tEndGlobalSection
+\tGlobalSection(ProjectConfigurationPlatforms) = postSolution
+\t\t{${projGuid}}.Release|x64.ActiveCfg = Release|x64
+\t\t{${projGuid}}.Release|x64.Build.0 = Release|x64
+\t\t{${projGuid}}.Release|x64.Deploy.0 = Release|x64
+\tEndGlobalSection
+\tGlobalSection(SolutionProperties) = preSolution
+\t\tHideSolutionNode = FALSE
+\tEndGlobalSection
+\tGlobalSection(ExtensibilityGlobals) = postSolution
+\t\tSolutionGuid = {${slnGuid}}
+\tEndGlobalSection
+EndGlobal
+`;
+
+      const csprojContent = `<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">x64</Platform>
+    <ProjectGuid>{${projGuid}}</ProjectGuid>
+    <OutputType>AppContainerExe</OutputType>
+    <AppDesignerFolder>Properties</AppDesignerFolder>
+    <RootNamespace>PlayOnXbox</RootNamespace>
+    <AssemblyName>PlayOnXbox</AssemblyName>
+    <DefaultLanguage>fr-FR</DefaultLanguage>
+    <TargetPlatformIdentifier>UAP</TargetPlatformIdentifier>
+    <TargetPlatformVersion Condition=" '$(TargetPlatformVersion)' == '' ">10.0.22621.0</TargetPlatformVersion>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <MinimumVisualStudioVersion>14</MinimumVisualStudioVersion>
+    <FileAlignment>512</FileAlignment>
+    <ProjectTypeGuids>{A5A43C5B-DE2A-4C0C-9213-0A381AF9435A};{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}</ProjectTypeGuids>
+    <WindowsXamlEnableOverview>true</WindowsXamlEnableOverview>
+    <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
+    <GenerateAppInstallerFile>False</GenerateAppInstallerFile>
+    <AppxAutoIncrementPackageRevision>False</AppxAutoIncrementPackageRevision>
+    <AppxBundle>Never</AppxBundle>
+    <UapAppxPackageBuildMode>SideloadOnly</UapAppxPackageBuildMode>
+    <EnableTypeInfoReflection>false</EnableTypeInfoReflection>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
+    <OutputPath>bin\\x64\\Release\\</OutputPath>
+    <DefineConstants>TRACE;NETFX_CORE;WINDOWS_UWP</DefineConstants>
+    <Optimize>true</Optimize>
+    <DebugType>pdbonly</DebugType>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseVSHostingProcess>false</UseVSHostingProcess>
+    <ErrorReport>prompt</ErrorReport>
+    <Prefer32Bit>true</Prefer32Bit>
+    <UseDotNetNativeToolchain>true</UseDotNetNativeToolchain>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="App.xaml.cs">
+      <DependentUpon>App.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="MainPage.xaml.cs">
+      <DependentUpon>MainPage.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Properties\\AssemblyInfo.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <AppxManifest Include="Package.appxmanifest">
+      <SubType>Designer</SubType>
+    </AppxManifest>
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Assets\\server-config.json" />
+    <Content Include="Assets\\Square44x44Logo.png" />
+    <Content Include="Assets\\Square150x150Logo.png" />
+    <Content Include="Assets\\Wide310x150Logo.png" />
+    <Content Include="Assets\\SplashScreen.png" />
+    <Content Include="Assets\\StoreLogo.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <ApplicationDefinition Include="App.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </ApplicationDefinition>
+    <Page Include="MainPage.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETCore.UniversalWindowsPlatform">
+      <Version>6.2.14</Version>
+    </PackageReference>
+    <PackageReference Include="Microsoft.UI.Xaml">
+      <Version>2.8.6</Version>
+    </PackageReference>
+  </ItemGroup>
+  <PropertyGroup Condition=" '$(VisualStudioVersion)' == '' or '$(VisualStudioVersion)' &lt; '14.0' ">
+    <VisualStudioVersion>14.0</VisualStudioVersion>
+  </PropertyGroup>
+  <Import Project="$(MSBuildExtensionsPath)\\Microsoft\\WindowsXaml\\v$(VisualStudioVersion)\\Microsoft.Windows.UI.Xaml.CSharp.targets" />
+</Project>
+`;
+
+      const appxManifest = `<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  IgnorableNamespaces="uap mp">
+  <Identity
+    Name="org.playon.xbox"
+    Publisher="CN=PlayOn"
+    Version="${fourPartVersion}" />
+  <mp:PhoneIdentity PhoneProductId="a4d81c6e-2e7b-4a9f-8f14-7b2c5d6e9a12" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
+  <Properties>
+    <DisplayName>${xmlSafeName}</DisplayName>
+    <PublisherDisplayName>PlayOn</PublisherDisplayName>
+    <Logo>Assets\\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />
+    <TargetDeviceFamily Name="Windows.Xbox" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="fr-FR" />
+    <Resource Language="en-US" />
+  </Resources>
+  <Applications>
+    <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="PlayOnXbox.App">
+      <uap:VisualElements
+        DisplayName="${xmlSafeName}"
+        Square150x150Logo="Assets\\Square150x150Logo.png"
+        Square44x44Logo="Assets\\Square44x44Logo.png"
+        Description="Lecteur TV PlayOn pour Xbox Series S et Xbox Series X compatible manette Xbox"
+        BackgroundColor="#000000">
+        <uap:DefaultTile Wide310x150Logo="Assets\\Wide310x150Logo.png" />
+        <uap:SplashScreen Image="Assets\\SplashScreen.png" BackgroundColor="#000000" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="internetClientServer" />
+    <Capability Name="privateNetworkClientServer" />
+  </Capabilities>
+</Package>
+`;
+
+      const assemblyInfoCs = `using System.Reflection;
+using System.Runtime.InteropServices;
+
+[assembly: AssemblyTitle("PlayOn Xbox Series S / X")]
+[assembly: AssemblyDescription("Lecteur TV PlayOn pour Xbox Series S / X")]
+[assembly: AssemblyConfiguration("")]
+[assembly: AssemblyCompany("PlayOn")]
+[assembly: AssemblyProduct("PlayOnXbox")]
+[assembly: AssemblyCopyright("PlayOn")]
+[assembly: AssemblyVersion("${fourPartVersion}")]
+[assembly: AssemblyFileVersion("${fourPartVersion}")]
+[assembly: ComVisible(false)]
+`;
+
+      const appXaml = `<Application
+    x:Class="PlayOnXbox.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:PlayOnXbox"
+    RequestedTheme="Dark">
+    <Application.Resources>
+        <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+    </Application.Resources>
+</Application>
+`;
+
+      const appXamlCs = `using System;
+using Windows.ApplicationModel.Activation;
+using Windows.UI.ViewManagement;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
+
+namespace PlayOnXbox
+{
+    sealed partial class App : Application
+    {
+        public App()
+        {
+            this.InitializeComponent();
+            this.RequiresPointerMode = ApplicationRequiresPointerMode.WhenRequested;
+        }
+
+        protected override void OnLaunched(LaunchActivatedEventArgs e)
+        {
+            try
+            {
+                ApplicationView.GetForCurrentView().SetDesiredBoundsMode(ApplicationViewBoundsMode.UseCoreWindow);
+            }
+            catch { }
+
+            Frame rootFrame = Window.Current.Content as Frame;
+            if (rootFrame == null)
+            {
+                rootFrame = new Frame();
+                Window.Current.Content = rootFrame;
+            }
+
+            if (rootFrame.Content == null)
+            {
+                rootFrame.Navigate(typeof(MainPage), e.Arguments);
+            }
+            Window.Current.Activate();
+        }
+    }
+}
+`;
+
+      const mainPageXaml = `<Page
+    x:Class="PlayOnXbox.MainPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:muxc="using:Microsoft.UI.Xaml.Controls"
+    Background="#090B10">
+
+    <Grid Background="#090B10">
+        <muxc:WebView2 x:Name="PlayOnWebView" Visibility="Collapsed" />
+
+        <Border x:Name="SetupPanel" Background="#090B10" Padding="48">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="680" Spacing="16">
+                <TextBlock Text="PlayOn TV — Xbox Series S / X" FontSize="32" FontWeight="Bold" Foreground="#FB923C" />
+                <TextBlock x:Name="StatusText" Text="Connexion au serveur PlayOn..." FontSize="18" Foreground="#D1D5DB" TextWrapping="Wrap" />
+                <TextBox x:Name="ServerUrlInput" Header="Adresse du serveur PlayOn (HTTPS ou IP Wi-Fi/LAN :3000)" PlaceholderText="http://192.168.1.25:3000/?mode=tv" FontSize="18" />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="ConnectButton" Content="Connecter &amp; Lancer" Click="ConnectButton_Click" Background="#FB923C" Foreground="#090B10" FontWeight="SemiBold" Padding="20,10" />
+                    <Button x:Name="RetryButton" Content="Réessayer" Click="RetryButton_Click" Padding="18,10" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Page>
+`;
+
+      const mainPageXamlCs = `using System;
+using System.IO;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.Web.WebView2.Core;
+using Windows.ApplicationModel;
+using Windows.Data.Json;
+using Windows.Storage;
+using Windows.UI.Core;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
+
+namespace PlayOnXbox
+{
+    public sealed partial class MainPage : Page
+    {
+        private const string PrefKeyServerUrl = "PlayOnServerUrl";
+        private string _activeUrl = "";
+
+        public MainPage()
+        {
+            this.InitializeComponent();
+            SystemNavigationManager.GetForCurrentView().BackRequested += MainPage_BackRequested;
+            this.Loaded += MainPage_Loaded;
+        }
+
+        private async void MainPage_Loaded(object sender, RoutedEventArgs e)
+        {
+            await InitializeAndLaunchAsync();
+        }
+
+        private async void MainPage_BackRequested(object sender, BackRequestedEventArgs e)
+        {
+            e.Handled = true;
+            try
+            {
+                if (PlayOnWebView.CoreWebView2 != null)
+                {
+                    string res = await PlayOnWebView.ExecuteScriptAsync("window.__playonCloseActivePlayer ? window.__playonCloseActivePlayer() : false");
+                    if (res != null && res.Trim().Equals("true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                    if (PlayOnWebView.CanGoBack)
+                    {
+                        PlayOnWebView.GoBack();
+                        return;
+                    }
+                }
+            }
+            catch { }
+
+            SetupPanel.Visibility = Visibility.Visible;
+            PlayOnWebView.Visibility = Visibility.Collapsed;
+            StatusText.Text = "Entrez ou modifiez l'adresse de votre serveur PlayOn :";
+        }
+
+        private async Task InitializeAndLaunchAsync()
+        {
+            string saved = ApplicationData.Current.LocalSettings.Values[PrefKeyServerUrl] as string;
+            if (string.IsNullOrWhiteSpace(saved))
+            {
+                saved = await ReadBundledDefaultUrlAsync();
+            }
+            if (!string.IsNullOrWhiteSpace(saved))
+            {
+                ServerUrlInput.Text = saved;
+                await NavigateToPlayOnAsync(saved);
+            }
+            else
+            {
+                StatusText.Text = "Saisissez l'adresse de votre serveur PlayOn (http://IP:3000 ou https://...) :";
+                ServerUrlInput.Focus(FocusState.Programmatic);
+            }
+        }
+
+        private async Task<string> ReadBundledDefaultUrlAsync()
+        {
+            try
+            {
+                StorageFile file = await Package.Current.InstalledLocation.GetFileAsync(@"Assets\\server-config.json");
+                string text = await FileIO.ReadTextAsync(file);
+                if (JsonObject.TryParse(text, out JsonObject obj))
+                {
+                    string tv = obj.ContainsKey("tvUrl") ? obj.GetNamedString("tvUrl", "") : "";
+                    if (!string.IsNullOrWhiteSpace(tv) && !tv.Contains("localhost") && !tv.Contains("127.0.0.1"))
+                    {
+                        return tv;
+                    }
+                    string primary = obj.ContainsKey("primaryServerUrl") ? obj.GetNamedString("primaryServerUrl", "") : "";
+                    if (!string.IsNullOrWhiteSpace(primary) && !primary.Contains("localhost") && !primary.Contains("127.0.0.1"))
+                    {
+                        return primary;
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private static string NormalizeTvUrl(string raw)
+        {
+            string trimmed = (raw ?? "").Trim();
+            if (string.IsNullOrEmpty(trimmed)) return "";
+            if (!trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = "http://" + trimmed;
+            }
+            if (trimmed.IndexOf("mode=", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                trimmed += trimmed.Contains("?") ? "&mode=tv" : "/?mode=tv";
+            }
+            return trimmed;
+        }
+
+        private async Task NavigateToPlayOnAsync(string rawUrl)
+        {
+            string targetUrl = NormalizeTvUrl(rawUrl);
+            if (string.IsNullOrEmpty(targetUrl)) return;
+
+            _activeUrl = targetUrl;
+            ApplicationData.Current.LocalSettings.Values[PrefKeyServerUrl] = targetUrl;
+            StatusText.Text = "Chargement de PlayOn TV (" + targetUrl + ")...";
+
+            try
+            {
+                await PlayOnWebView.EnsureCoreWebView2Async();
+                if (PlayOnWebView.CoreWebView2 != null)
+                {
+                    CoreWebView2Settings settings = PlayOnWebView.CoreWebView2.Settings;
+                    if (!settings.UserAgent.Contains("PlayOnXbox"))
+                    {
+                        settings.UserAgent = settings.UserAgent + " PlayOnXbox/${RELEASE_VERSION}";
+                    }
+                    settings.AreDefaultContextMenusEnabled = false;
+                    settings.AreDevToolsEnabled = false;
+                    settings.IsStatusBarEnabled = false;
+
+                    PlayOnWebView.CoreWebView2.NavigationCompleted -= CoreWebView2_NavigationCompleted;
+                    PlayOnWebView.CoreWebView2.NavigationCompleted += CoreWebView2_NavigationCompleted;
+                    PlayOnWebView.CoreWebView2.Navigate(targetUrl);
+                }
+            }
+            catch (Exception ex)
+            {
+                SetupPanel.Visibility = Visibility.Visible;
+                PlayOnWebView.Visibility = Visibility.Collapsed;
+                StatusText.Text = "Impossible d'initialiser WebView2 : " + ex.Message;
+            }
+        }
+
+        private void CoreWebView2_NavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
+        {
+            if (args.IsSuccess)
+            {
+                SetupPanel.Visibility = Visibility.Collapsed;
+                PlayOnWebView.Visibility = Visibility.Visible;
+                PlayOnWebView.Focus(FocusState.Programmatic);
+            }
+            else
+            {
+                SetupPanel.Visibility = Visibility.Visible;
+                PlayOnWebView.Visibility = Visibility.Collapsed;
+                StatusText.Text = "Serveur PlayOn inaccessible (" + _activeUrl + "). Vérifiez l'adresse ou votre connexion réseau.";
+            }
+        }
+
+        private async void ConnectButton_Click(object sender, RoutedEventArgs e)
+        {
+            await NavigateToPlayOnAsync(ServerUrlInput.Text);
+        }
+
+        private async void RetryButton_Click(object sender, RoutedEventArgs e)
+        {
+            await NavigateToPlayOnAsync(string.IsNullOrWhiteSpace(ServerUrlInput.Text) ? _activeUrl : ServerUrlInput.Text);
+        }
+    }
+}
+`;
+
+      const installXboxPs1 = `# PlayOn Xbox Series S / X — Deploiement .MSIX via Xbox Device Portal (Mode Developpeur)
+param(
+  [string]$XboxIp = "",
+  [string]$MsixPath = ""
+)
+$ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
+
+Write-Host "=== PlayOn Xbox Series S / X v${RELEASE_VERSION} ===" -ForegroundColor Green
+Write-Host ""
+Write-Host "OPTION RAPIDE (SANS MODE DEVELOPPEUR, via Microsoft Edge Xbox) :" -ForegroundColor Cyan
+Write-Host "  1. Ouvrez Microsoft Edge sur votre Xbox Series S / X."
+Write-Host "  2. Saisissez l'adresse : ${primaryTvUrl}"
+if ("${lanTvUrl}" -and "${lanTvUrl}" -ne "${primaryTvUrl}") {
+  Write-Host "     (ou sur votre Wi-Fi local : ${lanTvUrl})"
+}
+Write-Host "  3. La manette Xbox (D-pad, Stick, A/B/X/Y, LB/RB/LT/RT) est automatiquement reconnue !"
+Write-Host ""
+Write-Host "OPTION APPLICATION NATIVE (.MSIX via Xbox Dev Mode) :" -ForegroundColor Cyan
+
+if (-not $MsixPath) {
+  $LocalMsix = Get-ChildItem -Path $PSScriptRoot -Filter "*.msix" | Select-Object -First 1
+  if ($LocalMsix) { $MsixPath = $LocalMsix.FullName }
+}
+if (-not $MsixPath -or -not (Test-Path $MsixPath)) {
+  $MsixUrl = "${safePrimaryUrl}/xbox.msix"
+  $MsixPath = Join-Path $PSScriptRoot "PlayOn-v${RELEASE_VERSION}-Xbox-Series.msix"
+  Write-Host "Telechargement de l'installateur Xbox depuis $MsixUrl ..." -ForegroundColor Cyan
+  Invoke-WebRequest -Uri $MsixUrl -OutFile $MsixPath -UseBasicParsing
+}
+
+if (-not $XboxIp) {
+  $XboxIp = Read-Host "Entrez l'IP locale de votre Xbox en Mode Developpeur (ex: 192.168.1.60)"
+}
+if (-not $XboxIp) { Write-Error "Adresse IP Xbox requise."; exit 1 }
+
+$PortalUrl = "https://$($XboxIp):11443/api/app/packagemanager/package?package=$([Uri]::EscapeDataString([System.IO.Path]::GetFileName($MsixPath)))"
+Write-Host "Envoi du fichier .msix vers le Portail Xbox ($($XboxIp):11443)..." -ForegroundColor Cyan
+Write-Host "(Si vous avez defini un identifiant/mot de passe Dev Portal, saisissez-le ci-dessous, sinon laissez vide)" -ForegroundColor Gray
+
+# Trust Xbox Device Portal self-signed certificate during upload
+[System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+$Cred = Get-Credential -UserName "" -Message "Identifiants Xbox Device Portal (laissez vide si desactive)" -ErrorAction SilentlyContinue
+
+$Form = @{ package = Get-Item $MsixPath }
+if ($Cred -and $Cred.UserName) {
+  Invoke-RestMethod -Uri $PortalUrl -Method Post -Form $Form -Credential $Cred
+} else {
+  Invoke-RestMethod -Uri $PortalUrl -Method Post -Form $Form
+}
+
+Write-Host "[OK] PlayOn Xbox Series S / X installe ! Lancez PlayOn depuis Mes jeux et applications sur Xbox." -ForegroundColor Green
+`;
+
+      const releaseNotes = `# PlayOn Xbox Series S / X (.msix + Manette Xbox) — Release v${RELEASE_VERSION}
+
+## Compatibilite verifiee
+- **Xbox Series S & Xbox Series X** (architecture x64 UWP WebView2 Chromium)
+- **Manette Xbox** prise en charge nativement (Mode TV \`/?mode=tv\` et interface Web) :
+  - **D-pad / Stick gauche** : navigation haut/bas/gauche/droite
+  - **Bouton A** : ouvrir / sélectionner / Lecture-Pause
+  - **Bouton B** : retour / fermer le lecteur
+  - **Bouton X / Menu (Start)** : Lecture / Pause vidéo
+  - **Bouton Y / Affichage (View)** : recherche rapide
+  - **LB / RB** : reculer / avancer de 15 secondes (ou changer d'onglet)
+  - **LT / RT** : épisode / média précédent / suivant
+
+## Option 1 — Sans PC (Mode Standard Xbox, zero Dev Mode)
+1. Ouvrez **Microsoft Edge** sur votre Xbox Series S / X.
+2. Rendez-vous sur : \`${primaryTvUrl}\` (ou \`${lanTvUrl}\` sur votre réseau local).
+3. Ajoutez la page aux **Favoris** et passez en plein écran — votre manette Xbox pilote tout directement.
+
+## Option 2 — Application native style APK (\`PlayOn-v${RELEASE_VERSION}-Xbox-Series.msix\`)
+1. Sur votre Xbox, activez le **Mode Développeur** (*Xbox Dev Mode*) et notez l'adresse affichée (ex: \`https://192.168.1.60:11443\`).
+2. Sur un PC (ou Edge sur Xbox), ouvrez le **Xbox Device Portal** \`https://IP_XBOX:11443\` → **My games & apps** → **Add**.
+3. Sélectionnez le fichier \`PlayOn-v${RELEASE_VERSION}-Xbox-Series.msix\` (téléchargé depuis **Apps → Xbox Series S / X** dans votre compte PlayOn) puis validez **Start**.
+4. Ou lancez \`Install-Xbox-DevMode.ps1\` depuis ce pack pour l'envoyer automatiquement sur la Xbox en Wi-Fi/Ethernet.
+`;
+
+      const entries = appendReleaseChecksums(
+        root,
+        [
+          { name: `${root}/PlayOnXbox.sln`, content: slnContent },
+          { name: `${root}/PlayOnXbox/PlayOnXbox.csproj`, content: csprojContent },
+          { name: `${root}/PlayOnXbox/Package.appxmanifest`, content: appxManifest },
+          { name: `${root}/PlayOnXbox/Properties/AssemblyInfo.cs`, content: assemblyInfoCs },
+          { name: `${root}/PlayOnXbox/App.xaml`, content: appXaml },
+          { name: `${root}/PlayOnXbox/App.xaml.cs`, content: appXamlCs },
+          { name: `${root}/PlayOnXbox/MainPage.xaml`, content: mainPageXaml },
+          { name: `${root}/PlayOnXbox/MainPage.xaml.cs`, content: mainPageXamlCs },
+          { name: `${root}/PlayOnXbox/Assets/server-config.json`, content: configJson },
+          { name: `${root}/Install-Xbox-DevMode.ps1`, content: installXboxPs1 },
+          { name: `${root}/server-config.json`, content: configJson },
+        ],
+        releaseNotes
+      );
+
+      return {
+        target: opts.target,
+        rootFolder: root,
+        filename: `PlayOn-v${RELEASE_VERSION}-Xbox-Series-Release.zip`,
+        entries,
+        buffer: buildZipBuffer(entries),
+      };
+    }
+
     case 'docker-server':
     default: {
       const root = `PlayOn-v${RELEASE_VERSION}-External-Access`;
@@ -8806,6 +9352,16 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
         'Support telecommande D-pad, Play/Pause, Avance/Retour',
         'Script Windows Install-Firestick-Windows.ps1 sans ligne complexe',
         'Picture-in-Picture systeme lorsque le Fire TV / Google TV le prend en charge',
+      ],
+    },
+    {
+      target: 'xbox',
+      minRequirements: 'Xbox Series S / Series X (Dev Mode .msix x64 ou Edge Xbox)',
+      installFormat: `PlayOn-v${RELEASE_VERSION}-Xbox-Series.msix + Script Dev Portal + Manette Xbox`,
+      compatibilityNotes: [
+        'Package UWP WebView2 Chromium (.msix x64) sideloadable via Xbox Device Portal',
+        'Prise en charge complete manette Xbox (D-pad, Stick gauche, A/B/X/Y, LB/RB, LT/RT)',
+        'Option instantanee sans Mode Developpeur via Microsoft Edge Xbox sur /?mode=tv',
       ],
     },
     {

@@ -357,3 +357,129 @@ export function handleTvVerticalKeyDown(e: KeyboardEvent): boolean {
 
   return false;
 }
+
+export function findBestHorizontalNavigationTarget<T>(
+  currentRect: VerticalNavRect | null,
+  candidates: Array<VerticalNavCandidate<T>>,
+  direction: 1 | -1
+): VerticalNavCandidate<T> | null {
+  if (candidates.length === 0) return null;
+  if (!currentRect) {
+    const sorted = [...candidates].sort((a, b) =>
+      direction === 1 ? a.rect.left - b.rect.left : b.rect.right - a.rect.right
+    );
+    return sorted[0] ?? null;
+  }
+
+  const curCenterX = rectCenterX(currentRect);
+  const curCenterY = rectCenterY(currentRect);
+
+  const directional = candidates.filter((cand) => {
+    const candCenterX = rectCenterX(cand.rect);
+    if (direction === 1) {
+      return candCenterX > curCenterX + 12;
+    }
+    return candCenterX < curCenterX - 12;
+  });
+
+  if (directional.length === 0) return null;
+
+  const sameRowBand = directional.filter((cand) => {
+    const overlapTop = Math.max(cand.rect.top, currentRect.top);
+    const overlapBottom = Math.min(cand.rect.bottom, currentRect.bottom);
+    const overlapHeight = Math.max(0, overlapBottom - overlapTop);
+    const minHeight = Math.max(1, Math.min(cand.rect.height, currentRect.height));
+    return (
+      overlapHeight >= minHeight * 0.25 ||
+      Math.abs(rectCenterY(cand.rect) - curCenterY) <= Math.max(48, currentRect.height * 0.65)
+    );
+  });
+
+  const pool = sameRowBand.length > 0 ? sameRowBand : directional;
+  let best = pool[0];
+  let bestScore =
+    Math.abs(rectCenterX(best.rect) - curCenterX) +
+    Math.abs(rectCenterY(best.rect) - curCenterY) * 2.5;
+
+  for (let i = 1; i < pool.length; i++) {
+    const cand = pool[i];
+    const score =
+      Math.abs(rectCenterX(cand.rect) - curCenterX) +
+      Math.abs(rectCenterY(cand.rect) - curCenterY) * 2.5;
+    if (score < bestScore) {
+      best = cand;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+export function moveTvFocusDirection(
+  direction: 'up' | 'down' | 'left' | 'right',
+  options?: { isRepeat?: boolean }
+): boolean {
+  if (typeof document === 'undefined') return false;
+
+  const isVertical = direction === 'up' || direction === 'down';
+  if (isVertical) {
+    const syntheticKey = direction === 'down' ? 'ArrowDown' : 'ArrowUp';
+    const fakeEvent = {
+      key: syntheticKey,
+      repeat: Boolean(options?.isRepeat),
+      defaultPrevented: false,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      preventDefault: () => {},
+    } as unknown as KeyboardEvent;
+    return handleTvVerticalKeyDown(fakeEvent);
+  }
+
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (isEditableOrRangeElement(activeEl)) return false;
+
+  const scopeRoot: ParentNode =
+    activeEl?.closest('[role="dialog"], [aria-modal="true"]') ?? document;
+  const rawList = Array.from(
+    scopeRoot.querySelectorAll<HTMLElement>(
+      'button, a[href], input:not([type="hidden"]), select, textarea, [tabindex]:not([tabindex="-1"])'
+    )
+  );
+  const candidates: Array<VerticalNavCandidate<HTMLElement>> = [];
+  for (const el of rawList) {
+    if (!isVisibleFocusable(el)) continue;
+    const r = el.getBoundingClientRect();
+    candidates.push({
+      item: el,
+      rect: {
+        top: r.top,
+        bottom: r.bottom,
+        left: r.left,
+        right: r.right,
+        width: r.width,
+        height: r.height,
+      },
+    });
+  }
+
+  const currentCandidate =
+    activeEl && activeEl !== document.body
+      ? candidates.find((c) => c.item === activeEl) || null
+      : null;
+  const dir: 1 | -1 = direction === 'right' ? 1 : -1;
+  const target = findBestHorizontalNavigationTarget(
+    currentCandidate?.rect ?? null,
+    candidates,
+    dir
+  );
+  if (!target) return false;
+
+  target.item.focus({ preventScroll: true });
+  try {
+    target.item.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'center' });
+  } catch {
+    // Ignore unsupported scrollIntoView options
+  }
+  return true;
+}
+

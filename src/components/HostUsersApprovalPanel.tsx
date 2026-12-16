@@ -13,6 +13,7 @@ import {
   EyeOff,
   Film,
   Filter,
+  Gamepad2,
   History,
   Info,
   KeyRound,
@@ -95,6 +96,8 @@ function DeviceIcon({ type }: { type: DeviceType }) {
     case 'firestick':
     case 'tv':
       return <Tv className="w-4 h-4 text-[#FB923C]" />;
+    case 'xbox':
+      return <Gamepad2 className="w-4 h-4 text-[#22C55E]" />;
     case 'windows':
     case 'macos':
     case 'linux':
