@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   DEFAULT_VIDEO_CLIENT_QUALITY,
+  getSelectableVideoQualities,
   getVideoQualityPreset,
+  pickFallbackVideoQuality,
   resolveInitialMediaQuality,
   resolveInitialTranscodedMediaQuality,
   resolveInitialVideoQuality,
@@ -145,6 +147,35 @@ describe('default playback video quality (1080p 12 Mbps)', () => {
         canChangeTranscode: false,
       }),
       '1080p-medium'
+    );
+  });
+
+  it('exposes the same selectable transcoded video qualities across browser and TV players and respects 1080p-only admin limits on fallback', () => {
+    const defaultSelectable = getSelectableVideoQualities(null);
+    assert.equal(defaultSelectable[0], '4k');
+    assert.equal(defaultSelectable.includes('original'), false);
+    assert.equal(defaultSelectable.includes('1080p-medium'), true);
+
+    assert.deepEqual(
+      getSelectableVideoQualities({
+        allowedVideoQualities: ['original', '4k', '1080p-medium'],
+      }),
+      ['4k', '1080p-medium']
+    );
+
+    assert.deepEqual(
+      getSelectableVideoQualities({
+        allowedVideoQualities: ['original'],
+      }),
+      ['original']
+    );
+
+    // If admin only permits 1080p presets, fallback stays in 1080p instead of dropping to 720p
+    assert.equal(
+      pickFallbackVideoQuality(2, {
+        allowedVideoQualities: ['1080p-medium', '1080p'],
+      }),
+      '1080p'
     );
   });
 });

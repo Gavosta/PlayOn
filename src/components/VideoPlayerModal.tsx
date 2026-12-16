@@ -52,7 +52,7 @@ import type {
 import { QuickCastModal } from './QuickCastModal';
 import { getNextMusicTrack } from '../utils/musicLibrary';
 import {
-  getAllowedVideoQualities,
+  getSelectableVideoQualities,
   getVideoQualityPreset,
   isVideoTranscodeQuality,
   pickFallbackVideoQuality,
@@ -2062,8 +2062,8 @@ export function VideoPlayerModal({
         setQuality(target);
       }
     } else if (media.mediaKind !== 'audio' && transcodeSettings && fallbackStep === 0) {
-      const allowed = getAllowedVideoQualities(transcodeSettings);
-      if (isVideoTranscodeQuality(quality) && !allowed.includes(quality)) {
+      const selectable = getSelectableVideoQualities(transcodeSettings);
+      if (isVideoTranscodeQuality(quality) && !selectable.includes(quality)) {
         setQuality(
           resolveInitialQualityForMedia(
             media,
@@ -2967,6 +2967,7 @@ export function VideoPlayerModal({
 
   const rawStreamQuality: TranscodeQuality =
     fallbackStep >= 2 &&
+    canChangeTranscode &&
     (quality === 'original' || !userChangedQualityRef.current) &&
     media?.mediaKind !== 'audio'
       ? pickFallbackVideoQuality(2, transcodeSettings)
@@ -4217,7 +4218,7 @@ export function VideoPlayerModal({
       window.setTimeout(() => setStreamNotice(''), 3500);
       return;
     }
-    if (media.mediaKind !== 'audio' && nextQuality === 'original') {
+    if (media.mediaKind !== 'audio' && nextQuality === 'original' && !selectableVideoQualities.includes('original')) {
       setStreamNotice('La lecture en qualité originale n’est pas disponible sur ce lecteur.');
       window.setTimeout(() => setStreamNotice(''), 3500);
       return;
@@ -4225,13 +4226,13 @@ export function VideoPlayerModal({
     if (
       media.mediaKind !== 'audio' &&
       isVideoTranscodeQuality(nextQuality) &&
-      !allowedVideoQualities.includes(nextQuality)
+      !selectableVideoQualities.includes(nextQuality)
     ) {
       setStreamNotice('Cette qualité n’est pas autorisée dans les réglages de transcodage du Hôte.');
       window.setTimeout(() => setStreamNotice(''), 3500);
       return;
     }
-    if (nextQuality === quality && !safeMode) return;
+    if (nextQuality === effectiveStreamQuality && !safeMode && fallbackStep === 0) return;
     internalReloadingRef.current = true;
     userChangedQualityRef.current = true;
     const pos = getActualCurrentTime();
@@ -4483,7 +4484,7 @@ export function VideoPlayerModal({
     ? 'opacity-100 pointer-events-auto'
     : 'opacity-0 pointer-events-none';
 
-  const allowedVideoQualities = getAllowedVideoQualities(transcodeSettings);
+  const selectableVideoQualities = getSelectableVideoQualities(transcodeSettings);
   const qualityOptions: Array<{ id: TranscodeQuality; label: string }> =
     media.mediaKind === 'audio'
       ? [
@@ -4493,7 +4494,7 @@ export function VideoPlayerModal({
           { id: 'audio-ac3', label: 'AC3 448 kbps' },
           { id: 'audio-mp3', label: 'MP3 320 kbps' },
         ]
-      : allowedVideoQualities.filter((id) => id !== 'original').map((id) => {
+      : selectableVideoQualities.map((id) => {
           const preset = getVideoQualityPreset(id);
           return {
             id,
@@ -4502,11 +4503,11 @@ export function VideoPlayerModal({
         });
 
   const activeQualityBadge =
-    quality === 'original'
-      ? 'Qualité'
-      : isVideoTranscodeQuality(quality)
-        ? getVideoQualityPreset(quality).shortLabel
-        : quality.replace('audio-', '').toUpperCase();
+    effectiveStreamQuality === 'original'
+      ? 'Original'
+      : isVideoTranscodeQuality(effectiveStreamQuality)
+        ? getVideoQualityPreset(effectiveStreamQuality).shortLabel
+        : effectiveStreamQuality.replace('audio-', '').toUpperCase();
 
   const availableAudioTracks = useMemo(
     () => (media?.audioTracks?.length ? media.audioTracks : probedAudioTracks),
@@ -5555,7 +5556,7 @@ export function VideoPlayerModal({
                     setControlsVisible(true);
                   }}
                   className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                    drawerTab === 'quality' || quality !== 'original'
+                    drawerTab === 'quality' || effectiveStreamQuality !== 'original'
                       ? 'playon-btn-primary'
                       : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
                   }`}
@@ -5836,7 +5837,7 @@ export function VideoPlayerModal({
                   </p>
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-mono text-[#FB923C]">
-                      {qualityOptions.find((o) => o.id === quality)?.label || quality}
+                      {qualityOptions.find((o) => o.id === effectiveStreamQuality)?.label || activeQualityBadge}
                     </span>
                     {onResetPlayerPreferences && (
                       <button
@@ -5864,7 +5865,7 @@ export function VideoPlayerModal({
 
                 <div className="flex flex-wrap gap-2">
                   {qualityOptions.map((opt) => {
-                    const active = quality === opt.id;
+                    const active = effectiveStreamQuality === opt.id;
                     return (
                       <button
                         key={opt.id}

@@ -235,6 +235,14 @@ export function getAllowedVideoQualities(
   return [fallback ? fallback.id : '720p'];
 }
 
+export function getSelectableVideoQualities(
+  settings?: Partial<TranscodeSettings> | null
+): VideoTranscodeQuality[] {
+  const allowed = getAllowedVideoQualities(settings);
+  const transcoded = allowed.filter((id) => id !== 'original');
+  return transcoded.length > 0 ? transcoded : allowed;
+}
+
 export const DEFAULT_VIDEO_CLIENT_QUALITY: VideoTranscodeQuality = '1080p-medium';
 
 export function resolveInitialVideoQuality(

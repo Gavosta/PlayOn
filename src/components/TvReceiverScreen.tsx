@@ -130,13 +130,12 @@ import {
   type MseHlsController,
 } from '../utils/hlsPlayer';
 import {
-  getAllowedVideoQualities,
+  getSelectableVideoQualities,
   getVideoQualityPreset,
   isVideoTranscodeQuality,
   pickFallbackVideoQuality,
   resolveEffectiveVideoQuality,
   resolveInitialTranscodedMediaQuality,
-  resolveInitialVideoQuality,
 } from '../utils/transcodePresets';
 
 const TV_DIRECT_CONTAINER_EXTS = [
@@ -840,9 +839,17 @@ export function TvReceiverScreen({
         setQuality(target);
       }
     } else if (localMedia.mediaKind !== 'audio' && transcodeSettings && fallbackLevel === 0) {
-      const allowed = getAllowedVideoQualities(transcodeSettings);
-      if (isVideoTranscodeQuality(quality) && !allowed.includes(quality)) {
-        setQuality(resolveInitialVideoQuality(transcodeSettings));
+      const selectable = getSelectableVideoQualities(transcodeSettings);
+      if (isVideoTranscodeQuality(quality) && !selectable.includes(quality)) {
+        setQuality(
+          resolveInitialTranscodedMediaQuality({
+            mediaKind: localMedia.mediaKind,
+            preferredVideoQuality: playerPreferences?.videoQuality,
+            preferredAudioQuality: playerPreferences?.audioQuality,
+            settings: transcodeSettings,
+            canChangeTranscode,
+          })
+        );
       }
     }
     if (!userChangedAudioRef.current) {
@@ -2267,6 +2274,7 @@ export function TvReceiverScreen({
     }
     const rawTvQuality: TranscodeQuality =
       fallbackLevel >= 2 &&
+      canChangeTranscode &&
       (quality === 'original' || !userChangedQualityRef.current) &&
       localMedia.mediaKind !== 'audio'
         ? pickFallbackVideoQuality(2, transcodeSettings)
@@ -2334,6 +2342,7 @@ export function TvReceiverScreen({
     };
   }, [
     audioTrackIndex,
+    canChangeTranscode,
     fallbackLevel,
     localMedia,
     mseHlsFailed,
@@ -2408,7 +2417,7 @@ export function TvReceiverScreen({
     needsTranscodeStreamRef.current = needsTranscodeStream;
     isUsingMseHlsRef.current = useMseHls;
 
-    const allowedTvVideoQualities = getAllowedVideoQualities(transcodeSettings);
+    const selectableTvVideoQualities = getSelectableVideoQualities(transcodeSettings);
     const qualityOptions: Array<{ id: TranscodeQuality; label: string }> =
       localMedia.mediaKind === 'audio'
         ? [
@@ -2418,7 +2427,7 @@ export function TvReceiverScreen({
             { id: 'audio-ac3', label: 'AC3 448 kbps' },
             { id: 'audio-mp3', label: 'MP3 320 kbps' },
           ]
-        : allowedTvVideoQualities.map((id) => ({
+        : selectableTvVideoQualities.map((id) => ({
             id,
             label: getVideoQualityPreset(id).shortLabel,
           }));
@@ -3048,7 +3057,7 @@ export function TvReceiverScreen({
                     if (
                       localMedia.mediaKind !== 'audio' &&
                       isVideoTranscodeQuality(opt.id) &&
-                      !allowedTvVideoQualities.includes(opt.id)
+                      !selectableTvVideoQualities.includes(opt.id)
                     ) {
                       setQualityOpen(false);
                       return;
