@@ -83,6 +83,8 @@ interface DlnaDevice {
   name: string;
   model: string;
   host: string;
+  protocol?: 'dlna' | 'lg-webos';
+  supportsPlaybackControl?: boolean;
 }
 
 interface PartyCastTarget {
@@ -120,6 +122,8 @@ export function CastView({
   const [selectedServerUrl, setSelectedServerUrl] = useState('');
   const [dlnaLoading, setDlnaLoading] = useState(false);
   const [dlnaBusy, setDlnaBusy] = useState(false);
+  const [manualTvIp, setManualTvIp] = useState('');
+  const [probingTvIp, setProbingTvIp] = useState(false);
   const [dlnaError, setDlnaError] = useState('');
   const [dlnaMessage, setDlnaMessage] = useState('');
   const [partyCastTarget, setPartyCastTarget] = useState<PartyCastTarget | null>(null);
@@ -459,7 +463,7 @@ export function CastView({
       );
       if (devices.length === 0) {
         setDlnaMessage(
-          'Aucun téléviseur DLNA trouvé. Vérifiez que PlayOn et le téléviseur sont sur le même Wi-Fi et que le partage multimédia est activé.'
+          'Aucun téléviseur détecté. Vérifiez que PlayOn et le téléviseur sont sur le même Wi-Fi et que « LG Connect Apps » ou le partage DLNA est activé.'
         );
       } else {
         setDlnaMessage(`${devices.length} téléviseur(s) compatible(s) détecté(s).`);
@@ -472,6 +476,59 @@ export function CastView({
       setDlnaLoading(false);
     }
   }, [authHeaders]);
+
+  const probeTvByIp = useCallback(
+    async (e: FormEvent) => {
+      e.preventDefault();
+      const cleaned = manualTvIp.trim();
+      if (!cleaned) {
+        setDlnaError('Saisissez l’adresse IP locale du téléviseur (ex. 192.168.1.45).');
+        return;
+      }
+      setProbingTvIp(true);
+      setDlnaError('');
+      setDlnaMessage('');
+      try {
+        const response = await fetch('/api/cast/dlna/probe', {
+          method: 'POST',
+          headers: authHeaders(true),
+          credentials: 'include',
+          body: JSON.stringify({ host: cleaned }),
+        });
+        const data = (await response.json().catch(() => ({}))) as {
+          devices?: DlnaDevice[];
+          error?: string;
+        };
+        if (!response.ok) throw new Error(data.error || 'Aucun téléviseur détecté à cette IP.');
+        const found = Array.isArray(data.devices) ? data.devices : [];
+        if (found.length === 0) {
+          setDlnaMessage(
+            `Aucun service DLNA ou LG webOS actif sur ${cleaned}. Vérifiez que le téléviseur est allumé et que « LG Connect Apps » est activé.`
+          );
+          return;
+        }
+        setDlnaDevices((prev) => {
+          const merged = [...prev];
+          for (const dev of found) {
+            const idx = merged.findIndex((item) => item.id === dev.id || item.host === dev.host);
+            if (idx >= 0) merged[idx] = dev;
+            else merged.push(dev);
+          }
+          return merged;
+        });
+        setSelectedDlnaId(found[0].id);
+        setManualTvIp('');
+        setDlnaMessage(`${found.map((d) => d.name).join(', ')} ajouté (${cleaned}).`);
+      } catch (err) {
+        setDlnaError(
+          err instanceof Error ? err.message : 'Impossible de contacter cette adresse IP.'
+        );
+      } finally {
+        setProbingTvIp(false);
+      }
+    },
+    [authHeaders, manualTvIp]
+  );
 
   useEffect(() => {
     void discoverPlayOnScreens();
@@ -1308,23 +1365,43 @@ export function CastView({
             <div className="flex items-center gap-2.5">
               <Tv className="w-5 h-5 text-[#FB923C]" />
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                Téléviseur Samsung / Hisense (DLNA)
+                Téléviseurs réseau (Samsung / LG webOS / Hisense)
               </h2>
             </div>
             <p className="text-sm text-[#9AA3B2] leading-relaxed">
-              Repérez les téléviseurs compatibles DLNA sur le même réseau Wi-Fi. Le film du salon actif
-              est envoyé à la position et à l’état de lecture actuels; les pauses et sauts du Watch Party
-              sont ensuite synchronisés.
+              Repérez les téléviseurs compatibles DLNA ou LG webOS sur le même réseau Wi-Fi. Sur
+              DLNA, le film du salon actif suit les pauses et sauts du Watch Party; sur LG webOS,
+              acceptez la demande sur l’écran TV lors de la première connexion.
             </p>
-            <button
-              type="button"
-              onClick={() => void discoverDlnaDevices()}
-              disabled={dlnaLoading}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-white/10 cursor-pointer disabled:opacity-50"
-            >
-              <Search className={`w-4 h-4 text-[#FB923C] ${dlnaLoading ? 'animate-pulse' : ''}`} />
-              <span>{dlnaLoading ? 'Recherche sur le réseau…' : 'Rechercher des téléviseurs'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void discoverDlnaDevices()}
+                disabled={dlnaLoading}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-white/10 cursor-pointer disabled:opacity-50"
+              >
+                <Search className={`w-4 h-4 text-[#FB923C] ${dlnaLoading ? 'animate-pulse' : ''}`} />
+                <span>{dlnaLoading ? 'Recherche sur le réseau…' : 'Rechercher des téléviseurs'}</span>
+              </button>
+              <form onSubmit={probeTvByIp} className="flex flex-1 min-w-[240px] items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={manualTvIp}
+                  onChange={(e) => setManualTvIp(e.target.value)}
+                  placeholder="Ajouter par IP (ex. 192.168.1.45)"
+                  aria-label="Adresse IP locale du téléviseur"
+                  className="flex-1 min-w-0 px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 font-mono text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                />
+                <button
+                  type="submit"
+                  disabled={probingTvIp}
+                  className="px-3.5 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  {probingTvIp ? 'Test…' : 'Ajouter'}
+                </button>
+              </form>
+            </div>
             {dlnaDevices.length > 0 && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs text-[#9AA3B2]">
@@ -1337,7 +1414,9 @@ export function CastView({
                   >
                     {dlnaDevices.map((device) => (
                       <option key={device.id} value={device.id}>
-                        {device.name}{device.model ? ` — ${device.model}` : ''}
+                        {device.name}
+                        {device.protocol === 'lg-webos' ? ' [LG webOS]' : ' [DLNA]'}
+                        {device.model ? ` — ${device.model}` : ''}
                       </option>
                     ))}
                   </select>
@@ -1421,9 +1500,10 @@ export function CastView({
               </p>
             )}
             <p className="text-[11px] text-[#7C8798]">
-              Le téléviseur et l’hôte PlayOn doivent être sur le même réseau local. Certains modèles
-              Hisense/VIDAA n’exposent pas de récepteur DLNA; dans ce cas, ouvrez le Mode TV PlayOn
-              dans le navigateur intégré du téléviseur.
+              Le téléviseur et l’hôte PlayOn doivent être sur le même réseau local. Sur LG webOS,
+              activez « LG Connect Apps » dans Paramètres &gt; Général &gt; Appareils &gt; Appareils externes
+              si la TV n’apparaît pas. Certains modèles Hisense/VIDAA n’exposent pas de récepteur
+              DLNA; dans ce cas, ouvrez le Mode TV PlayOn dans le navigateur intégré du téléviseur.
             </p>
           </div>
         </div>

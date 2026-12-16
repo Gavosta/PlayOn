@@ -23,6 +23,8 @@ export interface DiscoveredDlnaDevice {
   name: string;
   model: string;
   host: string;
+  protocol?: 'dlna' | 'lg-webos';
+  supportsPlaybackControl?: boolean;
 }
 
 interface QuickCastModalProps {
@@ -65,6 +67,8 @@ export function QuickCastModal({
   const [dlnaDevices, setDlnaDevices] = useState<DiscoveredDlnaDevice[]>([]);
   const [loadingScreens, setLoadingScreens] = useState(false);
   const [loadingDlna, setLoadingDlna] = useState(false);
+  const [probingIp, setProbingIp] = useState(false);
+  const [manualTvIp, setManualTvIp] = useState('');
   const [manualCode, setManualCode] = useState(activeCastCode || '');
   const [busyKey, setBusyKey] = useState('');
   const [error, setError] = useState('');
@@ -208,7 +212,11 @@ export function QuickCastModal({
       return;
     }
     setError('');
-    setNotice('');
+    setNotice(
+      device.protocol === 'lg-webos'
+        ? `Connexion à ${device.name}… Acceptez l’invite sur votre TV LG si demandée.`
+        : ''
+    );
     setBusyKey(`dlna:${device.id}`);
     try {
       const response = await fetch('/api/cast/dlna/play', {
@@ -234,6 +242,57 @@ export function QuickCastModal({
       );
     } finally {
       setBusyKey('');
+    }
+  };
+
+  const handleProbeTvIp = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = manualTvIp.trim();
+    if (!cleaned) {
+      setError('Saisissez l’adresse IP locale du téléviseur (ex. 192.168.1.45).');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setProbingIp(true);
+    try {
+      const response = await fetch('/api/cast/dlna/probe', {
+        method: 'POST',
+        headers: authHeaders(true),
+        credentials: 'include',
+        body: JSON.stringify({ host: cleaned }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        devices?: DiscoveredDlnaDevice[];
+        error?: string;
+      };
+      if (!response.ok) {
+        throw new Error(data.error || 'Aucun téléviseur trouvé à cette adresse.');
+      }
+      const found = Array.isArray(data.devices) ? data.devices : [];
+      if (found.length === 0) {
+        setNotice(
+          `Aucun service DLNA ou LG webOS actif sur ${cleaned}. Vérifiez que le téléviseur est allumé et que « LG Connect Apps » est activé.`
+        );
+        return;
+      }
+      setDlnaDevices((prev) => {
+        const merged = [...prev];
+        for (const dev of found) {
+          const idx = merged.findIndex((item) => item.id === dev.id || item.host === dev.host);
+          if (idx >= 0) merged[idx] = dev;
+          else merged.push(dev);
+        }
+        return merged;
+      });
+      setManualTvIp('');
+      setNotice(`${found.map((d) => d.name).join(', ')} détecté sur ${cleaned}.`);
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message ? err.message : 'Impossible de joindre cette adresse IP.'
+      );
+    } finally {
+      setProbingIp(false);
     }
   };
 
@@ -545,11 +604,11 @@ export function QuickCastModal({
             )}
           </div>
 
-          {/* Section 2: DLNA / Network TVs */}
+          {/* Section 2: DLNA / LG webOS Network TVs */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
-                Téléviseurs réseau (DLNA / Wi-Fi)
+                Téléviseurs réseau (DLNA · LG webOS · Wi-Fi)
               </p>
               {loadingDlna && (
                 <span className="text-[11px] text-[#9AA3B2]">Scan réseau…</span>
@@ -587,6 +646,7 @@ export function QuickCastModal({
                             {device.name}
                           </p>
                           <p className="text-xs text-[#9AA3B2] truncate">
+                            {device.protocol === 'lg-webos' ? 'LG webOS · ' : 'DLNA · '}
                             {device.model ? `${device.model} · ` : ''}
                             {device.host}
                           </p>
@@ -611,10 +671,29 @@ export function QuickCastModal({
             ) : (
               !loadingDlna && (
                 <p className="px-3.5 py-3 rounded-xl bg-[#090B10] border border-white/[0.06] text-xs text-[#9AA3B2]">
-                  Aucun téléviseur DLNA détecté sur le réseau local.
+                  Aucun téléviseur détecté automatiquement. Vérifiez qu’il est allumé sur le même Wi-Fi et que « LG Connect Apps » ou le partage multimédia DLNA est activé.
                 </p>
               )
             )}
+
+            <form onSubmit={handleProbeTvIp} className="flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={manualTvIp}
+                onChange={(e) => setManualTvIp(e.target.value)}
+                placeholder="TV introuvable ? Saisir son IP (ex. 192.168.1.45)"
+                aria-label="Adresse IP locale du téléviseur"
+                className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-[#090B10] border border-white/10 font-mono text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+              <button
+                type="submit"
+                disabled={probingIp || Boolean(busyKey)}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                {probingIp ? 'Test…' : 'Ajouter IP'}
+              </button>
+            </form>
 
             {chromeCastAvailable && (
               <button

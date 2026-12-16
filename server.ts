@@ -76,9 +76,13 @@ import {
 } from './server/githubUpdates.ts';
 import {
   castToDlnaRenderer,
+  configureDlnaCastStorage,
   controlDlnaRenderer,
   discoverDlnaRenderers,
   normalizeDlnaServerUrl,
+  probeDlnaHost,
+  startPassiveSsdpListener,
+  stopPassiveSsdpListener,
 } from './server/dlnaCast.ts';
 import {
   getActiveOpenMetadataSources,
@@ -3883,6 +3887,11 @@ async function startServer() {
         stopAutoTunnel();
       } catch {
         // Ignore tunnel stop error
+      }
+      try {
+        stopPassiveSsdpListener();
+      } catch {
+        // Ignore SSDP stop error
       }
       try {
         httpServer.closeAllConnections?.();
@@ -10685,6 +10694,27 @@ async function startServer() {
     }
   });
 
+  app.post('/api/cast/dlna/probe', requireMediaViewer, async (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
+    const rawHost = typeof req.body?.host === 'string' ? req.body.host : '';
+    try {
+      const devices = await probeDlnaHost(rawHost);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ devices });
+    } catch (error) {
+      res.status(400).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Adresse IP du téléviseur invalide.',
+      });
+    }
+  });
+
   app.post('/api/cast/dlna/play', requireMediaViewer, async (req, res) => {
     const user = getAuthenticatedUser(req);
     if (
@@ -10719,8 +10749,9 @@ async function startServer() {
         `/api/stream/${encodeURIComponent(mediaId)}`,
         serverUrl
       );
-      if (user) {
-        streamUrl.searchParams.set('ticket', createMediaStreamTicket(mediaId, user.id));
+      const streamTicket = user ? createMediaStreamTicket(mediaId, user.id) : '';
+      if (streamTicket) {
+        streamUrl.searchParams.set('ticket', streamTicket);
       }
       const mimeTypeByExtension: Record<string, string> = {
         '.avi': 'video/x-msvideo',
@@ -10738,14 +10769,23 @@ async function startServer() {
       const positionSec = Number.isFinite(rawPosition)
         ? Math.max(0, Math.min(rawPosition, mediaItem.durationSec || rawPosition))
         : 0;
+      const status = req.body?.status === 'paused' ? 'paused' : 'playing';
+      const webosPlayerUrl = new URL('/tv-cast-player.html', serverUrl);
+      webosPlayerUrl.searchParams.set('mediaId', mediaId);
+      if (streamTicket) webosPlayerUrl.searchParams.set('ticket', streamTicket);
+      webosPlayerUrl.searchParams.set('title', mediaItem.title.slice(0, 140));
+      if (positionSec > 0) webosPlayerUrl.searchParams.set('pos', String(Math.floor(positionSec)));
+      if (status === 'paused') webosPlayerUrl.searchParams.set('status', 'paused');
+
       await castToDlnaRenderer({
         deviceId,
         mediaUrl: streamUrl.href,
+        webosPlayerUrl: webosPlayerUrl.href,
         title: mediaItem.title,
         mimeType:
           mimeTypeByExtension[path.extname(mediaItem.filename).toLowerCase()] || 'video/mp4',
         positionSec,
-        status: req.body?.status === 'paused' ? 'paused' : 'playing',
+        status,
       });
       res.json({ ok: true, deviceName: 'Téléviseur DLNA' });
     } catch (error) {
@@ -11404,6 +11444,154 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
     res.send(buildCastReceiverHtml(settings.serverName));
+  });
+
+  app.get('/tv-cast-player.html', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(`<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>PlayOn TV Player</title>
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: #05070B;
+      color: #F4F5F7;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+    .wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #05070B;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+    .hud {
+      position: fixed;
+      top: 20px;
+      left: 24px;
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: rgba(17, 21, 30, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      font-size: 16px;
+      font-weight: 600;
+      transition: opacity 0.4s ease;
+      pointer-events: none;
+    }
+    .status {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(17, 21, 30, 0.9);
+      font-size: 13px;
+      color: #FDBA74;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="hud" class="hud">PlayOn</div>
+    <video id="player" controls autoplay playsinline></video>
+    <div id="status" class="status" hidden></div>
+  </div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var mediaId = params.get('mediaId') || '';
+      var ticket = params.get('ticket') || '';
+      var title = params.get('title') || 'Lecture PlayOn';
+      var startPos = Math.max(0, Number(params.get('pos') || '0') || 0);
+      var paused = params.get('status') === 'paused';
+      var hud = document.getElementById('hud');
+      var statusEl = document.getElementById('status');
+      var video = document.getElementById('player');
+
+      hud.textContent = title;
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
+        statusEl.hidden = false;
+        statusEl.textContent = 'Média invalide.';
+        return;
+      }
+
+      var ticketPart = ticket ? 'ticket=' + encodeURIComponent(ticket) + '&' : '';
+      var directUrl = '/api/stream/' + encodeURIComponent(mediaId) + '?' + ticketPart + 'hevc=1&ac3=1&eac3=1';
+      var hlsUrl = '/api/stream/' + encodeURIComponent(mediaId) + '/hls/index.m3u8?' + ticketPart + 'quality=1080p';
+      var usedHlsFallback = false;
+      var seekApplied = false;
+
+      function applyStartPosition() {
+        if (seekApplied || startPos <= 0) return;
+        seekApplied = true;
+        try {
+          if (Number.isFinite(video.duration) && startPos < video.duration) {
+            video.currentTime = startPos;
+          } else {
+            video.currentTime = startPos;
+          }
+        } catch (e) {}
+      }
+
+      video.addEventListener('loadedmetadata', applyStartPosition);
+      video.addEventListener('canplay', function () {
+        applyStartPosition();
+        if (!paused) {
+          var p = video.play();
+          if (p && p.catch) p.catch(function () {});
+        }
+        setTimeout(function () { hud.style.opacity = '0'; }, 4000);
+      });
+      video.addEventListener('error', function () {
+        if (!usedHlsFallback) {
+          usedHlsFallback = true;
+          statusEl.hidden = false;
+          statusEl.textContent = 'Adaptation du flux pour votre téléviseur…';
+          video.src = hlsUrl;
+          video.load();
+          return;
+        }
+        statusEl.hidden = false;
+        statusEl.textContent = 'Impossible de lire ce média dans le navigateur du téléviseur.';
+      });
+      video.addEventListener('playing', function () {
+        statusEl.hidden = true;
+      });
+      window.addEventListener('keydown', function (ev) {
+        hud.style.opacity = '1';
+        setTimeout(function () { hud.style.opacity = '0'; }, 3500);
+        if (ev.key === ' ' || ev.key === 'Enter' || ev.keyCode === 415 || ev.keyCode === 19) {
+          if (video.paused) video.play(); else video.pause();
+        } else if (ev.key === 'ArrowRight' || ev.keyCode === 417) {
+          video.currentTime = Math.min(video.duration || video.currentTime + 15, video.currentTime + 15);
+        } else if (ev.key === 'ArrowLeft' || ev.keyCode === 412) {
+          video.currentTime = Math.max(0, video.currentTime - 15);
+        }
+      });
+
+      video.src = directUrl;
+      video.load();
+      if (paused) video.pause();
+    })();
+  </script>
+</body>
+</html>`);
   });
 
   // GitHub Release Auto-Update Checker & In-App Self-Updater (runs on app open)
@@ -12670,6 +12858,8 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
       startAutoTunnel().catch(() => {});
     }
     scheduleCoverCacheWarmup(COVERS_DIR, readCatalog());
+    configureDlnaCastStorage(path.resolve(STORAGE_ROOT, 'lg-webos-keys.json'));
+    startPassiveSsdpListener();
   };
 
   const listenHost = process.platform === 'win32' ? undefined : '0.0.0.0';

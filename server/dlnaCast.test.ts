@@ -4,6 +4,8 @@ import {
   castToDlnaRenderer,
   getPrivateIpv4Interfaces,
   normalizeDlnaServerUrl,
+  parseUpnpDeviceDescription,
+  probeDlnaHost,
 } from './dlnaCast.ts';
 
 test('DLNA playback accepts a private LAN server URL', () => {
@@ -51,4 +53,65 @@ test('DLNA playback does not send commands to an undiscovered renderer', async (
     }),
     /Téléviseur introuvable/
   );
+});
+
+test('UPnP parser accepts LG webOS DLNA XML with different control port on the same TV IP, namespaces, CDATA, and nested devices', () => {
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0" xmlns:u="urn:schemas-upnp-org:device-1-0">
+  <u:URLBase>http://192.168.1.60:1565/</u:URLBase>
+  <u:device>
+    <u:friendlyName>Root TV Hub</u:friendlyName>
+    <u:UDN>uuid:root-000</u:UDN>
+    <u:deviceList>
+      <u:device>
+        <u:deviceType>urn:schemas-upnp-org:device:MediaRenderer:2</u:deviceType>
+        <u:friendlyName><![CDATA[[LG] webOS TV OLED55]]></u:friendlyName>
+        <u:modelName>OLED55C3PUA</u:modelName>
+        <u:UDN>uuid:lg-dmr-123</u:UDN>
+        <u:serviceList>
+          <u:service>
+            <u:serviceType>urn:schemas-upnp-org:service:AVTransport:2</u:serviceType>
+            <u:controlURL>/AVTransport/control</u:controlURL>
+          </u:service>
+        </u:serviceList>
+      </u:device>
+    </u:deviceList>
+  </u:device>
+</root>`;
+  const parsed = parseUpnpDeviceDescription(xml, 'http://192.168.1.60:1564/dmr');
+  assert.ok(parsed.dlna);
+  assert.equal(parsed.dlna.name, '[LG] webOS TV OLED55');
+  assert.equal(parsed.dlna.model, 'OLED55C3PUA');
+  assert.equal(parsed.dlna.host, '192.168.1.60');
+  assert.equal(parsed.dlna.protocol, 'dlna');
+  assert.equal(parsed.dlna.serviceType, 'urn:schemas-upnp-org:service:AVTransport:2');
+});
+
+test('UPnP parser rejects cross-host controlURL to prevent SSRF', () => {
+  const xml = `<root><device><friendlyName>Evil</friendlyName><serviceList><service>
+    <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+    <controlURL>http://192.168.1.99:8080/ctrl</controlURL>
+  </service></serviceList></device></root>`;
+  const parsed = parseUpnpDeviceDescription(xml, 'http://192.168.1.60:1564/dmr');
+  assert.equal(parsed.dlna, null);
+});
+
+test('UPnP parser extracts LG webOS descriptor hint when DIAL or webOS XML omits AVTransport', () => {
+  const xml = `<root><device>
+    <deviceType>urn:lge-com:device:webos-tv:1</deviceType>
+    <friendlyName>[LG] Salon C2</friendlyName>
+    <manufacturer>LG Electronics</manufacturer>
+    <modelName>LG Smart TV</modelName>
+    <UDN>uuid:lg-webos-dial-456</UDN>
+  </device></root>`;
+  const parsed = parseUpnpDeviceDescription(xml, 'http://192.168.1.60:1970/');
+  assert.equal(parsed.dlna, null);
+  assert.ok(parsed.lgWebosHint);
+  assert.equal(parsed.lgWebosHint.host, '192.168.1.60');
+  assert.equal(parsed.lgWebosHint.name, '[LG] Salon C2');
+});
+
+test('Manual TV IP probe rejects public or invalid IP addresses', async () => {
+  await assert.rejects(() => probeDlnaHost('8.8.8.8'), /adresse IP locale valide/);
+  await assert.rejects(() => probeDlnaHost('not-an-ip'), /adresse IP locale valide/);
 });

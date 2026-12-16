@@ -1,24 +1,57 @@
 import crypto from 'node:crypto';
 import dgram from 'node:dgram';
-import { isIP } from 'node:net';
+import fs from 'node:fs';
+import net, { isIP } from 'node:net';
 import os from 'node:os';
+import path from 'node:path';
+import tls from 'node:tls';
+
+export type TvRendererProtocol = 'dlna' | 'lg-webos';
 
 export interface DlnaRenderer {
   id: string;
   name: string;
   model: string;
   host: string;
+  protocol: TvRendererProtocol;
+  supportsPlaybackControl: boolean;
 }
 
 interface DlnaRendererTarget extends DlnaRenderer {
   serviceType: string;
   controlUrl: string;
+  locationUrl?: string;
+  ssapPort?: number;
+  ssapTls?: boolean;
   expiresAt: number;
 }
 
+interface PassiveSsdpEntry {
+  location: string;
+  host: string;
+  serverHeader: string;
+  stOrNt: string;
+  seenAt: number;
+}
+
+export interface LgWebosDescriptorHint {
+  host: string;
+  name: string;
+  model: string;
+  udn: string;
+  locationUrl: string;
+}
+
 const SSDP_ADDRESS = '239.255.255.250';
+const SSDP_PORT = 1900;
 const RENDERER_TARGET_TTL_MS = 4 * 60 * 60 * 1000;
+const PASSIVE_SSDP_TTL_MS = 15 * 60 * 1000;
+
 const rendererTargets = new Map<string, DlnaRendererTarget>();
+const passiveSsdpLocations = new Map<string, PassiveSsdpEntry>();
+const lgWebosClientKeys = new Map<string, string>();
+let lgWebosKeysFilePath = '';
+let passiveSsdpSocket: dgram.Socket | null = null;
 
 function isPrivateAddress(host: string): boolean {
   const address = host.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
@@ -44,6 +77,34 @@ function isPrivateAddress(host: string): boolean {
   return false;
 }
 
+export function configureDlnaCastStorage(keysFilePath: string): void {
+  lgWebosKeysFilePath = keysFilePath;
+  if (!keysFilePath) return;
+  try {
+    if (!fs.existsSync(keysFilePath)) return;
+    const raw = JSON.parse(fs.readFileSync(keysFilePath, 'utf8')) as Record<string, unknown>;
+    if (!raw || typeof raw !== 'object') return;
+    for (const [host, key] of Object.entries(raw)) {
+      if (typeof key === 'string' && key.trim() && isPrivateAddress(host)) {
+        lgWebosClientKeys.set(host, key.trim());
+      }
+    }
+  } catch {
+    // Ignore malformed pairing cache
+  }
+}
+
+function persistLgWebosClientKeys(): void {
+  if (!lgWebosKeysFilePath) return;
+  try {
+    fs.mkdirSync(path.dirname(lgWebosKeysFilePath), { recursive: true });
+    const payload = Object.fromEntries(lgWebosClientKeys.entries());
+    fs.writeFileSync(lgWebosKeysFilePath, JSON.stringify(payload, null, 2), 'utf8');
+  } catch {
+    // Best-effort persistence
+  }
+}
+
 export function getPrivateIpv4Interfaces(
   interfacesMap: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()
 ): string[] {
@@ -62,14 +123,115 @@ export function getPrivateIpv4Interfaces(
   return [...addresses];
 }
 
-function parseLocation(response: string): string | null {
-  const match = response.match(/^location:\s*(\S+)/im);
-  if (!match) return null;
+function parseSsdpPacket(packetText: string): {
+  location: string | null;
+  serverHeader: string;
+  stOrNt: string;
+  isByeBye: boolean;
+} {
+  const locationMatch = packetText.match(/^location:\s*(\S+)/im);
+  const serverMatch = packetText.match(/^server:\s*(.+)$/im);
+  const stMatch = packetText.match(/^(?:st|nt):\s*(.+)$/im);
+  const ntsMatch = packetText.match(/^nts:\s*(.+)$/im);
+  let location: string | null = null;
+  if (locationMatch) {
+    try {
+      const url = new URL(locationMatch[1].trim());
+      if (url.protocol === 'http:' && isPrivateAddress(url.hostname)) {
+        location = url.href;
+      }
+    } catch {
+      location = null;
+    }
+  }
+  return {
+    location,
+    serverHeader: serverMatch ? serverMatch[1].trim() : '',
+    stOrNt: stMatch ? stMatch[1].trim() : '',
+    isByeBye: Boolean(ntsMatch && /ssdp:byebye/i.test(ntsMatch[1])),
+  };
+}
+
+function recordSsdpPacket(packet: Buffer, remoteAddress?: string): string | null {
+  const text = packet.toString('utf8');
+  const parsed = parseSsdpPacket(text);
+  if (!parsed.location) return null;
+  if (parsed.isByeBye) {
+    passiveSsdpLocations.delete(parsed.location);
+    return null;
+  }
   try {
-    const url = new URL(match[1]);
-    return url.protocol === 'http:' && isPrivateAddress(url.hostname) ? url.href : null;
+    const url = new URL(parsed.location);
+    const host = url.hostname || remoteAddress || '';
+    if (!isPrivateAddress(host)) return null;
+    passiveSsdpLocations.set(parsed.location, {
+      location: parsed.location,
+      host,
+      serverHeader: parsed.serverHeader,
+      stOrNt: parsed.stOrNt,
+      seenAt: Date.now(),
+    });
+    if (passiveSsdpLocations.size > 160) {
+      const cutoff = Date.now() - PASSIVE_SSDP_TTL_MS;
+      for (const [key, entry] of passiveSsdpLocations) {
+        if (entry.seenAt < cutoff) passiveSsdpLocations.delete(key);
+      }
+    }
   } catch {
     return null;
+  }
+  return parsed.location;
+}
+
+export function startPassiveSsdpListener(): void {
+  if (passiveSsdpSocket) return;
+  try {
+    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    passiveSsdpSocket = socket;
+    socket.on('error', () => {
+      if (passiveSsdpSocket === socket) {
+        passiveSsdpSocket = null;
+      }
+      try {
+        socket.close();
+      } catch {
+        // Ignore close error
+      }
+    });
+    socket.on('message', (packet, rinfo) => {
+      recordSsdpPacket(packet, rinfo.address);
+    });
+    socket.bind(SSDP_PORT, () => {
+      const ifaces = getPrivateIpv4Interfaces();
+      if (ifaces.length === 0) {
+        try {
+          socket.addMembership(SSDP_ADDRESS);
+        } catch {
+          // Best-effort multicast join
+        }
+        return;
+      }
+      for (const iface of ifaces) {
+        try {
+          socket.addMembership(SSDP_ADDRESS, iface);
+        } catch {
+          // Best-effort multicast join per interface
+        }
+      }
+    });
+  } catch {
+    passiveSsdpSocket = null;
+  }
+}
+
+export function stopPassiveSsdpListener(): void {
+  if (!passiveSsdpSocket) return;
+  const socket = passiveSsdpSocket;
+  passiveSsdpSocket = null;
+  try {
+    socket.close();
+  } catch {
+    // Ignore close error
   }
 }
 
@@ -92,7 +254,8 @@ export function normalizeDlnaServerUrl(value: string): string {
 }
 
 function decodeXml(value: string): string {
-  return value
+  const unwrapped = value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  return unwrapped
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -108,80 +271,444 @@ function decodeXml(value: string): string {
 }
 
 function readXmlTag(xml: string, tag: string): string {
-  const match = xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+  const match = xml.match(
+    new RegExp(`<(?:[a-z0-9_-]+:)?${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:[a-z0-9_-]+:)?${tag}>`, 'i')
+  );
   return match ? decodeXml(match[1]) : '';
 }
 
-async function readRenderer(location: string): Promise<DlnaRendererTarget | null> {
+function findEnclosingDeviceBlock(xml: string, targetSnippet: string): string {
+  const targetIdx = xml.indexOf(targetSnippet);
+  if (targetIdx === -1) return xml;
+  const openMatches = [...xml.matchAll(/<(?:[a-z0-9_-]+:)?device(?:\s[^>]*)?>/gi)];
+  const closeMatches = [...xml.matchAll(/<\/(?:[a-z0-9_-]+:)?device>/gi)];
+  const events: Array<{ pos: number; type: 'open' | 'close'; end: number }> = [
+    ...openMatches.map((m) => ({ pos: m.index ?? 0, type: 'open' as const, end: (m.index ?? 0) + m[0].length })),
+    ...closeMatches.map((m) => ({ pos: m.index ?? 0, type: 'close' as const, end: (m.index ?? 0) + m[0].length })),
+  ].sort((a, b) => a.pos - b.pos);
+
+  const stack: number[] = [];
+  let bestStart = -1;
+  let bestEnd = -1;
+  for (const ev of events) {
+    if (ev.type === 'open') {
+      stack.push(ev.pos);
+    } else if (stack.length > 0) {
+      const start = stack.pop()!;
+      if (start <= targetIdx && targetIdx < ev.end) {
+        if (bestStart === -1 || ev.end - start < bestEnd - bestStart) {
+          bestStart = start;
+          bestEnd = ev.end;
+        }
+      }
+    }
+  }
+  return bestStart !== -1 ? xml.slice(bestStart, bestEnd) : xml;
+}
+
+function buildRendererId(seed: string): string {
+  return crypto.createHash('sha256').update(seed).digest('hex').slice(0, 24);
+}
+
+export function parseUpnpDeviceDescription(
+  xml: string,
+  location: string,
+  ssdpHint?: { serverHeader?: string; stOrNt?: string }
+): {
+  dlna: DlnaRendererTarget | null;
+  lgWebosHint: LgWebosDescriptorHint | null;
+} {
+  let descriptionUrl: URL;
+  try {
+    descriptionUrl = new URL(location);
+  } catch {
+    return { dlna: null, lgWebosHint: null };
+  }
+  if (!isPrivateAddress(descriptionUrl.hostname)) {
+    return { dlna: null, lgWebosHint: null };
+  }
+
+  const serviceBlocks =
+    xml.match(/<(?:[a-z0-9_-]+:)?service(?:\s[^>]*)?>[\s\S]*?<\/(?:[a-z0-9_-]+:)?service>/gi) || [];
+  const avTransportService = serviceBlocks.find((block) =>
+    /^urn:schemas-upnp-org:service:AVTransport:\d+$/i.test(readXmlTag(block, 'serviceType'))
+  );
+
+  const urlBase = readXmlTag(xml, 'URLBase');
+  let baseUrl = descriptionUrl;
+  if (urlBase) {
+    try {
+      const candidateBase = new URL(urlBase, descriptionUrl);
+      if (
+        candidateBase.protocol === 'http:' &&
+        candidateBase.hostname === descriptionUrl.hostname &&
+        isPrivateAddress(candidateBase.hostname)
+      ) {
+        baseUrl = candidateBase;
+      }
+    } catch {
+      baseUrl = descriptionUrl;
+    }
+  }
+
+  if (avTransportService) {
+    const serviceType = readXmlTag(avTransportService, 'serviceType');
+    const controlPath = readXmlTag(avTransportService, 'controlURL');
+    if (controlPath) {
+      try {
+        const controlUrl = new URL(controlPath, baseUrl);
+        if (
+          controlUrl.protocol === 'http:' &&
+          controlUrl.hostname === descriptionUrl.hostname &&
+          isPrivateAddress(controlUrl.hostname)
+        ) {
+          const deviceBlock = findEnclosingDeviceBlock(xml, avTransportService);
+          const udn = readXmlTag(deviceBlock, 'UDN') || readXmlTag(xml, 'UDN');
+          const name =
+            readXmlTag(deviceBlock, 'friendlyName') ||
+            readXmlTag(xml, 'friendlyName') ||
+            'Téléviseur DLNA';
+          const model =
+            readXmlTag(deviceBlock, 'modelName') || readXmlTag(xml, 'modelName');
+          const id = buildRendererId(`${udn || descriptionUrl.href}|${controlUrl.href}`);
+          return {
+            dlna: {
+              id,
+              name,
+              model,
+              host: descriptionUrl.hostname,
+              protocol: 'dlna',
+              supportsPlaybackControl: true,
+              serviceType,
+              controlUrl: controlUrl.href,
+              locationUrl: descriptionUrl.href,
+              expiresAt: Date.now() + RENDERER_TARGET_TTL_MS,
+            },
+            lgWebosHint: null,
+          };
+        }
+      } catch {
+        // Fall through to LG webOS descriptor inspection
+      }
+    }
+  }
+
+  const manufacturer = readXmlTag(xml, 'manufacturer');
+  const modelName = readXmlTag(xml, 'modelName');
+  const modelDesc = readXmlTag(xml, 'modelDescription');
+  const friendlyName = readXmlTag(xml, 'friendlyName');
+  const deviceType = readXmlTag(xml, 'deviceType');
+  const udn = readXmlTag(xml, 'UDN');
+  const allText = `${manufacturer} ${modelName} ${modelDesc} ${friendlyName} ${deviceType} ${
+    ssdpHint?.serverHeader || ''
+  } ${ssdpHint?.stOrNt || ''} ${xml.includes('lge-com') ? 'lge-com' : ''}`;
+
+  const looksLikeLgWebos =
+    /\b(?:lg|lge|webos|lg\s*electronics|webos-second-screen)\b/i.test(allText) ||
+    /lge-com/i.test(allText);
+
+  if (looksLikeLgWebos) {
+    return {
+      dlna: null,
+      lgWebosHint: {
+        host: descriptionUrl.hostname,
+        name: friendlyName || 'LG webOS TV',
+        model: modelName || modelDesc || 'LG webOS',
+        udn: udn || descriptionUrl.hostname,
+        locationUrl: descriptionUrl.href,
+      },
+    };
+  }
+
+  return { dlna: null, lgWebosHint: null };
+}
+
+async function checkTcpPort(host: string, port: number, timeoutMs = 700): Promise<boolean> {
+  if (!isPrivateAddress(host)) return false;
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+    try {
+      socket.connect(port, host);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+async function readRenderer(
+  location: string,
+  ssdpHint?: { serverHeader?: string; stOrNt?: string }
+): Promise<{ dlna: DlnaRendererTarget | null; lgWebosHint: LgWebosDescriptorHint | null }> {
   try {
     const descriptionUrl = new URL(location);
-    if (!isPrivateAddress(descriptionUrl.hostname)) return null;
+    if (!isPrivateAddress(descriptionUrl.hostname)) {
+      return { dlna: null, lgWebosHint: null };
+    }
     const response = await fetch(descriptionUrl, {
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(2600),
       headers: { Accept: 'application/xml, text/xml' },
     });
-    if (!response.ok) return null;
+    if (!response.ok) return { dlna: null, lgWebosHint: null };
     const length = Number(response.headers.get('content-length') || 0);
-    if (length > 1024 * 1024) return null;
+    if (length > 1024 * 1024) return { dlna: null, lgWebosHint: null };
     const xml = await response.text();
-    const service = (xml.match(/<service(?:\s[^>]*)?>[\s\S]*?<\/service>/gi) || []).find(
-      (block) =>
-        /^urn:schemas-upnp-org:service:AVTransport:\d+$/i.test(
-          readXmlTag(block, 'serviceType')
-        )
-    );
-    if (!service) return null;
-    const serviceType = readXmlTag(service, 'serviceType');
-    const controlPath = readXmlTag(service, 'controlURL');
-    if (!controlPath) return null;
-    const urlBase = readXmlTag(xml, 'URLBase');
-    const baseUrl = urlBase ? new URL(urlBase, descriptionUrl) : descriptionUrl;
-    const controlUrl = new URL(controlPath, baseUrl);
-    if (controlUrl.origin !== descriptionUrl.origin) return null;
-    const udn = readXmlTag(xml, 'UDN');
-    const id = crypto
-      .createHash('sha256')
-      .update(`${udn || descriptionUrl.href}|${controlUrl.href}`)
-      .digest('hex')
-      .slice(0, 24);
-    const renderer: DlnaRendererTarget = {
-      id,
-      name: readXmlTag(xml, 'friendlyName') || 'Téléviseur DLNA',
-      model: readXmlTag(xml, 'modelName'),
-      host: descriptionUrl.hostname,
-      serviceType,
-      controlUrl: controlUrl.href,
-      expiresAt: Date.now() + RENDERER_TARGET_TTL_MS,
-    };
-    rendererTargets.set(id, renderer);
-    return renderer;
+    const parsed = parseUpnpDeviceDescription(xml, descriptionUrl.href, ssdpHint);
+    if (parsed.dlna) {
+      rendererTargets.set(parsed.dlna.id, parsed.dlna);
+    }
+    return parsed;
   } catch {
-    return null;
+    return { dlna: null, lgWebosHint: null };
   }
 }
 
-export async function discoverDlnaRenderers(timeoutMs = 3000): Promise<DlnaRenderer[]> {
-  const locations = new Set<string>();
-  const messages = [
+async function resolveLgWebosTargetFromHint(
+  hint: LgWebosDescriptorHint
+): Promise<DlnaRendererTarget | null> {
+  const [tlsOpen, wsOpen] = await Promise.all([
+    checkTcpPort(hint.host, 3001, 750),
+    checkTcpPort(hint.host, 3000, 750),
+  ]);
+  if (!tlsOpen && !wsOpen) return null;
+  const id = buildRendererId(`lg-webos|${hint.host}|${hint.udn}`);
+  const target: DlnaRendererTarget = {
+    id,
+    name: hint.name || 'LG webOS TV',
+    model: hint.model || 'LG webOS',
+    host: hint.host,
+    protocol: 'lg-webos',
+    supportsPlaybackControl: true,
+    serviceType: 'urn:lge-com:service:webos-second-screen:1',
+    controlUrl: `${tlsOpen ? 'wss' : 'ws'}://${hint.host}:${tlsOpen ? 3001 : 3000}`,
+    locationUrl: hint.locationUrl,
+    ssapPort: tlsOpen ? 3001 : 3000,
+    ssapTls: tlsOpen,
+    expiresAt: Date.now() + RENDERER_TARGET_TTL_MS,
+  };
+  rendererTargets.set(id, target);
+  return target;
+}
+
+const COMMON_TV_XML_ENDPOINTS: Array<{ port: number; path: string }> = [
+  { port: 1564, path: '/' },
+  { port: 1564, path: '/dmr' },
+  { port: 1628, path: '/' },
+  { port: 1970, path: '/' },
+  { port: 1419, path: '/' },
+  { port: 36866, path: '/description.xml' },
+  { port: 49152, path: '/description.xml' },
+  { port: 7676, path: '/smp_2_' },
+  { port: 9197, path: '/dmr' },
+  { port: 55000, path: '/dmr/SamsungMRDesc.xml' },
+  { port: 38400, path: '/description.xml' },
+  { port: 8008, path: '/ssdp/device-desc.xml' },
+];
+
+async function probeCommonEndpointsForHost(
+  host: string
+): Promise<{ dlna: DlnaRendererTarget[]; lgHints: LgWebosDescriptorHint[] }> {
+  if (!isPrivateAddress(host)) return { dlna: [], lgHints: [] };
+  const dlna: DlnaRendererTarget[] = [];
+  const lgHints: LgWebosDescriptorHint[] = [];
+  const results = await Promise.all(
+    COMMON_TV_XML_ENDPOINTS.map(({ port, path: xmlPath }) =>
+      readRenderer(`http://${host}:${port}${xmlPath}`)
+    )
+  );
+  for (const res of results) {
+    if (res.dlna) dlna.push(res.dlna);
+    if (res.lgWebosHint) lgHints.push(res.lgWebosHint);
+  }
+  return { dlna, lgHints };
+}
+
+function buildMSearchMessages(): Buffer[] {
+  const searchTargets = [
     'urn:schemas-upnp-org:device:MediaRenderer:1',
     'urn:schemas-upnp-org:device:MediaRenderer:2',
+    'urn:schemas-upnp-org:device:MediaRenderer:3',
     'urn:schemas-upnp-org:service:AVTransport:1',
+    'urn:schemas-upnp-org:service:AVTransport:2',
+    'urn:lge-com:service:webos-second-screen:1',
+    'urn:dial-multiscreen-org:service:dial:1',
+    'urn:dial-multiscreen-org:device:dial:1',
     'upnp:rootdevice',
     'ssdp:all',
-  ].map((searchTarget) =>
+  ];
+  return searchTargets.map((searchTarget) =>
     Buffer.from(
       [
         'M-SEARCH * HTTP/1.1',
-        `HOST: ${SSDP_ADDRESS}:1900`,
+        `HOST: ${SSDP_ADDRESS}:${SSDP_PORT}`,
         'MAN: "ssdp:discover"',
         'MX: 2',
         `ST: ${searchTarget}`,
+        'USER-AGENT: PlayOn/1.1 UPnP/1.0 DLNA/1.5',
         '',
         '',
       ].join('\r\n')
     )
   );
+}
 
+async function runUnicastSsdpProbe(host: string, timeoutMs = 1500): Promise<string[]> {
+  if (!isPrivateAddress(host)) return [];
+  const messages = buildMSearchMessages();
+  const locations = new Set<string>();
+  await new Promise<void>((resolve) => {
+    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try {
+        socket.close();
+      } catch {
+        // Ignore
+      }
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    socket.on('error', done);
+    socket.on('message', (packet, rinfo) => {
+      const loc = recordSsdpPacket(packet, rinfo.address);
+      if (loc) locations.add(loc);
+    });
+    try {
+      socket.bind(0, () => {
+        for (const msg of messages) {
+          socket.send(msg, SSDP_PORT, host, () => {});
+        }
+      });
+    } catch {
+      done();
+    }
+  });
+  return [...locations];
+}
+
+function dedupeRenderers(targets: DlnaRendererTarget[]): DlnaRenderer[] {
+  const dlnaHosts = new Set(
+    targets.filter((t) => t.protocol === 'dlna').map((t) => t.host)
+  );
+  const byId = new Map<string, DlnaRendererTarget>();
+  for (const target of targets) {
+    if (target.protocol === 'lg-webos' && dlnaHosts.has(target.host)) {
+      continue;
+    }
+    const existing = byId.get(target.id);
+    if (!existing || (target.protocol === 'dlna' && existing.protocol !== 'dlna')) {
+      byId.set(target.id, target);
+    }
+  }
+  return [...byId.values()]
+    .sort((a, b) => a.name.localeCompare(b.name, 'fr'))
+    .map(({ id, name, model, host, protocol, supportsPlaybackControl }) => ({
+      id,
+      name,
+      model,
+      host,
+      protocol,
+      supportsPlaybackControl,
+    }));
+}
+
+export async function probeDlnaHost(hostOrUrl: string): Promise<DlnaRenderer[]> {
+  const trimmed = hostOrUrl.trim();
+  let host = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      host = new URL(trimmed).hostname;
+    } catch {
+      throw new Error('Adresse IP du téléviseur invalide.');
+    }
+  }
+  host = host.replace(/^\[|\]$/g, '').split(':')[0].trim();
+  if (!host || isIP(host) === 0 || !isPrivateAddress(host)) {
+    throw new Error('Saisissez une adresse IP locale valide (ex. 192.168.1.45).');
+  }
+
+  const [unicastLocations, commonProbe, tlsOpen, wsOpen] = await Promise.all([
+    runUnicastSsdpProbe(host, 1500),
+    probeCommonEndpointsForHost(host),
+    checkTcpPort(host, 3001, 900),
+    checkTcpPort(host, 3000, 900),
+  ]);
+
+  const foundTargets: DlnaRendererTarget[] = [...commonProbe.dlna];
+  const lgHints: LgWebosDescriptorHint[] = [...commonProbe.lgHints];
+
+  if (unicastLocations.length > 0) {
+    const parsedFromSsdp = await Promise.all(
+      unicastLocations.map((loc) => readRenderer(loc, passiveSsdpLocations.get(loc)))
+    );
+    for (const item of parsedFromSsdp) {
+      if (item.dlna) foundTargets.push(item.dlna);
+      if (item.lgWebosHint) lgHints.push(item.lgWebosHint);
+    }
+  }
+
+  if (foundTargets.length === 0) {
+    const firstHint = lgHints[0];
+    if (firstHint) {
+      const target = await resolveLgWebosTargetFromHint(firstHint);
+      if (target) foundTargets.push(target);
+    } else if (tlsOpen || wsOpen) {
+      const id = buildRendererId(`lg-webos|${host}|direct-ip`);
+      const target: DlnaRendererTarget = {
+        id,
+        name: `LG webOS TV (${host})`,
+        model: 'LG webOS',
+        host,
+        protocol: 'lg-webos',
+        supportsPlaybackControl: true,
+        serviceType: 'urn:lge-com:service:webos-second-screen:1',
+        controlUrl: `${tlsOpen ? 'wss' : 'ws'}://${host}:${tlsOpen ? 3001 : 3000}`,
+        ssapPort: tlsOpen ? 3001 : 3000,
+        ssapTls: tlsOpen,
+        expiresAt: Date.now() + RENDERER_TARGET_TTL_MS,
+      };
+      rendererTargets.set(id, target);
+      foundTargets.push(target);
+    }
+  }
+
+  return dedupeRenderers(foundTargets);
+}
+
+export async function discoverDlnaRenderers(timeoutMs = 3500): Promise<DlnaRenderer[]> {
+  startPassiveSsdpListener();
+
+  const locations = new Set<string>();
+  const now = Date.now();
+  for (const [loc, entry] of passiveSsdpLocations) {
+    if (now - entry.seenAt <= PASSIVE_SSDP_TTL_MS) {
+      locations.add(loc);
+    } else {
+      passiveSsdpLocations.delete(loc);
+    }
+  }
+  for (const [id, cached] of rendererTargets) {
+    if (cached.expiresAt <= now) {
+      rendererTargets.delete(id);
+    } else if (cached.locationUrl) {
+      locations.add(cached.locationUrl);
+    }
+  }
+
+  const messages = buildMSearchMessages();
   const boundedTimeoutMs = Math.min(Math.max(timeoutMs, 500), 5000);
   const bindAddresses = Array.from(new Set([...getPrivateIpv4Interfaces(), '0.0.0.0']));
 
@@ -190,12 +717,12 @@ export async function discoverDlnaRenderers(timeoutMs = 3000): Promise<DlnaRende
       const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
       let finished = false;
       let sentAny = false;
-      let burstTimer: NodeJS.Timeout | null = null;
+      const burstTimers: NodeJS.Timeout[] = [];
       const done = (ok: boolean, error?: unknown) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
-        if (burstTimer) clearTimeout(burstTimer);
+        for (const t of burstTimers) clearTimeout(t);
         try {
           socket.close();
         } catch {
@@ -208,14 +735,14 @@ export async function discoverDlnaRenderers(timeoutMs = 3000): Promise<DlnaRende
       socket.on('error', (error) => {
         if (!sentAny) done(false, error);
       });
-      socket.on('message', (packet) => {
-        const location = parseLocation(packet.toString('utf8'));
+      socket.on('message', (packet, rinfo) => {
+        const location = recordSsdpPacket(packet, rinfo.address);
         if (location) locations.add(location);
       });
 
       const sendBurst = () => {
         for (const message of messages) {
-          socket.send(message, 1900, SSDP_ADDRESS, (error) => {
+          socket.send(message, SSDP_PORT, SSDP_ADDRESS, (error) => {
             if (!error) sentAny = true;
           });
         }
@@ -233,9 +760,14 @@ export async function discoverDlnaRenderers(timeoutMs = 3000): Promise<DlnaRende
           }
           sentAny = true;
           sendBurst();
-          burstTimer = setTimeout(() => {
-            if (!finished) sendBurst();
-          }, 350);
+          burstTimers.push(
+            setTimeout(() => {
+              if (!finished) sendBurst();
+            }, 350),
+            setTimeout(() => {
+              if (!finished) sendBurst();
+            }, 900)
+          );
         };
         if (bindAddress === '0.0.0.0') {
           socket.bind(0, onBound);
@@ -264,14 +796,62 @@ export async function discoverDlnaRenderers(timeoutMs = 3000): Promise<DlnaRende
     }
   }
 
-  const results = await Promise.all([...locations].map(readRenderer));
-  const now = Date.now();
-  for (const [id, renderer] of rendererTargets) {
-    if (renderer.expiresAt <= now) rendererTargets.delete(id);
+  const parsedEntries = await Promise.all(
+    [...locations].map((loc) => readRenderer(loc, passiveSsdpLocations.get(loc)))
+  );
+
+  const discovered: DlnaRendererTarget[] = [];
+  const lgHintsByHost = new Map<string, LgWebosDescriptorHint>();
+
+  for (const entry of parsedEntries) {
+    if (entry.dlna) {
+      discovered.push(entry.dlna);
+    } else if (entry.lgWebosHint && !lgHintsByHost.has(entry.lgWebosHint.host)) {
+      lgHintsByHost.set(entry.lgWebosHint.host, entry.lgWebosHint);
+    }
   }
-  return results
-    .filter((renderer): renderer is DlnaRendererTarget => Boolean(renderer))
-    .map(({ id, name, model, host }) => ({ id, name, model, host }));
+
+  // Also include cached LG webOS targets (e.g., manually added by IP) if still reachable
+  for (const cached of rendererTargets.values()) {
+    if (
+      cached.protocol === 'lg-webos' &&
+      cached.expiresAt > Date.now() &&
+      !discovered.some((d) => d.host === cached.host) &&
+      !lgHintsByHost.has(cached.host)
+    ) {
+      lgHintsByHost.set(cached.host, {
+        host: cached.host,
+        name: cached.name,
+        model: cached.model,
+        udn: cached.id,
+        locationUrl: cached.locationUrl || '',
+      });
+    }
+  }
+
+  const dlnaHostSet = new Set(discovered.map((item) => item.host));
+  const lgCandidates = [...lgHintsByHost.values()].filter(
+    (hint) => !dlnaHostSet.has(hint.host)
+  );
+
+  if (lgCandidates.length > 0) {
+    const resolvedLg = await Promise.all(
+      lgCandidates.map(async (hint) => {
+        // Check if this LG TV exposes DLNA MediaRenderer on another common UPnP port
+        const endpointCheck = await probeCommonEndpointsForHost(hint.host);
+        if (endpointCheck.dlna.length > 0) {
+          return endpointCheck.dlna;
+        }
+        const ssapTarget = await resolveLgWebosTargetFromHint(hint);
+        return ssapTarget ? [ssapTarget] : [];
+      })
+    );
+    for (const group of resolvedLg) {
+      discovered.push(...group);
+    }
+  }
+
+  return dedupeRenderers(discovered);
 }
 
 function xmlEscape(value: string): string {
@@ -321,6 +901,336 @@ async function callTransport(
   }
 }
 
+interface SimpleWsClient {
+  sendJson: (payload: Record<string, unknown>) => void;
+  close: () => void;
+  onMessage: (cb: (msg: Record<string, unknown>) => void) => void;
+  onError: (cb: (err: Error) => void) => void;
+}
+
+function encodeWsTextFrame(text: string): Buffer {
+  const data = Buffer.from(text, 'utf8');
+  const mask = crypto.randomBytes(4);
+  const len = data.length;
+  let header: Buffer;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = 0x81;
+    header[1] = 0x80 | len;
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  const masked = Buffer.alloc(len);
+  for (let i = 0; i < len; i += 1) {
+    masked[i] = data[i] ^ mask[i % 4];
+  }
+  return Buffer.concat([header, mask, masked]);
+}
+
+function encodeWsPongFrame(payload: Buffer): Buffer {
+  const mask = crypto.randomBytes(4);
+  const len = Math.min(payload.length, 125);
+  const header = Buffer.from([0x8a, 0x80 | len]);
+  const masked = Buffer.alloc(len);
+  for (let i = 0; i < len; i += 1) {
+    masked[i] = payload[i] ^ mask[i % 4];
+  }
+  return Buffer.concat([header, mask, masked]);
+}
+
+async function connectRawWebSocket(
+  host: string,
+  port: number,
+  useTls: boolean,
+  timeoutMs = 3500
+): Promise<SimpleWsClient> {
+  return new Promise((resolve, reject) => {
+    const key = crypto.randomBytes(16).toString('base64');
+    const socket: net.Socket | tls.TLSSocket = useTls
+      ? tls.connect({
+          host,
+          port,
+          rejectUnauthorized: false,
+          servername: undefined,
+        })
+      : net.connect({ host, port });
+
+    let handshakeDone = false;
+    let buffer = Buffer.alloc(0);
+    const msgListeners: Array<(msg: Record<string, unknown>) => void> = [];
+    const errListeners: Array<(err: Error) => void> = [];
+
+    const timer = setTimeout(() => {
+      if (!handshakeDone) {
+        socket.destroy();
+        reject(new Error('Délai de connexion LG webOS dépassé.'));
+      }
+    }, timeoutMs);
+
+    const emitError = (err: Error) => {
+      clearTimeout(timer);
+      if (!handshakeDone) {
+        reject(err);
+      } else {
+        for (const cb of errListeners) cb(err);
+      }
+    };
+
+    socket.on('error', (err) => {
+      emitError(err instanceof Error ? err : new Error(String(err)));
+    });
+
+    const onConnect = () => {
+      const reqLines = [
+        'GET / HTTP/1.1',
+        `Host: ${host}:${port}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${key}`,
+        'Sec-WebSocket-Version: 13',
+        '',
+        '',
+      ].join('\r\n');
+      socket.write(reqLines);
+    };
+
+    if (useTls) {
+      socket.once('secureConnect', onConnect);
+    } else {
+      socket.once('connect', onConnect);
+    }
+
+    const drainFrames = () => {
+      while (buffer.length >= 2) {
+        const b0 = buffer[0];
+        const b1 = buffer[1];
+        const opcode = b0 & 0x0f;
+        const masked = (b1 & 0x80) !== 0;
+        let payloadLen = b1 & 0x7f;
+        let offset = 2;
+        if (payloadLen === 126) {
+          if (buffer.length < 4) return;
+          payloadLen = buffer.readUInt16BE(2);
+          offset = 4;
+        } else if (payloadLen === 127) {
+          if (buffer.length < 10) return;
+          payloadLen = Number(buffer.readBigUInt64BE(2));
+          offset = 10;
+        }
+        if (masked) offset += 4;
+        if (buffer.length < offset + payloadLen) return;
+
+        let payload = buffer.subarray(offset, offset + payloadLen);
+        if (masked) {
+          const maskKey = buffer.subarray(offset - 4, offset);
+          const unmasked = Buffer.alloc(payloadLen);
+          for (let i = 0; i < payloadLen; i += 1) {
+            unmasked[i] = payload[i] ^ maskKey[i % 4];
+          }
+          payload = unmasked;
+        }
+        buffer = buffer.subarray(offset + payloadLen);
+
+        if (opcode === 0x08) {
+          socket.end();
+          return;
+        }
+        if (opcode === 0x09) {
+          socket.write(encodeWsPongFrame(payload));
+          continue;
+        }
+        if (opcode === 0x01 || opcode === 0x00) {
+          try {
+            const parsed = JSON.parse(payload.toString('utf8')) as Record<string, unknown>;
+            for (const cb of msgListeners) cb(parsed);
+          } catch {
+            // Ignore malformed JSON frame
+          }
+        }
+      }
+    };
+
+    socket.on('data', (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (!handshakeDone) {
+        const headerEnd = buffer.indexOf('\r\n\r\n');
+        if (headerEnd === -1) return;
+        const headerText = buffer.subarray(0, headerEnd).toString('utf8');
+        buffer = buffer.subarray(headerEnd + 4);
+        if (!/^HTTP\/1\.[01]\s+101\b/i.test(headerText)) {
+          socket.destroy();
+          emitError(new Error('Le téléviseur LG webOS a refusé la connexion WebSocket.'));
+          return;
+        }
+        handshakeDone = true;
+        clearTimeout(timer);
+        resolve({
+          sendJson: (payload) => {
+            if (!socket.destroyed) {
+              socket.write(encodeWsTextFrame(JSON.stringify(payload)));
+            }
+          },
+          close: () => {
+            try {
+              socket.end();
+              socket.destroy();
+            } catch {
+              // Ignore close error
+            }
+          },
+          onMessage: (cb) => msgListeners.push(cb),
+          onError: (cb) => errListeners.push(cb),
+        });
+        drainFrames();
+        return;
+      }
+      drainFrames();
+    });
+  });
+}
+
+async function sendLgWebosSsapRequest(
+  renderer: DlnaRendererTarget,
+  uri: string,
+  payload: Record<string, unknown> = {}
+): Promise<void> {
+  const attempts: Array<{ port: number; tls: boolean }> = renderer.ssapTls
+    ? [
+        { port: 3001, tls: true },
+        { port: 3000, tls: false },
+      ]
+    : [
+        { port: 3000, tls: false },
+        { port: 3001, tls: true },
+      ];
+
+  let client: SimpleWsClient | null = null;
+  let lastConnectError: unknown = null;
+  for (const attempt of attempts) {
+    try {
+      client = await connectRawWebSocket(renderer.host, attempt.port, attempt.tls, 3200);
+      renderer.ssapPort = attempt.port;
+      renderer.ssapTls = attempt.tls;
+      break;
+    } catch (err) {
+      lastConnectError = err;
+    }
+  }
+  if (!client) {
+    throw new Error(
+      lastConnectError instanceof Error && lastConnectError.message
+        ? `${lastConnectError.message} Vérifiez « LG Connect Apps » dans les paramètres réseau du téléviseur.`
+        : 'Impossible de joindre le téléviseur LG webOS.'
+    );
+  }
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let promptSeen = false;
+      const registerId = 'reg_1';
+      const cmdId = 'cmd_2';
+      const savedKey = lgWebosClientKeys.get(renderer.host);
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(overallTimer);
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const overallTimer = setTimeout(() => {
+        finish(
+          new Error(
+            promptSeen
+              ? 'Acceptez la demande de connexion PlayOn affichée sur votre téléviseur LG puis réessayez.'
+              : 'Le téléviseur LG webOS n’a pas répondu à temps.'
+          )
+        );
+      }, 15000);
+
+      client!.onError((err) => finish(err));
+      client!.onMessage((msg) => {
+        const msgId = typeof msg.id === 'string' ? msg.id : '';
+        const msgType = typeof msg.type === 'string' ? msg.type : '';
+        const msgPayload =
+          msg.payload && typeof msg.payload === 'object'
+            ? (msg.payload as Record<string, unknown>)
+            : {};
+
+        if (msgId === registerId) {
+          if (msgType === 'error') {
+            finish(
+              new Error('Autorisation refusée sur le téléviseur LG webOS.')
+            );
+            return;
+          }
+          if (msgType === 'response' && msgPayload.pairingType === 'PROMPT') {
+            promptSeen = true;
+            return;
+          }
+          if (msgType === 'registered') {
+            const nextKey =
+              typeof msgPayload['client-key'] === 'string' ? msgPayload['client-key'] : '';
+            if (nextKey) {
+              lgWebosClientKeys.set(renderer.host, nextKey);
+              persistLgWebosClientKeys();
+            }
+            client!.sendJson({
+              id: cmdId,
+              type: 'request',
+              uri,
+              payload,
+            });
+            return;
+          }
+        }
+
+        if (msgId === cmdId) {
+          if (msgType === 'error') {
+            finish(
+              new Error(
+                typeof msg.error === 'string' && msg.error
+                  ? `Le téléviseur LG a refusé la commande (${msg.error}).`
+                  : 'Le téléviseur LG webOS a refusé le lancement.'
+              )
+            );
+            return;
+          }
+          if (msgType === 'response') {
+            finish();
+          }
+        }
+      });
+
+      client!.sendJson({
+        id: registerId,
+        type: 'register',
+        payload: {
+          pairingType: 'PROMPT',
+          ...(savedKey ? { 'client-key': savedKey } : {}),
+          manifest: {
+            manifestVersion: 1,
+            appVersion: '1.1',
+            permissions: ['LAUNCH', 'CONTROL_MEDIA_PLAYBACK', 'CONTROL_AUDIO'],
+          },
+        },
+      });
+    });
+  } finally {
+    client.close();
+  }
+}
+
 function getRenderer(deviceId: string): DlnaRendererTarget {
   const renderer = rendererTargets.get(deviceId);
   if (!renderer || renderer.expiresAt <= Date.now()) {
@@ -334,6 +1244,7 @@ function getRenderer(deviceId: string): DlnaRendererTarget {
 export async function castToDlnaRenderer(options: {
   deviceId: string;
   mediaUrl: string;
+  webosPlayerUrl?: string;
   title: string;
   mimeType: string;
   positionSec?: number;
@@ -344,6 +1255,18 @@ export async function castToDlnaRenderer(options: {
   if (mediaUrl.protocol !== 'http:' && mediaUrl.protocol !== 'https:') {
     throw new Error('URL de lecture invalide.');
   }
+
+  if (renderer.protocol === 'lg-webos') {
+    const launchUrl = options.webosPlayerUrl
+      ? new URL(options.webosPlayerUrl).href
+      : mediaUrl.href;
+    await sendLgWebosSsapRequest(renderer, 'ssap://system.launcher/launch', {
+      id: 'com.webos.app.browser',
+      params: { target: launchUrl },
+    });
+    return;
+  }
+
   const mimeType = /^video\/[a-z0-9.+-]+$/i.test(options.mimeType)
     ? options.mimeType
     : 'video/mp4';
@@ -386,6 +1309,14 @@ export async function controlDlnaRenderer(options: {
   positionSec?: number;
 }): Promise<void> {
   const renderer = getRenderer(options.deviceId);
+  if (renderer.protocol === 'lg-webos') {
+    if (options.action === 'seek') return;
+    await sendLgWebosSsapRequest(
+      renderer,
+      `ssap://media.controls/${options.action}`
+    );
+    return;
+  }
   if (options.action === 'seek') {
     await callTransport(
       renderer,
