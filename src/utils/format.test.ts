@@ -362,3 +362,46 @@ test('formatSeasonEpisodeOnly renders only season and episode without series tit
   assert.equal(formatSeasonEpisodeOnly({}), '');
 });
 
+test('formatPlayerSubtitle renders season and episode for series and category/resolution for films', async () => {
+  const { formatPlayerSubtitle } = await import('./format');
+  assert.equal(
+    formatPlayerSubtitle({
+      title: 'The Last Kingdom',
+      seriesName: 'The Last Kingdom',
+      seasonNumber: 2,
+      episodeNumber: 5,
+      category: 'Séries',
+      resolution: '1920x960 (1080p)',
+    }),
+    'Saison 2 · Épisode 5'
+  );
+  assert.equal(
+    formatPlayerSubtitle({
+      title: 'Pilot',
+      seriesName: 'Breaking Bad',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      category: 'Séries',
+      resolution: '1920x1080 (1080p)',
+    }),
+    'Breaking Bad · Saison 1 · Épisode 1'
+  );
+  assert.equal(
+    formatPlayerSubtitle({
+      title: 'Dark',
+      seriesName: 'Dark',
+      subtitle: 'Dark · S03E08',
+      category: 'Séries',
+      resolution: '1920x1080 (1080p)',
+    }),
+    'Saison 3 · Épisode 8'
+  );
+  assert.equal(
+    formatPlayerSubtitle({
+      title: 'Inception',
+      category: 'Film',
+      resolution: '1920x1080 (1080p)',
+    }),
+    'Film · 1920x1080 (1080p)'
+  );
+});

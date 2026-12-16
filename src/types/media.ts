@@ -254,6 +254,14 @@ export interface PrivacyConfig {
   allowOfflineDownloads: boolean;
 }
 
+export type SeasonalThemeShelfId =
+  | 'seasonal::jour-du-souvenir'
+  | 'seasonal::halloween'
+  | 'seasonal::saint-valentin'
+  | 'seasonal::temps-des-fetes';
+
+export type SeasonalExclusionsMap = Record<string, string[]>;
+
 export interface CastSessionState {
   code: string;
   receiversCount: number;

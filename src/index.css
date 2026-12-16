@@ -524,11 +524,16 @@ html.playon-tv-perf .playon-update-icon-active {
   animation: playon-splash-pin-shake 280ms ease-in-out both;
 }
 
-html.playon-tv-perf button:focus,
-html.playon-tv-perf a:focus,
-html.playon-tv-perf input:focus,
-html.playon-tv-perf select:focus {
+html.playon-tv-perf button:not([data-tv-no-square-outline="true"]):focus,
+html.playon-tv-perf a:not([data-tv-no-square-outline="true"]):focus,
+html.playon-tv-perf input:not([data-tv-no-square-outline="true"]):focus,
+html.playon-tv-perf select:not([data-tv-no-square-outline="true"]):focus {
   outline: 2px solid #FB923C;
   outline-offset: 2px;
+}
+
+[data-tv-no-square-outline="true"]:focus,
+[data-tv-no-square-outline="true"]:focus-visible {
+  outline: none !important;
 }
 

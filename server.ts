@@ -606,6 +606,36 @@ interface StoredSettings {
     catalogSyncSchedule: ScheduledTaskConfig;
     announceBeforeRestart: boolean;
   };
+  seasonalExclusions?: Record<string, string[]>;
+}
+
+const VALID_SEASONAL_THEME_IDS = new Set([
+  'seasonal::jour-du-souvenir',
+  'seasonal::halloween',
+  'seasonal::saint-valentin',
+  'seasonal::temps-des-fetes',
+]);
+
+function sanitizeSeasonalExclusions(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return out;
+  }
+  for (const [themeId, ids] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_SEASONAL_THEME_IDS.has(themeId) || !Array.isArray(ids)) continue;
+    const cleaned = Array.from(
+      new Set(
+        ids
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter((id) => /^[a-zA-Z0-9_-]{1,64}$/.test(id))
+      )
+    );
+    if (cleaned.length > 0) {
+      out[themeId] = cleaned;
+    }
+  }
+  return out;
 }
 
 const DEFAULT_SETTINGS: StoredSettings = {
@@ -634,6 +664,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
     catalogSyncSchedule: { ...DEFAULT_CATALOG_SYNC_SCHEDULE },
     announceBeforeRestart: true,
   },
+  seasonalExclusions: {},
 };
 
 function safeStatSize(filePath: string): number {
@@ -1252,6 +1283,7 @@ function readSettings(): StoredSettings {
             ? raw.systemSchedules.announceBeforeRestart
             : true,
       },
+      seasonalExclusions: sanitizeSeasonalExclusions(raw.seasonalExclusions),
     };
     const shouldMigrateFromCloudflareDefault =
       (!raw.externalMode || raw.externalMode === 'auto_tunnel') &&
@@ -7561,7 +7593,43 @@ async function startServer() {
         )
     );
 
-    res.json({ items: visible });
+    res.json({
+      items: visible,
+      seasonalExclusions: sanitizeSeasonalExclusions(settings.seasonalExclusions),
+    });
+  });
+
+  app.post('/api/admin/seasonal-exclusions', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const themeId = typeof body.themeId === 'string' ? body.themeId.trim() : '';
+    const mediaId = typeof body.mediaId === 'string' ? body.mediaId.trim() : '';
+    const excluded = body.excluded !== false;
+    if (!VALID_SEASONAL_THEME_IDS.has(themeId)) {
+      res.status(400).json({ error: 'Dossier thème invalide.' });
+      return;
+    }
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
+      res.status(400).json({ error: 'Identifiant média invalide.' });
+      return;
+    }
+
+    const settings = readSettings();
+    const nextMap = sanitizeSeasonalExclusions(settings.seasonalExclusions);
+    const currentSet = new Set(nextMap[themeId] || []);
+    if (excluded) {
+      currentSet.add(mediaId);
+    } else {
+      currentSet.delete(mediaId);
+    }
+    if (currentSet.size > 0) {
+      nextMap[themeId] = Array.from(currentSet);
+    } else {
+      delete nextMap[themeId];
+    }
+    settings.seasonalExclusions = nextMap;
+    writeSettings(settings);
+    bumpCatalogRevision();
+    res.json({ seasonalExclusions: nextMap });
   });
 
   app.post('/api/media/:id/stream-ticket', requireMediaViewer, (req, res) => {

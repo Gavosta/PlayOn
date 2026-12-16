@@ -62,7 +62,9 @@ import {
 import {
   formatAudioTrackButtonLabel,
   formatAudioTrackOptionText,
+  formatPlayerSubtitle,
   formatPlayerTime,
+  formatSeasonEpisodeOnly,
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
   getClientTabSyncId,
@@ -4619,6 +4621,8 @@ export function VideoPlayerModal({
   };
 
   const mediaTitle = trailerMode ? `Bande-annonce · ${media.title}` : media.title;
+  const playerEpisodeLabel = formatSeasonEpisodeOnly(media);
+  const playerSubtitle = formatPlayerSubtitle(media);
   const isInAppFloating = isMiniMode && !isOsPipActive;
   const canUseSystemPip =
     media.mediaKind !== 'audio' &&
@@ -5173,7 +5177,9 @@ export function VideoPlayerModal({
             >
               <div className="flex items-center justify-between gap-1.5 pl-6 pr-9 pt-2 pb-4 bg-gradient-to-b from-black/85 via-black/45 to-transparent">
                 <p className="text-[11px] font-medium text-[#F4F5F7] truncate drop-shadow">
-                  {mediaTitle}
+                  {!trailerMode && playerEpisodeLabel
+                    ? `${mediaTitle} · ${playerEpisodeLabel}`
+                    : mediaTitle}
                 </p>
                 <div className="pointer-events-auto flex items-center gap-1 shrink-0 relative z-30">
                   {canUseSystemPip && (
@@ -5395,6 +5401,9 @@ export function VideoPlayerModal({
               <h2 className="text-sm sm:text-lg font-semibold text-[#F4F5F7] truncate">
                 {trailerMode ? `Bande-annonce · ${media.title}` : media.title}
               </h2>
+              {!trailerMode && media.mediaKind !== 'audio' && playerSubtitle && (
+                <p className="text-xs text-[#9AA3B2] truncate">{playerSubtitle}</p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">

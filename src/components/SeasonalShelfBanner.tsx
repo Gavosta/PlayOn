@@ -72,6 +72,7 @@ interface SeasonalShelfSectionProps {
   title: string;
   actionLabel?: string;
   onAction?: () => void;
+  adminSlot?: ReactNode;
   variant?: 'web' | 'tv';
   children: ReactNode;
 }
@@ -81,6 +82,7 @@ export function SeasonalShelfSection({
   title,
   actionLabel = 'Tout voir',
   onAction,
+  adminSlot,
   variant = 'web',
   children,
 }: SeasonalShelfSectionProps) {
@@ -212,17 +214,28 @@ export function SeasonalShelfSection({
           <div className="relative z-10">
             {children}
 
-            {/* Subtle bottom-right action link so top garlands and corner flowers are never covered */}
-            {onAction && (
-              <div className="hidden md:flex justify-end pt-2">
-                <button
-                  type="button"
-                  onClick={onAction}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FDE68A] focus:outline-none ${theme.accentBorderClass} ${theme.accentTextClass}`}
-                >
-                  <span>{actionLabel}</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+            {/* Subtle bottom bar: admin excluded-items control + "Tout voir" link without covering top garlands */}
+            {(adminSlot || onAction) && (
+              <div
+                className={`pt-2 ${
+                  adminSlot
+                    ? 'flex flex-wrap items-center justify-between gap-2'
+                    : 'hidden md:flex justify-end'
+                }`}
+              >
+                {adminSlot ? <div className="min-w-0 flex-1">{adminSlot}</div> : null}
+                {onAction && (
+                  <button
+                    type="button"
+                    onClick={onAction}
+                    className={`${
+                      adminSlot ? 'hidden md:inline-flex' : 'inline-flex'
+                    } items-center gap-1 rounded-lg border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FDE68A] focus:outline-none ${theme.accentBorderClass} ${theme.accentTextClass}`}
+                  >
+                    <span>{actionLabel}</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             )}
           </div>

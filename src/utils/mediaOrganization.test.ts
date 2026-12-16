@@ -985,3 +985,60 @@ test('Nouveautés Films keeps explicit/verified 2026 films ahead of unverified m
   );
 });
 
+test('buildLibraryShelves seasonalExclusions hides items only from targeted theme shelf and preserves catalog shelves', () => {
+  const holidayNowMs = Date.UTC(2026, 11, 20);
+  const christmasFilm1 = mediaItem('xmas-1', 'Film', '2026-12-01T10:00:00.000Z', {
+    title: 'Home Alone',
+    genre: 'Comédie / Noël',
+    year: 1990,
+    yearVerified: true,
+  });
+  const christmasFilm2 = mediaItem('xmas-2', 'Film', '2026-12-02T10:00:00.000Z', {
+    title: 'Elf',
+    genre: 'Comédie / Noël',
+    year: 2003,
+    yearVerified: true,
+  });
+
+  // 1) Exclude one holiday movie from seasonal::temps-des-fetes: removed from theme, preserved in recent-films & genre shelf
+  const partialShelves = buildLibraryShelves(
+    [christmasFilm1, christmasFilm2],
+    {},
+    holidayNowMs,
+    { 'seasonal::temps-des-fetes': ['xmas-1'] }
+  );
+  const holidayShelf = partialShelves.find((s) => s.id === 'seasonal::temps-des-fetes');
+  const recentFilms = partialShelves.find((s) => s.filterKind === 'recent-films');
+  assert.deepEqual(
+    holidayShelf?.entries.map((e) => e.item.id),
+    ['xmas-2']
+  );
+  assert.deepEqual(
+    recentFilms?.entries.map((e) => e.item.id).sort(),
+    ['xmas-1', 'xmas-2']
+  );
+
+  // 2) Exclude all holiday movies: hidden for non-admin, retained empty for admin restore
+  const allExcludedNonAdmin = buildLibraryShelves(
+    [christmasFilm1, christmasFilm2],
+    {},
+    holidayNowMs,
+    { 'seasonal::temps-des-fetes': ['xmas-1', 'xmas-2'] },
+    false
+  );
+  assert.equal(
+    allExcludedNonAdmin.some((s) => s.id === 'seasonal::temps-des-fetes'),
+    false
+  );
+
+  const allExcludedAdmin = buildLibraryShelves(
+    [christmasFilm1, christmasFilm2],
+    {},
+    holidayNowMs,
+    { 'seasonal::temps-des-fetes': ['xmas-1', 'xmas-2'] },
+    true
+  );
+  const adminHolidayShelf = allExcludedAdmin.find((s) => s.id === 'seasonal::temps-des-fetes');
+  assert.ok(adminHolidayShelf);
+  assert.equal(adminHolidayShelf?.entries.length, 0);
+});

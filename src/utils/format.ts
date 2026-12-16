@@ -78,6 +78,43 @@ export function formatSeasonEpisodeOnly(item: {
   return '';
 }
 
+export function formatPlayerSubtitle(item: {
+  title?: string;
+  subtitle?: string;
+  filename?: string;
+  seriesName?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  category?: string;
+  resolution?: string;
+}): string {
+  let episodeLabel = formatSeasonEpisodeOnly(item);
+  if (!episodeLabel && (item.category === 'Séries' || Boolean(item.seriesName?.trim()))) {
+    const fallbackMatch = /\bS(\d{1,3})[\s._-]*E(\d{1,4})\b/i.exec(
+      `${item.subtitle || ''} ${item.filename || ''} ${item.title || ''}`
+    );
+    if (fallbackMatch) {
+      episodeLabel = formatSeasonEpisodeOnly({
+        seasonNumber: Number(fallbackMatch[1]),
+        episodeNumber: Number(fallbackMatch[2]),
+      });
+    }
+  }
+  if (episodeLabel) {
+    const trimmedSeries = item.seriesName?.trim() || '';
+    const trimmedTitle = item.title?.trim() || '';
+    if (
+      trimmedSeries &&
+      trimmedTitle &&
+      !trimmedTitle.toLowerCase().includes(trimmedSeries.toLowerCase())
+    ) {
+      return `${trimmedSeries} · ${episodeLabel}`;
+    }
+    return episodeLabel;
+  }
+  return [item.category, item.resolution].filter(Boolean).join(' · ');
+}
+
 export function formatHistoryTimestamp(timestamp: number): string {
   if (!timestamp) return '';
   try {

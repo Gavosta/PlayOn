@@ -751,11 +751,12 @@ export function PlayOnWelcomeSplash({
                               }}
                               type="button"
                               role="listitem"
+                              data-tv-no-square-outline="true"
                               disabled={Boolean(enteringProfileId)}
                               onClick={() => handleProfileClick(profile)}
                               onKeyDown={(e) => handleBubbleKeyDown(e, idx)}
                               style={{ animationDelay: `${idx * 55}ms` }}
-                              className={`group relative flex flex-col items-center min-w-[78px] sm:min-w-[96px] focus:outline-none cursor-pointer disabled:cursor-default playon-splash-bubble-in transition-[transform,opacity] duration-200 ${
+                              className={`group relative flex flex-col items-center min-w-[78px] sm:min-w-[96px] focus:outline-none focus-visible:outline-none cursor-pointer disabled:cursor-default playon-splash-bubble-in transition-[transform,opacity] duration-200 ${
                                 enteringProfileId
                                   ? isEntering
                                     ? 'scale-[1.08] opacity-100'
@@ -779,8 +780,8 @@ export function PlayOnWelcomeSplash({
                                     isEntering
                                       ? 'ring-[3px] ring-[#FDE047]'
                                       : isLastActive
-                                        ? 'ring-2 ring-white/75 group-hover:ring-[#FB923C] group-focus-visible:ring-[#FB923C]'
-                                        : 'ring-2 ring-white/15 group-hover:ring-[#FB923C] group-focus-visible:ring-[#FB923C]'
+                                        ? 'ring-2 ring-white/75 group-hover:ring-[#FB923C] group-focus:ring-[#FB923C] group-focus-visible:ring-[#FB923C]'
+                                        : 'ring-2 ring-white/15 group-hover:ring-[#FB923C] group-focus:ring-[#FB923C] group-focus-visible:ring-[#FB923C]'
                                   }`}
                                   textClassName="font-display text-xl sm:text-2xl font-bold text-[#090B10]"
                                 />
@@ -794,7 +795,7 @@ export function PlayOnWelcomeSplash({
                                 )}
                               </span>
 
-                              <span className="mt-2.5 text-xs sm:text-sm font-semibold text-[#F4F5F7] group-hover:text-[#FDBA74] group-focus-visible:text-[#FDBA74] transition-colors max-w-[96px] sm:max-w-[116px] truncate">
+                              <span className="mt-2.5 text-xs sm:text-sm font-semibold text-[#F4F5F7] group-hover:text-[#FDBA74] group-focus:text-[#FDBA74] group-focus-visible:text-[#FDBA74] transition-colors max-w-[96px] sm:max-w-[116px] truncate">
                                 {usernameLabel}
                               </span>
 

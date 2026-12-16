@@ -26,6 +26,7 @@ import {
   Music2,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   Smartphone,
@@ -52,6 +53,7 @@ import type {
   NetworkStatus,
   PrivacyConfig,
   PublicUser,
+  SeasonalExclusionsMap,
   UpdateStatus,
   UserPlayerPreferences,
   WatchlistEntry,
@@ -129,6 +131,7 @@ import {
   getPrimaryShelfGenre,
   getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
+  isSeasonalThemeShelfId,
   isSeriesCatalogEntry,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   normalizeSeriesKey,
@@ -425,6 +428,8 @@ export default function App() {
   const [isLocked, setIsLocked] = useState(false);
 
   const [catalog, setCatalog] = useState<MediaItem[]>([]);
+  const [seasonalExclusions, setSeasonalExclusions] = useState<SeasonalExclusionsMap>({});
+  const [expandedAdminExcludedShelf, setExpandedAdminExcludedShelf] = useState(false);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState('');
 
@@ -907,6 +912,7 @@ export default function App() {
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
     if (authState.requireAuthForMedia && !activeTok && !authState.user) {
       setCatalog([]);
+      setSeasonalExclusions({});
       return [];
     }
     if (inFlightCatalogRefreshRef.current) {
@@ -928,13 +934,20 @@ export default function App() {
         }
       }
       if (mediaRes.ok) {
-        const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
+        const mediaJson = (await mediaRes.json()) as {
+          items: MediaItem[];
+          seasonalExclusions?: SeasonalExclusionsMap;
+        };
         setCatalog(mediaJson.items || []);
+        if (mediaJson.seasonalExclusions && typeof mediaJson.seasonalExclusions === 'object') {
+          setSeasonalExclusions(mediaJson.seasonalExclusions);
+        }
         setCatalogError('');
         return mediaJson.items || [];
       }
       if (mediaRes.status === 401) {
         setCatalog([]);
+        setSeasonalExclusions({});
       }
       return [];
     })().finally(() => {
@@ -1073,6 +1086,7 @@ export default function App() {
 
       if (isBlockedForUserData) {
         setCatalog([]);
+        setSeasonalExclusions({});
         setFamilyProfiles([]);
         setActiveProfileIdState('default');
         setProgressMap({});
@@ -1110,7 +1124,10 @@ export default function App() {
 
       const [mediaJson, famJson] = await Promise.all([
         mediaRes.ok
-          ? (mediaRes.json().catch(() => null) as Promise<{ items: MediaItem[] } | null>)
+          ? (mediaRes.json().catch(() => null) as Promise<{
+              items: MediaItem[];
+              seasonalExclusions?: SeasonalExclusionsMap;
+            } | null>)
           : Promise.resolve(null),
         famRes.ok
           ? (famRes.json().catch(() => null) as Promise<{ profiles: FamilyProfile[] } | null>)
@@ -1190,8 +1207,10 @@ export default function App() {
       // Commit catalog, profile, progress, watchlist, favorites, and loading state in ONE batch
       if (mediaRes.ok) {
         setCatalog(loadedItems);
+        setSeasonalExclusions(mediaJson?.seasonalExclusions || {});
       } else if (mediaRes.status === 401) {
         setCatalog([]);
+        setSeasonalExclusions({});
       } else {
         setCatalogError('Impossible de charger la bibliothèque locale.');
       }
@@ -2099,6 +2118,57 @@ export default function App() {
     }
   };
 
+  const handleToggleSeasonalExclusion = useCallback(
+    async (themeId: string, mediaId: string, excluded: boolean) => {
+      if (!isAdmin || !isSeasonalThemeShelfId(themeId) || !mediaId) return;
+      let previousMap: SeasonalExclusionsMap = {};
+      setSeasonalExclusions((prev) => {
+        previousMap = prev;
+        const next = { ...prev };
+        const set = new Set(next[themeId] || []);
+        if (excluded) {
+          set.add(mediaId);
+        } else {
+          set.delete(mediaId);
+        }
+        if (set.size > 0) {
+          next[themeId] = Array.from(set);
+        } else {
+          delete next[themeId];
+        }
+        return next;
+      });
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const res = await fetch('/api/admin/seasonal-exclusions', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ themeId, mediaId, excluded }),
+        });
+        if (res.status === 401) {
+          setSeasonalExclusions(previousMap);
+          setIsLocked(true);
+          setAuthModalOpen(true);
+          return;
+        }
+        if (!res.ok) {
+          setSeasonalExclusions(previousMap);
+          return;
+        }
+        const data = (await res.json().catch(() => null)) as {
+          seasonalExclusions?: SeasonalExclusionsMap;
+        } | null;
+        if (data?.seasonalExclusions && typeof data.seasonalExclusions === 'object') {
+          setSeasonalExclusions(data.seasonalExclusions);
+        }
+      } catch {
+        setSeasonalExclusions(previousMap);
+      }
+    },
+    [authToken, isAdmin]
+  );
+
   const handleUnlockWithPin = async (pin: string): Promise<boolean> => {
     try {
       const res = await fetch('/api/auth/verify', {
@@ -2333,10 +2403,19 @@ export default function App() {
     });
   }, [allSearchableMedia, hasSearchQuery, isAdmin]);
 
-  const selectedShelfItemIdSet = useMemo(
-    () => (selectedShelf?.itemIds ? new Set(selectedShelf.itemIds) : null),
-    [selectedShelf]
-  );
+  const selectedShelfExcludedIdSet = useMemo(() => {
+    if (!selectedShelf || !isSeasonalThemeShelfId(selectedShelf.id)) return null;
+    const ids = seasonalExclusions[selectedShelf.id];
+    return ids && ids.length > 0 ? new Set(ids) : null;
+  }, [seasonalExclusions, selectedShelf]);
+
+  const selectedShelfItemIdSet = useMemo(() => {
+    if (!selectedShelf?.itemIds) return null;
+    if (!selectedShelfExcludedIdSet || selectedShelfExcludedIdSet.size === 0) {
+      return new Set(selectedShelf.itemIds);
+    }
+    return new Set(selectedShelf.itemIds.filter((id) => !selectedShelfExcludedIdSet.has(id)));
+  }, [selectedShelf, selectedShelfExcludedIdSet]);
 
   const filteredCatalog = useMemo(() => {
     if (!isFilteredViewActive) return [];
@@ -2688,6 +2767,8 @@ export default function App() {
               activeProfile={activeProfile}
               authToken={authToken}
               isAdmin={isAdmin}
+              seasonalExclusions={seasonalExclusions}
+              onToggleSeasonalExclusion={handleToggleSeasonalExclusion}
               canChangeTranscode={clientPermissions.canChangeTranscode}
               playerPreferences={playerPreferences}
               onUpdatePlayerPreferences={(patch) => {
@@ -3473,6 +3554,54 @@ export default function App() {
                             </div>
                           </div>
 
+                          {isAdmin &&
+                            selectedShelf &&
+                            isSeasonalThemeShelfId(selectedShelf.id) &&
+                            (seasonalExclusions[selectedShelf.id]?.length || 0) > 0 && (
+                              <div className="space-y-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedAdminExcludedShelf((prev) => !prev)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#11151E] px-2.5 py-1.5 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>
+                                    Retirés du thème ({seasonalExclusions[selectedShelf.id]?.length || 0})
+                                  </span>
+                                </button>
+                                {expandedAdminExcludedShelf && (
+                                  <div className="rounded-xl border border-white/15 bg-[#11151E] p-3 space-y-2">
+                                    <p className="text-xs text-[#9AA3B2]">
+                                      Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
+                                    </p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {(seasonalExclusions[selectedShelf.id] || [])
+                                        .map((id) => catalog.find((m) => m.id === id))
+                                        .filter((m): m is MediaItem => Boolean(m))
+                                        .map((exItem) => (
+                                          <button
+                                            key={`shelf-restore-${selectedShelf.id}-${exItem.id}`}
+                                            type="button"
+                                            onClick={() =>
+                                              void handleToggleSeasonalExclusion(
+                                                selectedShelf.id,
+                                                exItem.id,
+                                                false
+                                              )
+                                            }
+                                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171C28] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] cursor-pointer"
+                                            title={`Remettre ${exItem.title} dans ${selectedShelf.title}`}
+                                          >
+                                            <RotateCcw className="w-3 h-3 shrink-0" />
+                                            <span>{exItem.title}</span>
+                                          </button>
+                                        ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
                           {isAdmin && !isSeriesLibraryView && provenanceOptions.length > 1 && (
                             <div className="flex flex-wrap items-center gap-2">
                               <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar">
@@ -3603,6 +3732,18 @@ export default function App() {
                                         onToggleWatchedItem={handleToggleWatched}
                                         onToggleWatchlistItem={handleToggleWatchlist}
                                         onToggleFavoriteItem={handleToggleFavorite}
+                                        onExcludeFromTheme={
+                                          isAdmin &&
+                                          selectedShelf &&
+                                          isSeasonalThemeShelfId(selectedShelf.id)
+                                            ? (targetItem) =>
+                                                void handleToggleSeasonalExclusion(
+                                                  selectedShelf.id,
+                                                  targetItem.id,
+                                                  true
+                                                )
+                                            : undefined
+                                        }
                                       />
 
                                       {!isGroupedSeries && (isAdmin || inVault || effectiveAllowOffline) && (
@@ -3706,6 +3847,9 @@ export default function App() {
                           onToggleWatchlist={handleToggleWatchlist}
                           onToggleFavorite={handleToggleFavorite}
                           activeProfileName={activeProfile?.name}
+                          isAdmin={isAdmin}
+                          seasonalExclusions={seasonalExclusions}
+                          onToggleSeasonalExclusion={handleToggleSeasonalExclusion}
                           shuffleSeed={libraryShuffleSeed}
                           onReshuffleFeatured={handleReshuffleFeatured}
                           onPlay={handlePlayFromShelf}

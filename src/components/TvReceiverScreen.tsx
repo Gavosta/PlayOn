@@ -44,6 +44,7 @@ import type {
   FavoriteEntry,
   MediaCategory,
   MediaItem,
+  SeasonalExclusionsMap,
   TranscodeQuality,
   TranscodeSettings,
   UpdateStatus,
@@ -58,6 +59,7 @@ import {
   formatAudioTrackButtonLabel,
   formatAudioTrackOptionText,
   formatDuration,
+  formatPlayerSubtitle,
   formatPlayerTime,
   formatSeasonEpisodeOnly,
   formatSeriesEpisodeLabel,
@@ -87,6 +89,7 @@ import {
   getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
+  isSeasonalThemeShelfId,
   isSeriesCatalogEntry,
   RECENT_SHELF_LIMIT,
   seededShuffleArray,
@@ -272,6 +275,8 @@ interface TvReceiverScreenProps {
   activeProfile?: FamilyProfile | null;
   authToken?: string | null;
   isAdmin?: boolean;
+  seasonalExclusions?: SeasonalExclusionsMap;
+  onToggleSeasonalExclusion?: (themeId: string, mediaId: string, excluded: boolean) => void;
   canChangeTranscode?: boolean;
   playerPreferences?: UserPlayerPreferences | null;
   onUpdatePlayerPreferences?: (patch: Partial<UserPlayerPreferences>) => void;
@@ -314,6 +319,9 @@ export function TvReceiverScreen({
   activeProfileId = 'default',
   activeProfile = null,
   authToken = null,
+  isAdmin = false,
+  seasonalExclusions = {},
+  onToggleSeasonalExclusion,
   canChangeTranscode = true,
   playerPreferences = null,
   onUpdatePlayerPreferences,
@@ -341,6 +349,7 @@ export function TvReceiverScreen({
   const [tvViewMode, setTvViewMode] = useState<'library' | 'categories'>('library');
   const [tvSelectedCategory, setTvSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
   const [tvSelectedShelf, setTvSelectedShelf] = useState<LibraryShelf | null>(null);
+  const [tvExpandedExcludedShelfId, setTvExpandedExcludedShelfId] = useState<string | null>(null);
   const [categoryVisibleLimits, setCategoryVisibleLimits] = useState<Record<string, number>>({});
   const getCategoryLimit = (key: string) => categoryVisibleLimits[key] ?? TV_CATEGORY_PAGE_SIZE;
   const expandCategoryLimit = (key: string, nextLimit: number) =>
@@ -2097,8 +2106,8 @@ export function TvReceiverScreen({
   }, [catalog, progressMap, activeTvShuffleSeed]);
 
   const tvRawLibraryShelves = useMemo(
-    () => buildLibraryShelves(catalog, progressMap),
-    [catalog, progressMap]
+    () => buildLibraryShelves(catalog, progressMap, undefined, seasonalExclusions, isAdmin),
+    [catalog, isAdmin, progressMap, seasonalExclusions]
   );
 
   const tvLibraryShelves = useMemo(
@@ -2881,7 +2890,7 @@ export function TvReceiverScreen({
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-semibold truncate">{localMedia.title}</h1>
               <p className="text-xs text-[#9AA3B2] truncate">
-                {localMedia.category} · {localMedia.resolution}
+                {formatPlayerSubtitle(localMedia)}
               </p>
             </div>
           </div>
@@ -3013,15 +3022,6 @@ export function TvReceiverScreen({
                 {safeMode ? ' · Compatible' : ''}
               </span>
             </button>
-
-            {session && /^\d{6}$/.test(session.code || '') && (
-              <div className="text-right">
-                <p className="text-xs text-[#9AA3B2]">Code TV</p>
-                <p className="text-lg font-mono tabular-nums playon-text-gradient">
-                  {session.code}
-                </p>
-              </div>
-            )}
           </div>
         </div>
 
@@ -3705,22 +3705,6 @@ export function TvReceiverScreen({
               </button>
             )}
 
-            <div className="px-5 py-3 rounded-2xl bg-[#11151E] border border-white/10">
-              <div className="flex items-center gap-2 text-xs text-[#9AA3B2]">
-                <Tv className="w-3.5 h-3.5 text-[#FB923C]" />
-                <span>
-                  {connected
-                    ? 'Récepteur prêt · Code d’appairage'
-                    : 'Connexion au serveur local...'}
-                </span>
-              </div>
-              <p className="text-2xl font-mono font-semibold tabular-nums tracking-widest playon-text-gradient mt-1">
-                {session && /^\d{6}$/.test(session.code || '')
-                  ? `${session.code.slice(0, 3)} ${session.code.slice(3)}`
-                  : '------'}
-              </p>
-            </div>
-
             {onOpenUpdates && (() => {
               const tvClientVer = getInstalledClientAppInfo({ appMode: 'tv' }).installedClientVersion;
               const tvHasUpdate = tvClientVer
@@ -3754,9 +3738,10 @@ export function TvReceiverScreen({
             {onSwitchProfile && (
               <button
                 type="button"
+                data-tv-no-square-outline="true"
                 onClick={onSwitchProfile}
                 title="Changer de profil utilisateur"
-                className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 focus-visible:outline-none focus-visible:border-white/30 cursor-pointer"
+                className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 focus:outline-none focus-visible:outline-none focus:border-white/30 focus-visible:border-white/30 cursor-pointer"
               >
                 <ProfileAvatar
                   name={activeProfile?.name}
@@ -4245,29 +4230,6 @@ export function TvReceiverScreen({
           </section>
         ) : (
           <div className="space-y-8 sm:space-y-10">
-            {/* TV library view */}
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setTvViewMode('library');
-                  setTvSelectedShelf(null);
-                }}
-                className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
-                  tvViewMode === 'library'
-                    ? 'playon-btn-primary'
-                    : 'bg-[#171C28] border border-white/10 text-[#D1D5DB] hover:border-[#FB923C]/50'
-                }`}
-              >
-                <Film className="w-4 h-4" />
-                <span>Bibliothèque</span>
-              </button>
-            </div>
-
-            <p className="text-sm text-[#9AA3B2]">
-              Sélectionnez une jaquette pour lancer un film. Pour une série, sélectionnez sa jaquette pour choisir une saison ou un épisode.
-            </p>
-
             {tvViewMode === 'categories' ? (
               <div className="space-y-8">
                 <div className="flex flex-wrap items-center gap-2">
@@ -4385,6 +4347,20 @@ export function TvReceiverScreen({
                   ))}
               </div>
             ) : activeTvSelectedShelf ? (
+              (() => {
+                const canManageActiveTheme = Boolean(
+                  isAdmin &&
+                    onToggleSeasonalExclusion &&
+                    isSeasonalThemeShelfId(activeTvSelectedShelf.id)
+                );
+                const activeShelfExcludedItems = canManageActiveTheme
+                  ? (seasonalExclusions[activeTvSelectedShelf.id] || [])
+                      .map((id) => catalogById.get(id))
+                      .filter((m): m is MediaItem => Boolean(m))
+                  : [];
+                const isActiveExcludedOpen =
+                  tvExpandedExcludedShelfId === activeTvSelectedShelf.id;
+                return (
               <div className="space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <button
@@ -4395,15 +4371,60 @@ export function TvReceiverScreen({
                     <ArrowLeft className="w-4 h-4" />
                     <span>Retour à la bibliothèque</span>
                   </button>
-                  <div className="flex items-baseline gap-2.5">
-                    <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#F4F5F7]">
-                      {activeTvSelectedShelf.title}
-                    </h2>
-                    <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                      {activeTvSelectedShelf.entries.length}
-                    </span>
+                  <div className="flex items-center flex-wrap gap-3">
+                    {canManageActiveTheme && activeShelfExcludedItems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTvExpandedExcludedShelfId((prev) =>
+                            prev === activeTvSelectedShelf.id ? null : activeTvSelectedShelf.id
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#171C28] px-3 py-2 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Retirés du thème ({activeShelfExcludedItems.length})</span>
+                      </button>
+                    )}
+                    <div className="flex items-baseline gap-2.5">
+                      <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#F4F5F7]">
+                        {activeTvSelectedShelf.title}
+                      </h2>
+                      <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
+                        {activeTvSelectedShelf.entries.length}
+                      </span>
+                    </div>
                   </div>
                 </div>
+
+                {canManageActiveTheme &&
+                  isActiveExcludedOpen &&
+                  activeShelfExcludedItems.length > 0 && (
+                    <div className="rounded-xl border border-white/15 bg-[#121622] p-3.5 space-y-2">
+                      <p className="text-xs text-[#9AA3B2]">
+                        Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {activeShelfExcludedItems.map((exItem) => (
+                          <button
+                            key={`tv-restore-full-${activeTvSelectedShelf.id}-${exItem.id}`}
+                            type="button"
+                            onClick={() =>
+                              onToggleSeasonalExclusion?.(
+                                activeTvSelectedShelf.id,
+                                exItem.id,
+                                false
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#1B2130] px-3 py-1.5 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                            <span>{exItem.title}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
                   {activeTvSelectedShelf.entries.map((entry, idx) => {
@@ -4457,11 +4478,23 @@ export function TvReceiverScreen({
                         onToggleWatchedItem={onToggleWatched}
                         onToggleWatchlistItem={onToggleWatchlist}
                         onToggleFavoriteItem={onToggleFavorite}
+                        onExcludeFromTheme={
+                          canManageActiveTheme
+                            ? (targetItem) =>
+                                onToggleSeasonalExclusion?.(
+                                  activeTvSelectedShelf.id,
+                                  targetItem.id,
+                                  true
+                                )
+                            : undefined
+                        }
                       />
                     );
                   })}
                 </div>
               </div>
+                );
+              })()
             ) : (
               <div className="space-y-7 sm:space-y-10">
                 {/* Continuer à écouter */}
@@ -4669,15 +4702,70 @@ export function TvReceiverScreen({
                         : shelf.filterKind === 'halloween'
                           ? 'halloween'
                           : 'holiday';
+                  const canManageTheme = Boolean(
+                    isAdmin && onToggleSeasonalExclusion && isSeasonalThemeShelfId(shelf.id)
+                  );
+                  const excludedItems = canManageTheme
+                    ? (seasonalExclusions[shelf.id] || [])
+                        .map((id) => catalogById.get(id))
+                        .filter((m): m is MediaItem => Boolean(m))
+                    : [];
+                  const isExcludedOpen = tvExpandedExcludedShelfId === shelf.id;
+                  const adminSlot =
+                    canManageTheme && excludedItems.length > 0 ? (
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTvExpandedExcludedShelfId((prev) =>
+                              prev === shelf.id ? null : shelf.id
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#090B10]/80 px-2.5 py-1 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Retirés du thème ({excludedItems.length})</span>
+                        </button>
+                        {isExcludedOpen && (
+                          <div className="rounded-xl border border-white/15 bg-[#090B10]/90 p-2.5 space-y-2">
+                            <p className="text-[11px] text-[#9AA3B2]">
+                              Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {excludedItems.map((exItem) => (
+                                <button
+                                  key={`tv-restore-${shelf.id}-${exItem.id}`}
+                                  type="button"
+                                  onClick={() =>
+                                    onToggleSeasonalExclusion?.(shelf.id, exItem.id, false)
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#151A26] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                                  title={`Remettre ${exItem.title} dans ${shelf.title}`}
+                                >
+                                  <RotateCcw className="w-3 h-3 shrink-0" />
+                                  <span className="truncate max-w-[180px]">{exItem.title}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : undefined;
                   return (
                     <SeasonalShelfSection
                       key={`tv-shelf-${shelf.id}`}
                       kind={seasonalKind}
                       title={shelf.title}
                       variant="tv"
+                      adminSlot={adminSlot}
                       actionLabel="Tout voir"
                       onAction={() => setTvSelectedShelf(shelf)}
                     >
+                      {shelf.entries.length === 0 ? (
+                        <p className="py-3 text-xs text-[#9AA3B2]">
+                          Tous les titres de ce dossier thème ont été masqués par un administrateur.
+                        </p>
+                      ) : (
                       <ProgressiveShelfRow
                         items={shelf.entries.slice(0, 160)}
                         label={shelf.title}
@@ -4707,10 +4795,17 @@ export function TvReceiverScreen({
                               onToggleWatchedItem={onToggleWatched}
                               onToggleWatchlistItem={onToggleWatchlist}
                               onToggleFavoriteItem={onToggleFavorite}
+                              onExcludeFromTheme={
+                                canManageTheme
+                                  ? (targetItem) =>
+                                      onToggleSeasonalExclusion?.(shelf.id, targetItem.id, true)
+                                  : undefined
+                              }
                             />
                           );
                         }}
                       />
+                      )}
                     </SeasonalShelfSection>
                   );
                 })}

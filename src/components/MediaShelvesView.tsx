@@ -12,6 +12,7 @@ import {
   BellRing,
   Play,
   Plus,
+  RotateCcw,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import type {
   MediaCategory,
   LibraryNotification,
   MediaItem,
+  SeasonalExclusionsMap,
   WatchlistEntry,
   WatchProgressEntry,
 } from '../types/media';
@@ -49,6 +51,7 @@ import {
   buildLibraryShelves,
   getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
+  isSeasonalThemeShelfId,
   isSeriesCatalogEntry,
   RECENT_SHELF_LIMIT,
   seededShuffleArray,
@@ -70,6 +73,8 @@ interface MediaShelvesViewProps {
   favorites?: FavoriteEntry[];
   activeProfileName?: string;
   isAdmin?: boolean;
+  seasonalExclusions?: SeasonalExclusionsMap;
+  onToggleSeasonalExclusion?: (themeId: string, mediaId: string, excluded: boolean) => void;
   shuffleSeed?: number;
   onReshuffleFeatured?: () => void;
   collections?: MediaCollectionGroup[];
@@ -352,6 +357,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   isFollowing = false,
   onToggleFollow,
   onToggleFollowItem,
+  onExcludeFromTheme,
 }: {
   item: MediaItem;
   inVault: boolean;
@@ -378,6 +384,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   isFollowing?: boolean;
   onToggleFollow?: () => void;
   onToggleFollowItem?: (item: MediaItem) => void;
+  onExcludeFromTheme?: (item: MediaItem) => void;
 }) {
   const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
   const isSeasonSpotlight = Boolean(seasonSpotlight);
@@ -386,6 +393,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   const hasWatchedAction = !tvNavigation && Boolean(onToggleWatched || onToggleWatchedItem);
   const hasFavoriteAction = !tvNavigation && Boolean(onToggleFavorite || onToggleFavoriteItem);
   const hasFollowAction = !tvNavigation && Boolean(onToggleFollow || onToggleFollowItem);
+  const hasExcludeFromThemeAction = Boolean(onExcludeFromTheme);
   const effectiveDur = item.durationSec || durationSec || 0;
   const episodeLabel = isGroupedSeries || isSeasonSpotlight ? '' : formatSeriesEpisodeLabel(item);
   const rawCoverUrl = item.posterUrl || item.backdropUrl || '';
@@ -589,6 +597,25 @@ export const MediaPosterCard = memo(function MediaPosterCard({
           </button>
         )}
 
+        {/* Admin uniquement : retirer ce film de l'affichage du dossier thème sans supprimer le fichier source */}
+        {hasExcludeFromThemeAction && (
+          <button
+            type="button"
+            data-tv-card-action="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExcludeFromTheme?.(item);
+            }}
+            aria-label={`Retirer ${displayTitle} du dossier thème`}
+            title="Retirer du dossier thème (conserve le fichier source)"
+            className={`absolute top-1.5 ${
+              hasWatchlistAction ? 'left-10' : 'left-1.5'
+            } z-20 w-7 h-7 rounded-md flex items-center justify-center backdrop-blur-md border transition-all opacity-90 sm:opacity-0 sm:group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#EF4444] hover:bg-[#EF4444]/90 hover:text-white cursor-pointer`}
+          >
+            <X className="w-4 h-4 stroke-[2.5]" />
+          </button>
+        )}
+
         {/* Top-right corner: Vert visible si Vu, sinon caché jusqu'au survol du cover */}
         {hasWatchedAction ? (
           <button
@@ -742,6 +769,9 @@ export const MediaShelvesView = memo(function MediaShelvesView({
   watchlist = [],
   favorites = [],
   activeProfileName,
+  isAdmin = false,
+  seasonalExclusions = {},
+  onToggleSeasonalExclusion,
   shuffleSeed = 1,
   onPlay,
   onOpenDetail,
@@ -762,6 +792,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
   onNotificationAction,
   onDismissNotificationBanner,
 }: MediaShelvesViewProps) {
+  const [expandedExcludedShelfId, setExpandedExcludedShelfId] = useState<string | null>(null);
   const seriesWatchLookup = useMemo(
     () => buildSeriesWatchLookup(catalog, progressMap),
     [catalog, progressMap]
@@ -855,8 +886,8 @@ export const MediaShelvesView = memo(function MediaShelvesView({
   const favoriteShelfItems = resolveShelfEntries.favoriteItems;
 
   const libraryShelves = useMemo(
-    () => buildLibraryShelves(catalog, progressMap),
-    [catalog, progressMap]
+    () => buildLibraryShelves(catalog, progressMap, undefined, seasonalExclusions, isAdmin),
+    [catalog, isAdmin, progressMap, seasonalExclusions]
   );
   const shuffledLibraryShelves = useMemo(
     () =>
@@ -1430,14 +1461,67 @@ export const MediaShelvesView = memo(function MediaShelvesView({
               : isHalloweenShelf
                 ? 'halloween'
                 : 'holiday';
+          const canManageTheme = Boolean(
+            isAdmin && onToggleSeasonalExclusion && isSeasonalThemeShelfId(shelf.id)
+          );
+          const excludedItems = canManageTheme
+            ? (seasonalExclusions[shelf.id] || [])
+                .map((id) => catalogById.get(id))
+                .filter((m): m is MediaItem => Boolean(m))
+            : [];
+          const isExcludedOpen = expandedExcludedShelfId === shelf.id;
+          const adminSlot =
+            canManageTheme && excludedItems.length > 0 ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedExcludedShelfId((prev) => (prev === shelf.id ? null : shelf.id))
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#090B10]/80 px-2.5 py-1 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    Retirés du thème ({excludedItems.length})
+                  </span>
+                </button>
+                {isExcludedOpen && (
+                  <div className="rounded-xl border border-white/15 bg-[#090B10]/90 p-2.5 space-y-2">
+                    <p className="text-[11px] text-[#9AA3B2]">
+                      Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {excludedItems.map((exItem) => (
+                        <button
+                          key={`restore-${shelf.id}-${exItem.id}`}
+                          type="button"
+                          onClick={() => onToggleSeasonalExclusion?.(shelf.id, exItem.id, false)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#151A26] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] cursor-pointer"
+                          title={`Remettre ${exItem.title} dans ${shelf.title}`}
+                        >
+                          <RotateCcw className="w-3 h-3 shrink-0" />
+                          <span className="truncate max-w-[180px]">{exItem.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : undefined;
           return (
             <SeasonalShelfSection
               key={shelf.id}
               kind={seasonalKind}
               title={shelf.title}
               variant="web"
+              adminSlot={adminSlot}
               onAction={() => (onOpenShelf ? onOpenShelf(shelf) : onOpenCategory(shelf.category))}
             >
+              {shelf.entries.length === 0 ? (
+                <p className="py-3 text-xs text-[#9AA3B2]">
+                  Tous les titres de ce dossier thème ont été masqués par un administrateur.
+                </p>
+              ) : (
               <ProgressiveShelfRow
                 items={shelf.entries.slice(0, MAX_SEASONAL_SHELF_CARDS)}
                 label={shelf.title}
@@ -1467,10 +1551,16 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                       onToggleWatchedItem={onToggleWatched}
                       onToggleWatchlistItem={onToggleWatchlist}
                       onToggleFavoriteItem={onToggleFavorite}
+                      onExcludeFromTheme={
+                        canManageTheme
+                          ? (targetItem) => onToggleSeasonalExclusion?.(shelf.id, targetItem.id, true)
+                          : undefined
+                      }
                     />
                   );
                 }}
               />
+              )}
             </SeasonalShelfSection>
           );
         }

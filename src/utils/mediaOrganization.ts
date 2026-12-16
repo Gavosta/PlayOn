@@ -2481,10 +2481,29 @@ function normalizeCoverArtDedupKey(rawUrl?: string | null): string {
   }
 }
 
+export const SEASONAL_THEME_SHELF_IDS = [
+  'seasonal::jour-du-souvenir',
+  'seasonal::halloween',
+  'seasonal::saint-valentin',
+  'seasonal::temps-des-fetes',
+] as const;
+
+export type SeasonalThemeShelfIdValue = (typeof SEASONAL_THEME_SHELF_IDS)[number];
+
+export function isSeasonalThemeShelfId(
+  shelfId?: string | null
+): shelfId is SeasonalThemeShelfIdValue {
+  return Boolean(
+    shelfId && (SEASONAL_THEME_SHELF_IDS as readonly string[]).includes(shelfId)
+  );
+}
+
 export function buildLibraryShelves(
   catalog: MediaItem[],
   progressMap: Record<string, { positionSec?: number; updatedAt?: number }> = {},
-  referenceNowMs = Date.now()
+  referenceNowMs = Date.now(),
+  seasonalExclusions: Record<string, string[]> = {},
+  includeEmptyExcludedSeasonal = false
 ): LibraryShelf[] {
   const currentYear = new Date(referenceNowMs).getUTCFullYear();
   const topRecentShelves: LibraryShelf[] = [];
@@ -2496,11 +2515,17 @@ export function buildLibraryShelves(
   let hasSeasonalValentineShelf = false;
   let hasSeasonalHalloweenShelf = false;
 
+  const excludedRemembranceIds = new Set(seasonalExclusions['seasonal::jour-du-souvenir'] || []);
+  const excludedHalloweenIds = new Set(seasonalExclusions['seasonal::halloween'] || []);
+  const excludedValentineIds = new Set(seasonalExclusions['seasonal::saint-valentin'] || []);
+  const excludedHolidayIds = new Set(seasonalExclusions['seasonal::temps-des-fetes'] || []);
+
   // 0a. Seasonal "Jour du Souvenir" folder: visible ONLY from November 1 to November 14 every year,
   //     strictly hidden starting November 15, containing only true-story war movies.
   if (remembranceSeasonActive) {
     const remembranceEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
     for (const item of catalog) {
+      if (excludedRemembranceIds.has(item.id)) continue;
       if (!isRemembranceWarTrueStoryMovie(item)) continue;
       const exactMs = getExactAddedTimestampMs(item);
       remembranceEntries.push({
@@ -2510,7 +2535,10 @@ export function buildLibraryShelves(
         sortYear: getEffectiveShelfSortYear(item, currentYear),
       });
     }
-    if (remembranceEntries.length > 0) {
+    if (
+      remembranceEntries.length > 0 ||
+      (includeEmptyExcludedSeasonal && excludedRemembranceIds.size > 0)
+    ) {
       remembranceEntries.sort((a, b) =>
         compareByCurrentYearDescendingThenRecent(
           a.sortYear,
@@ -2532,7 +2560,10 @@ export function buildLibraryShelves(
         filterKind: 'remembrance',
         itemIds: cleanRemembranceEntries.map((entry) => entry.item.id),
         entries: cleanRemembranceEntries,
-        latestAddedAtMs: Math.max(...cleanRemembranceEntries.map((entry) => entry.addedAtMs)),
+        latestAddedAtMs:
+          cleanRemembranceEntries.length > 0
+            ? Math.max(...cleanRemembranceEntries.map((entry) => entry.addedAtMs))
+            : referenceNowMs,
       });
     }
   }
@@ -2542,6 +2573,7 @@ export function buildLibraryShelves(
   if (halloweenSeasonActive) {
     const halloweenEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
     for (const item of catalog) {
+      if (excludedHalloweenIds.has(item.id)) continue;
       if (!isHalloweenHorrorMovie(item)) continue;
       const exactMs = getExactAddedTimestampMs(item);
       halloweenEntries.push({
@@ -2551,7 +2583,10 @@ export function buildLibraryShelves(
         sortYear: getEffectiveShelfSortYear(item, currentYear),
       });
     }
-    if (halloweenEntries.length > 0) {
+    if (
+      halloweenEntries.length > 0 ||
+      (includeEmptyExcludedSeasonal && excludedHalloweenIds.size > 0)
+    ) {
       halloweenEntries.sort((a, b) =>
         compareByCurrentYearDescendingThenRecent(
           a.sortYear,
@@ -2565,7 +2600,7 @@ export function buildLibraryShelves(
       const cleanHalloweenEntries: LibraryShelfEntry[] = halloweenEntries.map(
         ({ sortYear: _sortYear, ...entry }) => entry
       );
-      hasSeasonalHalloweenShelf = true;
+      hasSeasonalHalloweenShelf = cleanHalloweenEntries.length > 0;
       topRecentShelves.push({
         id: 'seasonal::halloween',
         title: 'Halloween',
@@ -2574,7 +2609,10 @@ export function buildLibraryShelves(
         filterKind: 'halloween',
         itemIds: cleanHalloweenEntries.map((entry) => entry.item.id),
         entries: cleanHalloweenEntries,
-        latestAddedAtMs: Math.max(...cleanHalloweenEntries.map((entry) => entry.addedAtMs)),
+        latestAddedAtMs:
+          cleanHalloweenEntries.length > 0
+            ? Math.max(...cleanHalloweenEntries.map((entry) => entry.addedAtMs))
+            : referenceNowMs,
       });
     }
   }
@@ -2584,6 +2622,7 @@ export function buildLibraryShelves(
   if (valentineSeasonActive) {
     const valentineEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
     for (const item of catalog) {
+      if (excludedValentineIds.has(item.id)) continue;
       if (!isValentineLoveMovie(item)) continue;
       const exactMs = getExactAddedTimestampMs(item);
       valentineEntries.push({
@@ -2593,7 +2632,10 @@ export function buildLibraryShelves(
         sortYear: getEffectiveShelfSortYear(item, currentYear),
       });
     }
-    if (valentineEntries.length > 0) {
+    if (
+      valentineEntries.length > 0 ||
+      (includeEmptyExcludedSeasonal && excludedValentineIds.size > 0)
+    ) {
       valentineEntries.sort((a, b) =>
         compareByCurrentYearDescendingThenRecent(
           a.sortYear,
@@ -2607,7 +2649,7 @@ export function buildLibraryShelves(
       const cleanValentineEntries: LibraryShelfEntry[] = valentineEntries.map(
         ({ sortYear: _sortYear, ...entry }) => entry
       );
-      hasSeasonalValentineShelf = true;
+      hasSeasonalValentineShelf = cleanValentineEntries.length > 0;
       topRecentShelves.push({
         id: 'seasonal::saint-valentin',
         title: 'Saint-Valentin',
@@ -2616,7 +2658,10 @@ export function buildLibraryShelves(
         filterKind: 'valentine',
         itemIds: cleanValentineEntries.map((entry) => entry.item.id),
         entries: cleanValentineEntries,
-        latestAddedAtMs: Math.max(...cleanValentineEntries.map((entry) => entry.addedAtMs)),
+        latestAddedAtMs:
+          cleanValentineEntries.length > 0
+            ? Math.max(...cleanValentineEntries.map((entry) => entry.addedAtMs))
+            : referenceNowMs,
       });
     }
   }
@@ -2626,6 +2671,7 @@ export function buildLibraryShelves(
   if (holidaySeasonActive) {
     const holidayEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
     for (const item of catalog) {
+      if (excludedHolidayIds.has(item.id)) continue;
       if (!isHolidayChristmasMovie(item)) continue;
       const exactMs = getExactAddedTimestampMs(item);
       holidayEntries.push({
@@ -2635,7 +2681,10 @@ export function buildLibraryShelves(
         sortYear: getEffectiveShelfSortYear(item, currentYear),
       });
     }
-    if (holidayEntries.length > 0) {
+    if (
+      holidayEntries.length > 0 ||
+      (includeEmptyExcludedSeasonal && excludedHolidayIds.size > 0)
+    ) {
       holidayEntries.sort((a, b) =>
         compareByCurrentYearDescendingThenRecent(
           a.sortYear,
@@ -2649,7 +2698,7 @@ export function buildLibraryShelves(
       const cleanHolidayEntries: LibraryShelfEntry[] = holidayEntries.map(
         ({ sortYear: _sortYear, ...entry }) => entry
       );
-      hasSeasonalHolidayShelf = true;
+      hasSeasonalHolidayShelf = cleanHolidayEntries.length > 0;
       topRecentShelves.push({
         id: 'seasonal::temps-des-fetes',
         title: 'Temps des Fêtes',
@@ -2658,7 +2707,10 @@ export function buildLibraryShelves(
         filterKind: 'holiday',
         itemIds: cleanHolidayEntries.map((entry) => entry.item.id),
         entries: cleanHolidayEntries,
-        latestAddedAtMs: Math.max(...cleanHolidayEntries.map((entry) => entry.addedAtMs)),
+        latestAddedAtMs:
+          cleanHolidayEntries.length > 0
+            ? Math.max(...cleanHolidayEntries.map((entry) => entry.addedAtMs))
+            : referenceNowMs,
       });
     }
   }
