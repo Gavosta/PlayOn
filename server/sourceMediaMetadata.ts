@@ -30,6 +30,225 @@ export interface SourceMetadataUpdate {
   coverPath?: string;
 }
 
+const ALL_MEDIA_TAGS = new Set([
+  'title',
+  'subtitle',
+  'comment',
+  'genre',
+  'date',
+  'show',
+  'album',
+  'season_number',
+  'episode_id',
+  'artist',
+  'cast',
+]);
+
+const CONTAINER_SUPPORTED_TAGS: Record<string, Set<string>> = {
+  '.mkv': ALL_MEDIA_TAGS,
+  '.mka': ALL_MEDIA_TAGS,
+  '.webm': ALL_MEDIA_TAGS,
+  '.mp3': ALL_MEDIA_TAGS,
+  '.flac': ALL_MEDIA_TAGS,
+  '.ogg': ALL_MEDIA_TAGS,
+  '.opus': ALL_MEDIA_TAGS,
+  '.mp4': new Set([
+    'title',
+    'comment',
+    'genre',
+    'date',
+    'show',
+    'album',
+    'season_number',
+    'episode_id',
+    'artist',
+  ]),
+  '.m4v': new Set([
+    'title',
+    'comment',
+    'genre',
+    'date',
+    'show',
+    'album',
+    'season_number',
+    'episode_id',
+    'artist',
+  ]),
+  '.m4a': new Set([
+    'title',
+    'comment',
+    'genre',
+    'date',
+    'show',
+    'album',
+    'season_number',
+    'episode_id',
+    'artist',
+  ]),
+  '.m4b': new Set([
+    'title',
+    'comment',
+    'genre',
+    'date',
+    'show',
+    'album',
+    'season_number',
+    'episode_id',
+    'artist',
+  ]),
+  '.mov': new Set(['title', 'comment', 'genre', 'date', 'album', 'artist']),
+  '.avi': new Set(['title', 'comment', 'genre', 'date', 'artist']),
+  '.wmv': new Set(['title', 'comment', 'genre', 'date', 'album', 'artist']),
+  '.asf': new Set(['title', 'comment', 'genre', 'date', 'album', 'artist']),
+};
+
+export function filterTagsForContainer(
+  filePath: string,
+  tags: Record<string, string>
+): Record<string, string> {
+  const ext = path.extname(filePath).toLowerCase();
+  const allowed = CONTAINER_SUPPORTED_TAGS[ext];
+  if (!allowed) {
+    return {};
+  }
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(tags)) {
+    if (allowed.has(key.toLowerCase())) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
+}
+
+function sanitizeFilenameSegment(raw: string): string {
+  return raw
+    .replace(/\s*:\s*/g, ' - ')
+    .replace(/[<>"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[. ]+$/g, '')
+    .trim();
+}
+
+export interface SyncedSourceFilenameInput {
+  title: string;
+  year?: number;
+  seriesName?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  mediaKind?: 'video' | 'audio';
+}
+
+export function buildSyncedSourceFilename(
+  fields: SyncedSourceFilenameInput,
+  currentBasename: string,
+  fallbackExt = '.mp4'
+): string {
+  const rawExt = path.extname(currentBasename) || fallbackExt;
+  const ext = rawExt.startsWith('.') ? rawExt : `.${rawExt}`;
+  const currentStem = path.basename(currentBasename, path.extname(currentBasename));
+
+  const validYear =
+    typeof fields.year === 'number' &&
+    Number.isFinite(fields.year) &&
+    fields.year >= 1900 &&
+    fields.year <= 2100
+      ? Math.round(fields.year)
+      : undefined;
+
+  const stripTrailingYear = (value: string) =>
+    value
+      .replace(/\s*\(\s*(?:19\d{2}|20\d{2})\s*\)\s*$/g, '')
+      .replace(/[. ]+$/g, '')
+      .trim();
+
+  const rawTitle = sanitizeFilenameSegment(fields.title || '');
+  const safeTitle = stripTrailingYear(rawTitle) || stripTrailingYear(sanitizeFilenameSegment(currentStem)) || 'Media';
+  const safeSeries = fields.seriesName
+    ? stripTrailingYear(sanitizeFilenameSegment(fields.seriesName))
+    : '';
+
+  let stem = '';
+  const hasEpisodeNumbers =
+    (typeof fields.seasonNumber === 'number' && fields.seasonNumber > 0) ||
+    (typeof fields.episodeNumber === 'number' && fields.episodeNumber > 0);
+
+  if (hasEpisodeNumbers) {
+    const s = String(
+      typeof fields.seasonNumber === 'number' && fields.seasonNumber > 0
+        ? Math.round(fields.seasonNumber)
+        : 1
+    ).padStart(2, '0');
+    const e = String(
+      typeof fields.episodeNumber === 'number' && fields.episodeNumber > 0
+        ? Math.round(fields.episodeNumber)
+        : 1
+    ).padStart(2, '0');
+    const epCode = `S${s}E${e}`;
+    const hasDistinctEpTitle =
+      Boolean(safeTitle) &&
+      safeTitle.toLowerCase() !== epCode.toLowerCase() &&
+      (!safeSeries || safeTitle.toLowerCase() !== safeSeries.toLowerCase());
+    if (safeSeries) {
+      stem = hasDistinctEpTitle ? `${safeSeries} - ${epCode} - ${safeTitle}` : `${safeSeries} - ${epCode}`;
+    } else {
+      stem = hasDistinctEpTitle ? `${epCode} - ${safeTitle}` : epCode;
+    }
+    if (validYear) stem = `${stem} (${validYear})`;
+  } else if (fields.mediaKind === 'audio') {
+    const trackPrefixMatch = /^(\d{1,3})\s*[-–.]\s*/.exec(currentStem.trim());
+    const trackPrefix =
+      trackPrefixMatch && !/^\d{1,3}\s*[-–.]/.test(safeTitle) ? `${trackPrefixMatch[1]} - ` : '';
+    stem = `${trackPrefix}${safeTitle}${validYear ? ` (${validYear})` : ''}`;
+  } else {
+    stem = `${safeTitle}${validYear ? ` (${validYear})` : ''}`;
+  }
+
+  const maxStemLen = Math.max(16, 175 - ext.length);
+  if (stem.length > maxStemLen) {
+    if (validYear) {
+      const yearSuffix = ` (${validYear})`;
+      const baseLimit = Math.max(8, maxStemLen - yearSuffix.length);
+      stem = `${stem.slice(0, baseLimit).replace(/[. -]+$/g, '').trim()}${yearSuffix}`;
+    } else {
+      stem = stem.slice(0, maxStemLen).replace(/[. -]+$/g, '').trim();
+    }
+  }
+
+  return `${stem || 'Media'}${ext}`;
+}
+
+export function resolveUniqueTargetFilePath(
+  targetDir: string,
+  desiredFilename: string,
+  currentFilePath: string
+): string {
+  const resolvedDir = path.resolve(targetDir);
+  const resolvedCurrent = path.resolve(currentFilePath);
+  const directCandidate = path.resolve(resolvedDir, desiredFilename);
+  const isSameFile =
+    process.platform === 'win32'
+      ? directCandidate.toLowerCase() === resolvedCurrent.toLowerCase()
+      : directCandidate === resolvedCurrent;
+  if (isSameFile || !fs.existsSync(directCandidate)) {
+    return directCandidate;
+  }
+
+  const ext = path.extname(desiredFilename);
+  const stem = path.basename(desiredFilename, ext);
+  for (let n = 2; n <= 99; n += 1) {
+    const numberedName = `${stem} (${n})${ext}`;
+    const candidate = path.resolve(resolvedDir, numberedName);
+    const matchesCurrent =
+      process.platform === 'win32'
+        ? candidate.toLowerCase() === resolvedCurrent.toLowerCase()
+        : candidate === resolvedCurrent;
+    if (matchesCurrent || !fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return directCandidate;
+}
+
 export function buildSourceMediaTags(
   before: MediaMetadataFields,
   after: MediaMetadataFields
@@ -360,7 +579,13 @@ async function writeOneUpdate(
   let normalizedCoverPath: string | undefined;
 
   try {
-    let effectiveUpdate = update;
+    const containerTags = options.runFfmpeg
+      ? update.tags
+      : filterTagsForContainer(update.filePath, update.tags);
+    let effectiveUpdate: SourceMetadataUpdate = {
+      ...update,
+      tags: containerTags,
+    };
     if (update.coverChanged && update.coverPath && ext.toLowerCase() !== '.mkv') {
       const coverExt = path.extname(update.coverPath).toLowerCase();
       const containerFriendlyCoverExts = new Set(['.jpg', '.jpeg', '.png']);
@@ -382,7 +607,7 @@ async function writeOneUpdate(
           'image2',
           normalizedCoverPath,
         ]);
-        effectiveUpdate = { ...update, coverPath: normalizedCoverPath };
+        effectiveUpdate = { ...effectiveUpdate, coverPath: normalizedCoverPath };
       }
     }
 
@@ -520,8 +745,15 @@ export function updateSourceMediaMetadata(
   updates: SourceMetadataUpdate[],
   options: SourceMetadataOptions
 ): Promise<void> {
-  if (updates.length === 0) return Promise.resolve();
-  const queued = writeQueue.then(() => applyBatch(updates, options));
+  const effectiveUpdates = options.runFfmpeg
+    ? updates
+    : updates.filter(
+        (u) =>
+          u.coverChanged ||
+          Object.keys(filterTagsForContainer(u.filePath, u.tags)).length > 0
+      );
+  if (effectiveUpdates.length === 0) return Promise.resolve();
+  const queued = writeQueue.then(() => applyBatch(effectiveUpdates, options));
   writeQueue = queued.catch(() => {});
   return queued;
 }

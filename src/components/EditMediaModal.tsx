@@ -226,13 +226,21 @@ export function EditMediaModal({
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
+      const parsedYear = Number(year);
+      const effectiveReleaseDate =
+        parsedYear !== media.year &&
+        releaseDate.trim() &&
+        !releaseDate.trim().startsWith(String(parsedYear))
+          ? ''
+          : releaseDate.trim();
+
       const payload: Record<string, unknown> = {
         title,
         subtitle,
         description,
-        year: Number(year),
+        year: parsedYear,
         durationSec: durationMinutes.trim() ? Number(durationMinutes) * 60 : 0,
-        releaseDate: releaseDate.trim(),
+        releaseDate: effectiveReleaseDate,
         visibility,
         seriesName,
         collectionName: collectionName.trim(),
@@ -526,7 +534,9 @@ export function EditMediaModal({
             <h2 className="text-lg font-semibold text-[#F4F5F7]">Modifier la fiche média</h2>
             <p className="text-xs text-[#9AA3B2] flex items-center gap-1.5 mt-0.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[#22C55E]" />
-              <span>Édition non destructive : le fichier source sur le serveur reste intact.</span>
+              <span>
+                Synchronisation directe : titre et année enregistrés au catalogue et dans le fichier source.
+              </span>
             </p>
           </div>
           <button

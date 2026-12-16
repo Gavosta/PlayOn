@@ -3,8 +3,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import {
   buildSourceMediaTags,
+  buildSyncedSourceFilename,
+  filterTagsForContainer,
+  resolveUniqueTargetFilePath,
   updateSourceMediaMetadata,
   validateSourceMetadataOutput,
   type SourceMetadataUpdate,
@@ -158,5 +162,116 @@ describe('source media metadata', () => {
       /n’est pas prise en charge/
     );
     assert.equal(await fs.readFile(filePath, 'utf8'), 'original media');
+  });
+
+  it('filters unsupported container tags so title and year still persist on MP4 and AVI', () => {
+    const rawTags = {
+      title: 'Inception',
+      date: '2010',
+      subtitle: 'Dream within a dream',
+      cast: 'Leonardo DiCaprio',
+      show: 'Series',
+    };
+    assert.deepEqual(filterTagsForContainer('movie.mp4', rawTags), {
+      title: 'Inception',
+      date: '2010',
+      show: 'Series',
+    });
+    assert.deepEqual(filterTagsForContainer('movie.avi', rawTags), {
+      title: 'Inception',
+      date: '2010',
+    });
+    assert.deepEqual(filterTagsForContainer('movie.mkv', rawTags), rawTags);
+  });
+
+  it('builds clean source filenames for movies, episodes, and audio tracks', () => {
+    assert.equal(
+      buildSyncedSourceFilename(
+        { title: 'Avatar : La Voie de l’eau', year: 2022, mediaKind: 'video' },
+        'Avatar.2022.1080p.mkv'
+      ),
+      'Avatar - La Voie de l’eau (2022).mkv'
+    );
+    assert.equal(
+      buildSyncedSourceFilename(
+        { title: 'Inception (2010)', year: 2010, mediaKind: 'video' },
+        'old_name.mp4'
+      ),
+      'Inception (2010).mp4'
+    );
+    assert.equal(
+      buildSyncedSourceFilename(
+        {
+          title: 'Pilot',
+          year: 2008,
+          seriesName: 'Breaking Bad',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          mediaKind: 'video',
+        },
+        'bb.s01e01.mkv'
+      ),
+      'Breaking Bad - S01E01 - Pilot (2008).mkv'
+    );
+    assert.equal(
+      buildSyncedSourceFilename(
+        { title: 'Time', year: 2010, mediaKind: 'audio' },
+        '03 - Old Track.mp3'
+      ),
+      '03 - Time (2010).mp3'
+    );
+  });
+
+  it('avoids overwriting an existing different file when resolving target path', async () => {
+    const directory = await createTempDir();
+    const current = path.join(directory, 'old.mp4');
+    const occupied = path.join(directory, 'Title (2024).mp4');
+    await fs.writeFile(current, 'a');
+    await fs.writeFile(occupied, 'b');
+
+    assert.equal(
+      resolveUniqueTargetFilePath(directory, 'Title (2024).mp4', current),
+      path.join(directory, 'Title (2024) (2).mp4')
+    );
+    assert.equal(
+      resolveUniqueTargetFilePath(directory, 'Title (2024).mp4', occupied),
+      occupied
+    );
+  });
+
+  it('writes title and year metadata to real MP4 and MKV files even with auxiliary tags', async () => {
+    const directory = await createTempDir();
+    for (const ext of ['.mp4', '.mkv']) {
+      const filePath = path.join(directory, `sample${ext}`);
+      execFileSync(
+        'ffmpeg',
+        ['-y', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:d=0.3', '-c:v', 'mpeg4', filePath],
+        { stdio: 'ignore' }
+      );
+      await updateSourceMediaMetadata(
+        [
+          {
+            filePath,
+            tags: {
+              title: 'Nouveau Titre',
+              date: '2025',
+              subtitle: 'Tag secondaire',
+              cast: 'Acteur Test',
+            },
+          },
+        ],
+        { ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe' }
+      );
+      const probed = JSON.parse(
+        execFileSync('ffprobe', ['-v', 'error', '-show_format', '-of', 'json', filePath], {
+          encoding: 'utf8',
+        })
+      ) as { format?: { tags?: Record<string, string> } };
+      const tagsLower = Object.fromEntries(
+        Object.entries(probed.format?.tags || {}).map(([k, v]) => [k.toLowerCase(), v])
+      );
+      assert.equal(tagsLower.title, 'Nouveau Titre');
+      assert.equal(tagsLower.date, '2025');
+    }
   });
 });

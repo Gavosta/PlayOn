@@ -734,18 +734,24 @@ export function MediaEditPanel({
           setLastSavedFilename(updatedBasename || updated.filename);
           setSaveMessage(
             data.sourceUpdated
-              ? 'Métadonnées enregistrées dans le fichier média original.'
+              ? data.moved
+                ? 'Catalogue et fichier source mis à jour (fichier renommé et métadonnées enregistrées).'
+                : 'Catalogue et métadonnées enregistrés dans le fichier média original.'
               : data.sourceQueued
                 ? applySeries
-                  ? `Dossier série enregistré (${data.updatedItems?.length || 1} épisode(s)) — écriture des fichiers en arrière-plan.`
+                  ? data.moved
+                    ? `Dossier série et fichiers sources renommés (${data.updatedItems?.length || 1} épisode(s)) — écriture des métadonnées en arrière-plan.`
+                    : `Dossier série enregistré (${data.updatedItems?.length || 1} épisode(s)) — écriture des fichiers en arrière-plan.`
                   : data.moved
-                    ? 'Fichier renommé et enregistré — mise à jour des métadonnées en arrière-plan.'
-                    : 'Enregistré — mise à jour du fichier source en arrière-plan.'
+                    ? 'Catalogue et fichier source renommé enregistrés — écriture des métadonnées en arrière-plan.'
+                    : 'Catalogue enregistré — mise à jour du fichier source en arrière-plan.'
                 : applySeries
-                  ? `Dossier série mis à jour (${data.updatedItems?.length || 1} épisode(s) synchronisé(s)).`
+                  ? data.moved
+                    ? `Dossier série et fichiers renommés (${data.updatedItems?.length || 1} épisode(s) synchronisé(s)).`
+                    : `Dossier série mis à jour (${data.updatedItems?.length || 1} épisode(s) synchronisé(s)).`
                   : data.moved
-                    ? 'Fichier original renommé et fiche enregistrée sur la source Windows (aucun doublon).'
-                    : 'Enregistré automatiquement sur la source Windows (aucun doublon).'
+                    ? 'Catalogue mis à jour et fichier source renommé sur le disque.'
+                    : 'Enregistré automatiquement dans le catalogue.'
           );
         }
       } catch {

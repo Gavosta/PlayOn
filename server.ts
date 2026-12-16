@@ -40,6 +40,8 @@ import {
 } from './server/coverCache.ts';
 import {
   buildSourceMediaTags,
+  buildSyncedSourceFilename,
+  resolveUniqueTargetFilePath,
   updateSourceMediaMetadata,
   type SourceMetadataUpdate,
 } from './server/sourceMediaMetadata.ts';
@@ -2326,6 +2328,7 @@ async function applySourceMediaEdits(
     }
     updates.push({ filePath, tags, coverChanged, coverPath });
     updatedItemsByPath.set(filePath, after);
+    stopHlsSessionsForMedia(after.id);
   }
 
   if (updates.length === 0) return false;
@@ -2543,6 +2546,85 @@ function moveFileInPlace(oldPath: string, newPath: string): void {
       throw copyErr;
     }
   }
+}
+
+function syncMediaItemSourceFilenameInPlace(
+  item: MediaItem,
+  folders: HostFolderEntry[]
+): boolean {
+  if (item.isSample || item.originType === 'url') return false;
+  const existingFilePath = resolveMediaFilePath(item, folders);
+  if (!existingFilePath || !fs.existsSync(existingFilePath)) return false;
+
+  const currentBasename = path.basename(existingFilePath);
+  const fallbackExt = path.extname(existingFilePath) || path.extname(item.filename) || '.mp4';
+  const desiredFilename = buildSyncedSourceFilename(
+    {
+      title: item.title,
+      year: item.year,
+      seriesName: item.seriesName,
+      seasonNumber: item.seasonNumber,
+      episodeNumber: item.episodeNumber,
+      mediaKind: item.mediaKind,
+    },
+    currentBasename,
+    fallbackExt
+  );
+
+  if (!desiredFilename || desiredFilename === currentBasename) return false;
+
+  const targetDir = path.dirname(existingFilePath);
+  const targetPath = resolveUniqueTargetFilePath(targetDir, desiredFilename, existingFilePath);
+  const isExactSamePath =
+    process.platform === 'win32'
+      ? targetPath.toLowerCase() === existingFilePath.toLowerCase()
+      : targetPath === existingFilePath;
+  const isCaseOnlyRename =
+    process.platform === 'win32' &&
+    targetPath.toLowerCase() === existingFilePath.toLowerCase() &&
+    targetPath !== existingFilePath;
+
+  if (isExactSamePath && !isCaseOnlyRename) return false;
+
+  stopHlsSessionsForMedia(item.id);
+  try {
+    moveFileInPlace(existingFilePath, targetPath);
+  } catch (err) {
+    console.warn('[PlayOn] Automatic source file rename skipped:', err);
+    return false;
+  }
+
+  const matchedFolder = folders
+    .filter((f) => isPathInsideDir(targetPath, f.path))
+    .sort((a, b) => path.resolve(b.path).length - path.resolve(a.path).length)[0];
+
+  if (matchedFolder) {
+    item.filename = path.basename(targetPath);
+    item.sourcePath = targetPath;
+    item.sourceFolderId = matchedFolder.id;
+    item.sourceLabel = matchedFolder.label;
+    item.originType = 'host-folder';
+  } else if (isPathInsideDir(targetPath, UPLOADS_DIR)) {
+    const relFromUploads = path.relative(UPLOADS_DIR, targetPath);
+    item.filename = relFromUploads;
+    item.sourcePath = relFromUploads.includes(path.sep) ? targetPath : undefined;
+    item.sourceFolderId = undefined;
+    item.sourceLabel =
+      path.dirname(relFromUploads) === '.'
+        ? 'Import local'
+        : `Import local / ${path.dirname(relFromUploads)}`;
+    item.originType = 'upload';
+  } else {
+    item.filename = path.basename(targetPath);
+    item.sourcePath = targetPath;
+  }
+
+  try {
+    item.sizeBytes = fs.statSync(targetPath).size;
+  } catch {
+    // Keep previous size
+  }
+  return true;
 }
 
 function cleanupReplacedCoverFile(
@@ -3058,7 +3140,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
             undefined
           : audioMetadata?.genre || parsed.detectedGenre || undefined;
 
-      const explicitScannedYear = parsed.year || audioMetadata?.year;
+      const explicitScannedYear = parsed.year || probed?.year;
       const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
         title: audioMetadata?.title || parsed.cleanTitle,
@@ -7888,10 +7970,21 @@ async function startServer() {
       updated.seriesName = resolvedSeriesName;
     }
 
+    const hostFoldersForEnrich = readHostFolders();
+    const titleOrYearChanged =
+      updated.title !== current.title ||
+      updated.year !== current.year ||
+      (applyToSeries && updated.seriesName !== current.seriesName);
+    let fileMovedOnEnrich = false;
+    if (titleOrYearChanged) {
+      if (syncMediaItemSourceFilenameInPlace(updated, hostFoldersForEnrich)) {
+        fileMovedOnEnrich = true;
+      }
+    }
+
     catalog[index] = updated;
     const updatedItems: MediaItem[] = [updated];
 
-    const hostFoldersForEnrich = readHostFolders();
     for (const idx of siblingIndices) {
       if (idx === index) continue;
       const sibling = catalog[idx];
@@ -7910,11 +8003,20 @@ async function startServer() {
         genre: siblingHostClass ? siblingHostClass.genre : updated.genre || sibling.genre,
         collectionName: updated.collectionName || sibling.collectionName,
         description: updated.description || sibling.description,
-        year: sibling.year || updated.year,
+        year: !sibling.yearVerified && updated.year ? updated.year : sibling.year || updated.year,
         releaseDate: updated.releaseDate || sibling.releaseDate,
         actors: updated.actors?.length ? updated.actors : sibling.actors,
         metadataSource: updated.metadataSource,
       };
+      if (
+        nextSibling.seriesName !== sibling.seriesName ||
+        nextSibling.year !== sibling.year ||
+        nextSibling.title !== sibling.title
+      ) {
+        if (syncMediaItemSourceFilenameInPlace(nextSibling, hostFoldersForEnrich)) {
+          fileMovedOnEnrich = true;
+        }
+      }
       catalog[idx] = nextSibling;
       updatedItems.push(nextSibling);
     }
@@ -7936,6 +8038,7 @@ async function startServer() {
     res.json({
       item: updated,
       updatedItems,
+      moved: fileMovedOnEnrich,
       sourceUpdated: false,
       sourceQueued,
     });
@@ -8569,6 +8672,7 @@ async function startServer() {
           return;
         }
         try {
+          stopHlsSessionsForMedia(current.id);
           moveFileInPlace(existingFilePath, newFilePath);
         } catch (err) {
           res.status(500).json({
@@ -8716,10 +8820,13 @@ async function startServer() {
 
     const hasManualYearUpdate =
       Number.isFinite(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100;
+    const yearChangedByUser = hasManualYearUpdate && nextYear !== current.year;
     const requestedReleaseDate =
       typeof body.releaseDate === 'string'
         ? /^\d{4}-\d{2}-\d{2}/.test(body.releaseDate.trim())
-          ? body.releaseDate.trim().slice(0, 10)
+          ? yearChangedByUser && !body.releaseDate.trim().startsWith(String(nextYear))
+            ? undefined
+            : body.releaseDate.trim().slice(0, 10)
           : body.releaseDate.trim() === ''
             ? undefined
             : current.releaseDate
@@ -8748,7 +8855,13 @@ async function startServer() {
 
     const updated: MediaItem = {
       ...current,
-      title: nextTitle,
+      title:
+        applyToSeries &&
+        nextSeriesName &&
+        current.seriesName &&
+        current.title.trim().toLowerCase() === current.seriesName.trim().toLowerCase()
+          ? nextSeriesName
+          : nextTitle,
       subtitle: nextSubtitle,
       description: nextDescription,
       category: nextCategory,
@@ -8799,6 +8912,19 @@ async function startServer() {
       metadataSource: 'Manuel',
     };
 
+    const titleYearOrSeriesChanged =
+      updated.title !== current.title ||
+      updated.year !== current.year ||
+      updated.seriesName !== current.seriesName ||
+      updated.seasonNumber !== current.seasonNumber ||
+      updated.episodeNumber !== current.episodeNumber;
+
+    if (!wantsFilenameChange && titleYearOrSeriesChanged) {
+      if (syncMediaItemSourceFilenameInPlace(updated, folders)) {
+        fileMoved = true;
+      }
+    }
+
     catalog[index] = updated;
     const updatedItems: MediaItem[] = [updated];
 
@@ -8818,8 +8944,15 @@ async function startServer() {
         const siblingHostClass = siblingIsHost
           ? resolveHostFolderClassification(sibling, folders)
           : null;
+        const nextSiblingYear = propagateYear ? nextYear : sibling.year;
         const updatedSibling: MediaItem = {
           ...sibling,
+          title:
+            nextSeriesName &&
+            sibling.seriesName &&
+            sibling.title.trim().toLowerCase() === sibling.seriesName.trim().toLowerCase()
+              ? nextSeriesName
+              : sibling.title,
           posterUrl: nextPosterUrl,
           backdropUrl: nextBackdropUrl,
           seriesName: nextSeriesName,
@@ -8830,13 +8963,28 @@ async function startServer() {
             : typeof body.genre === 'string'
               ? requestedGenre
               : sibling.genre,
-          year: propagateYear ? nextYear : sibling.year,
+          year: nextSiblingYear,
           yearVerified: propagateYear ? true : sibling.yearVerified,
+          releaseDate:
+            propagateYear &&
+            sibling.releaseDate &&
+            !sibling.releaseDate.startsWith(String(nextSiblingYear))
+              ? undefined
+              : sibling.releaseDate,
           description:
             typeof body.description === 'string' ? nextDescription : sibling.description,
           visibility: nextVisibility,
           metadataSource: 'Manuel',
         };
+        if (
+          updatedSibling.seriesName !== sibling.seriesName ||
+          updatedSibling.year !== sibling.year ||
+          updatedSibling.title !== sibling.title
+        ) {
+          if (syncMediaItemSourceFilenameInPlace(updatedSibling, folders)) {
+            fileMoved = true;
+          }
+        }
         catalog[idx] = updatedSibling;
         updatedItems.push(updatedSibling);
       }
@@ -8846,7 +8994,33 @@ async function startServer() {
       before: sourceBeforeById.get(item.id) || item,
       after: item,
     }));
-    const sourceQueued = scheduleSourceMediaEdits(sourceChanges, folders);
+
+    let sourceUpdated = false;
+    let sourceQueued = false;
+    const canSyncSingleFileNow =
+      !applyToSeries &&
+      sourceChanges.length === 1 &&
+      !sourceMediaEditRunning &&
+      Boolean(getFfmpegBinaryPath()) &&
+      !updated.isSample &&
+      updated.originType !== 'url' &&
+      (updated.sizeBytes || 0) <= 150 * 1024 * 1024;
+
+    if (canSyncSingleFileNow) {
+      const existingPending = pendingSourceMediaEdits.get(updated.id);
+      pendingSourceMediaEdits.delete(updated.id);
+      const baselineBefore = existingPending ? existingPending.before : sourceChanges[0].before;
+      const tagsToWrite = buildSourceMediaTags(baselineBefore, updated);
+      const coverChanged = baselineBefore.posterUrl !== updated.posterUrl;
+      if (Object.keys(tagsToWrite).length > 0 || coverChanged) {
+        sourceUpdated = await applyQueuedSourceBatchWithFallback(
+          [{ before: baselineBefore, after: updated, folders }],
+          folders
+        );
+      }
+    } else {
+      sourceQueued = scheduleSourceMediaEdits(sourceChanges, folders);
+    }
 
     for (const oldUrl of oldCoverUrls) {
       cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
@@ -8865,7 +9039,7 @@ async function startServer() {
     res.json({
       item: updated,
       updatedItems,
-      sourceUpdated: false,
+      sourceUpdated,
       sourceQueued,
       moved: fileMoved,
       currentDirectory: resolvedAfter ? path.dirname(resolvedAfter) : UPLOADS_DIR,
