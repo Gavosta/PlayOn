@@ -2899,9 +2899,12 @@ export function TvReceiverScreen({
             </button>
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-semibold truncate">{localMedia.title}</h1>
-              <p className="text-xs text-[#9AA3B2] truncate">
-                {formatPlayerSubtitle(localMedia)}
-              </p>
+              {(() => {
+                const tvPlayerSubtitle = formatPlayerSubtitle(localMedia);
+                return tvPlayerSubtitle ? (
+                  <p className="text-xs text-[#9AA3B2] truncate">{tvPlayerSubtitle}</p>
+                ) : null;
+              })()}
             </div>
           </div>
 
@@ -3372,9 +3375,11 @@ export function TvReceiverScreen({
               );
             })()}
             <div className="space-y-3 flex-1 min-w-0">
-              <p className="text-xs font-mono text-[#FDBA74] uppercase">
-                {tvDetail.item.category} · {tvDetail.item.year} · {tvDetail.item.resolution}
-              </p>
+              {tvDetail.item.mediaKind === 'audio' && (
+                <p className="text-xs font-mono text-[#FDBA74] uppercase">
+                  {tvDetail.item.category} · {tvDetail.item.year} · {tvDetail.item.resolution}
+                </p>
+              )}
               <h1 className="text-2xl sm:text-3xl font-bold text-[#F4F5F7]">{title}</h1>
               {tvDetail.item.description && (
                 <p className="text-sm text-[#D1D5DB] leading-relaxed">{tvDetail.item.description}</p>

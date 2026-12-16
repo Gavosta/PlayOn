@@ -362,7 +362,7 @@ test('formatSeasonEpisodeOnly renders only season and episode without series tit
   assert.equal(formatSeasonEpisodeOnly({}), '');
 });
 
-test('formatPlayerSubtitle renders season and episode for series and category/resolution for films', async () => {
+test('formatPlayerSubtitle renders season and episode for series and omits category/resolution for films', async () => {
   const { formatPlayerSubtitle } = await import('./format');
   assert.equal(
     formatPlayerSubtitle({
@@ -402,6 +402,6 @@ test('formatPlayerSubtitle renders season and episode for series and category/re
       category: 'Film',
       resolution: '1920x1080 (1080p)',
     }),
-    'Film · 1920x1080 (1080p)'
+    ''
   );
 });

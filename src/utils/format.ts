@@ -112,7 +112,7 @@ export function formatPlayerSubtitle(item: {
     }
     return episodeLabel;
   }
-  return [item.category, item.resolution].filter(Boolean).join(' · ');
+  return '';
 }
 
 export function formatHistoryTimestamp(timestamp: number): string {
