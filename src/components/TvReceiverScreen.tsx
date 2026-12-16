@@ -85,6 +85,7 @@ import {
   buildLibraryShelves,
   buildMediaCollections,
   createRandomShuffleSeed,
+  extractSeriesBaseName,
   findCollectionForMedia,
   getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
@@ -4405,23 +4406,28 @@ export function TvReceiverScreen({
                         Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
                       </p>
                       <div className="flex flex-wrap gap-2">
-                        {activeShelfExcludedItems.map((exItem) => (
-                          <button
-                            key={`tv-restore-full-${activeTvSelectedShelf.id}-${exItem.id}`}
-                            type="button"
-                            onClick={() =>
-                              onToggleSeasonalExclusion?.(
-                                activeTvSelectedShelf.id,
-                                exItem.id,
-                                false
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#1B2130] px-3 py-1.5 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                            <span>{exItem.title}</span>
-                          </button>
-                        ))}
+                        {activeShelfExcludedItems.map((exItem) => {
+                          const exLabel = isSeriesCatalogEntry(exItem)
+                            ? exItem.seriesName || extractSeriesBaseName(exItem) || exItem.title
+                            : exItem.title;
+                          return (
+                            <button
+                              key={`tv-restore-full-${activeTvSelectedShelf.id}-${exItem.id}`}
+                              type="button"
+                              onClick={() =>
+                                onToggleSeasonalExclusion?.(
+                                  activeTvSelectedShelf.id,
+                                  exItem.id,
+                                  false
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#1B2130] px-3 py-1.5 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                              <span>{exLabel}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -4732,20 +4738,25 @@ export function TvReceiverScreen({
                               Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
                             </p>
                             <div className="flex flex-wrap gap-1.5">
-                              {excludedItems.map((exItem) => (
-                                <button
-                                  key={`tv-restore-${shelf.id}-${exItem.id}`}
-                                  type="button"
-                                  onClick={() =>
-                                    onToggleSeasonalExclusion?.(shelf.id, exItem.id, false)
-                                  }
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#151A26] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
-                                  title={`Remettre ${exItem.title} dans ${shelf.title}`}
-                                >
-                                  <RotateCcw className="w-3 h-3 shrink-0" />
-                                  <span className="truncate max-w-[180px]">{exItem.title}</span>
-                                </button>
-                              ))}
+                              {excludedItems.map((exItem) => {
+                                const exLabel = isSeriesCatalogEntry(exItem)
+                                  ? exItem.seriesName || extractSeriesBaseName(exItem) || exItem.title
+                                  : exItem.title;
+                                return (
+                                  <button
+                                    key={`tv-restore-${shelf.id}-${exItem.id}`}
+                                    type="button"
+                                    onClick={() =>
+                                      onToggleSeasonalExclusion?.(shelf.id, exItem.id, false)
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#151A26] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                                    title={`Remettre ${exLabel} dans ${shelf.title}`}
+                                  >
+                                    <RotateCcw className="w-3 h-3 shrink-0" />
+                                    <span className="truncate max-w-[180px]">{exLabel}</span>
+                                  </button>
+                                );
+                              })}
                             </div>
                           </div>
                         )}
@@ -4773,11 +4784,11 @@ export function TvReceiverScreen({
                           getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
                         }
                         renderItem={(entry, idx) => {
-                          const { item } = entry;
-                          const isWatched = isWatchEntryCompleted(
-                            progressMap[item.id],
-                            item.durationSec
-                          );
+                          const { item, seriesGroup } = entry;
+                          const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
+                          const isWatched = isGroupedSeries
+                            ? isSeriesItemWatchedFromLookup(seriesWatchLookup, item, progressMap)
+                            : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
                           return (
                             <MediaPosterCard
                               key={`tv-shelf-${shelf.id}-${entry.key}`}
@@ -4786,10 +4797,20 @@ export function TvReceiverScreen({
                               savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
                               durationSec={progressMap[item.id]?.durationSec || 0}
                               isWatched={isWatched}
-                              inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, false)}
-                              isFavorite={isMediaInCollectionLookup(favoritesLookup, item, false)}
+                              inWatchlist={isMediaInCollectionLookup(
+                                watchlistLookup,
+                                item,
+                                isGroupedSeries
+                              )}
+                              isFavorite={isMediaInCollectionLookup(
+                                favoritesLookup,
+                                item,
+                                isGroupedSeries
+                              )}
                               priority={idx < 5}
                               featured
+                              seriesGroup={seriesGroup}
+                              actionAsSeriesGroup={isGroupedSeries}
                               tvNavigation
                               onSelectItem={handleTvSelectCard}
                               onToggleWatchedItem={onToggleWatched}

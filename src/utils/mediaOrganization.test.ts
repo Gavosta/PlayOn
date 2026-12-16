@@ -8,12 +8,16 @@ import {
   getSourceFolderShelfLabel,
   isAutomaticMetadataEnrichmentAllowed,
   isHalloweenHorrorMovie,
+  isHalloweenHorrorSeries,
   isHalloweenSeasonActive,
   isHolidayChristmasMovie,
+  isHolidayChristmasSeries,
   isHolidaySeasonActive,
   isRemembranceSeasonActive,
   isRemembranceWarTrueStoryMovie,
+  isRemembranceWarTrueStorySeries,
   isValentineLoveMovie,
+  isValentineLoveSeries,
   isValentineSeasonActive,
   RECENT_SHELF_LIMIT,
 } from './mediaOrganization';
@@ -449,6 +453,7 @@ test('buildLibraryShelves displays Temps des Fêtes with only Christmas movies f
   assert.equal(isHolidayChristmasMovie(holidayAnimatedFilm), true);
   assert.equal(isHolidayChristmasMovie(nonHolidayFilm), false);
   assert.equal(isHolidayChristmasMovie(holidaySeriesEpisode), false);
+  assert.equal(isHolidayChristmasSeries(holidaySeriesEpisode), true);
   assert.equal(isHolidayChristmasMovie(holidayMusic), false);
 
   const catalog = [
@@ -467,7 +472,7 @@ test('buildLibraryShelves displays Temps des Fêtes with only Christmas movies f
   assert.equal(decHolidayShelf?.title, 'Temps des Fêtes');
   assert.deepEqual(
     decHolidayShelf?.entries.map((e) => e.item.id).sort(),
-    ['holiday-folder-film', 'home-alone', 'klaus-anim']
+    ['holiday-folder-film', 'home-alone', 'klaus-anim', 'xmas-series']
   );
   assert.equal(decShelves[0]?.filterKind, 'holiday');
   assert.equal(
@@ -589,6 +594,7 @@ test('buildLibraryShelves displays Jour du Souvenir with only true-story war mov
   assert.equal(isRemembranceWarTrueStoryMovie(fictionalSciFiWar), false);
   assert.equal(isRemembranceWarTrueStoryMovie(fictionalWarFilm), false);
   assert.equal(isRemembranceWarTrueStoryMovie(warSeries), false);
+  assert.equal(isRemembranceWarTrueStorySeries(warSeries), true);
   assert.equal(isRemembranceWarTrueStoryMovie(warSong), false);
 
   const catalog = [
@@ -613,7 +619,7 @@ test('buildLibraryShelves displays Jour du Souvenir with only true-story war mov
   assert.equal(nov1Shelves[0]?.filterKind, 'remembrance');
   assert.deepEqual(
     nov1Shelf?.entries.map((e) => e.item.id).sort(),
-    ['hacksaw-ridge', 'war-desc-film', 'war-folder-film']
+    ['band-of-brothers', 'hacksaw-ridge', 'war-desc-film', 'war-folder-film']
   );
 
   const nov14Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 10, 14, 23, 30, 0).getTime());
@@ -672,6 +678,7 @@ test('buildLibraryShelves displays Saint-Valentin with only love movies from Feb
   assert.equal(isValentineLoveMovie(descLoveFilm), true);
   assert.equal(isValentineLoveMovie(horrorSlasher), false);
   assert.equal(isValentineLoveMovie(romanceSeries), false);
+  assert.equal(isValentineLoveSeries(romanceSeries), true);
   assert.equal(isValentineLoveMovie(loveSong), false);
 
   const catalog = [
@@ -695,7 +702,7 @@ test('buildLibraryShelves displays Saint-Valentin with only love movies from Feb
   assert.equal(feb1Shelves[0]?.filterKind, 'valentine');
   assert.deepEqual(
     feb1Shelf?.entries.map((e) => e.item.id).sort(),
-    ['love-desc', 'romance-genre', 'titanic']
+    ['bridgerton-ep1', 'love-desc', 'romance-genre', 'titanic']
   );
 
   const feb20Shelves = buildLibraryShelves(catalog, {}, new Date(2027, 1, 20, 23, 30, 0).getTime());
@@ -755,6 +762,7 @@ test('buildLibraryShelves displays Halloween with only horror movies from Oct 1 
   assert.equal(isHalloweenHorrorMovie(descHorrorFilm), true);
   assert.equal(isHalloweenHorrorMovie(comedyFilm), false);
   assert.equal(isHalloweenHorrorMovie(horrorSeries), false);
+  assert.equal(isHalloweenHorrorSeries(horrorSeries), true);
   assert.equal(isHalloweenHorrorMovie(halloweenSong), false);
 
   const catalog = [
@@ -778,7 +786,7 @@ test('buildLibraryShelves displays Halloween with only horror movies from Oct 1 
   assert.equal(oct1Shelves[0]?.filterKind, 'halloween');
   assert.deepEqual(
     oct1Shelf?.entries.map((e) => e.item.id).sort(),
-    ['conjuring', 'haunted-desc', 'the-shining']
+    ['conjuring', 'haunted-desc', 'the-shining', 'walking-dead-ep1']
   );
 
   const nov1Shelves = buildLibraryShelves(catalog, {}, new Date(2026, 10, 1, 20, 0, 0).getTime());
@@ -1042,3 +1050,146 @@ test('buildLibraryShelves seasonalExclusions hides items only from targeted them
   assert.ok(adminHolidayShelf);
   assert.equal(adminHolidayShelf?.entries.length, 0);
 });
+
+test('seasonal theme folders include matching grouped series (1 card per series, all episodes in itemIds, series-wide exclusion)', () => {
+  const holidayEp1 = mediaItem('dash-s01e01', 'Séries', '2026-12-01T10:00:00.000Z', {
+    title: 'Dash',
+    seriesName: 'Dash & Lily',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Comédie, Romance',
+    description: 'Une romance de Noël à New York.',
+    year: 2020,
+  });
+  const holidayEp2 = mediaItem('dash-s01e02', 'Séries', '2026-12-01T10:05:00.000Z', {
+    title: 'Lily',
+    seriesName: 'Dash & Lily',
+    seasonNumber: 1,
+    episodeNumber: 2,
+    genre: 'Comédie, Romance',
+    year: 2020,
+  });
+  // Sitcom with a single Christmas episode title must NOT enter Temps des Fêtes
+  const friendsEp1 = mediaItem('friends-s01e01', 'Séries', '2026-12-01T08:00:00.000Z', {
+    title: 'Pilot',
+    seriesName: 'Friends',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Comédie',
+    description: 'Six amis vivent à Manhattan.',
+  });
+  const friendsXmasEp = mediaItem('friends-s07e10', 'Séries', '2026-12-01T08:05:00.000Z', {
+    title: 'The One with the Holiday Armadillo',
+    seriesName: 'Friends',
+    seasonNumber: 7,
+    episodeNumber: 10,
+    genre: 'Comédie',
+  });
+  const horrorEp1 = mediaItem('haunting-s01e01', 'Séries', '2026-09-20T10:00:00.000Z', {
+    title: 'Steven Sees a Ghost',
+    seriesName: 'The Haunting of Hill House',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Drame',
+  });
+  const horrorEp2 = mediaItem('haunting-s01e02', 'Séries', '2026-09-20T10:05:00.000Z', {
+    title: 'Open Casket',
+    seriesName: 'The Haunting of Hill House',
+    seasonNumber: 1,
+    episodeNumber: 2,
+    genre: 'Horreur',
+  });
+  const warEp1 = mediaItem('pacific-s01e01', 'Séries', '2026-10-20T10:00:00.000Z', {
+    title: 'Guadalcanal',
+    seriesName: 'The Pacific',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Guerre',
+  });
+  const warEp2 = mediaItem('pacific-s01e02', 'Séries', '2026-10-20T10:05:00.000Z', {
+    title: 'Basilone',
+    seriesName: 'The Pacific',
+    seasonNumber: 1,
+    episodeNumber: 2,
+    genre: 'Guerre',
+  });
+  const loveEp1 = mediaItem('heartstopper-s01e01', 'Séries', '2026-12-05T10:00:00.000Z', {
+    title: 'Meet',
+    seriesName: 'Heartstopper',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Drame',
+  });
+  const loveEp2 = mediaItem('heartstopper-s02e01', 'Séries', '2026-12-05T10:05:00.000Z', {
+    title: 'Out',
+    seriesName: 'Heartstopper',
+    seasonNumber: 2,
+    episodeNumber: 1,
+    genre: 'Drame',
+  });
+
+  const catalog = [
+    holidayEp1,
+    holidayEp2,
+    friendsEp1,
+    friendsXmasEp,
+    horrorEp1,
+    horrorEp2,
+    warEp1,
+    warEp2,
+    loveEp1,
+    loveEp2,
+  ];
+
+  assert.equal(isHolidayChristmasSeries(holidayEp1), true);
+  assert.equal(isHalloweenHorrorSeries(horrorEp2), true);
+  assert.equal(isRemembranceWarTrueStorySeries(warEp1), true);
+  assert.equal(isValentineLoveSeries(loveEp1), true);
+  assert.equal(isHolidayChristmasMovie(holidayEp1), false);
+
+  // Temps des Fêtes: Dash & Lily grouped as 1 card with both episode IDs, Friends excluded
+  const holidayShelves = buildLibraryShelves(catalog, {}, new Date(2026, 11, 20, 12, 0, 0).getTime());
+  const holidayShelf = holidayShelves.find((s) => s.id === 'seasonal::temps-des-fetes');
+  assert.ok(holidayShelf);
+  assert.equal(holidayShelf?.entries.length, 1);
+  assert.equal(holidayShelf?.entries[0]?.seriesGroup?.isGroupedSeries, true);
+  assert.equal(holidayShelf?.entries[0]?.seriesGroup?.episodeCount, 2);
+  assert.deepEqual([...(holidayShelf?.itemIds || [])].sort(), ['dash-s01e01', 'dash-s01e02']);
+
+  // Excluding episode 1 hides the entire series even when progress shifts representative to episode 2
+  const holidayExcludedShelves = buildLibraryShelves(
+    catalog,
+    { 'dash-s01e02': { positionSec: 300, updatedAt: Date.now() } },
+    new Date(2026, 11, 20, 12, 0, 0).getTime(),
+    { 'seasonal::temps-des-fetes': ['dash-s01e01'] }
+  );
+  assert.equal(
+    holidayExcludedShelves.some((s) => s.id === 'seasonal::temps-des-fetes'),
+    false
+  );
+
+  // Halloween: The Haunting of Hill House grouped as 1 card
+  const halloweenShelves = buildLibraryShelves(catalog, {}, new Date(2026, 9, 25, 12, 0, 0).getTime());
+  const halloweenShelf = halloweenShelves.find((s) => s.id === 'seasonal::halloween');
+  assert.equal(halloweenShelf?.entries.length, 1);
+  assert.equal(halloweenShelf?.entries[0]?.seriesGroup?.episodeCount, 2);
+  assert.deepEqual([...(halloweenShelf?.itemIds || [])].sort(), ['haunting-s01e01', 'haunting-s01e02']);
+
+  // Jour du Souvenir: The Pacific grouped as 1 card
+  const remembranceShelves = buildLibraryShelves(catalog, {}, new Date(2026, 10, 10, 12, 0, 0).getTime());
+  const remembranceShelf = remembranceShelves.find((s) => s.id === 'seasonal::jour-du-souvenir');
+  assert.equal(remembranceShelf?.entries.length, 1);
+  assert.deepEqual([...(remembranceShelf?.itemIds || [])].sort(), ['pacific-s01e01', 'pacific-s01e02']);
+
+  // Saint-Valentin: Heartstopper (2 seasons) and Dash & Lily (romance) grouped cleanly
+  const valentineShelves = buildLibraryShelves(catalog, {}, new Date(2027, 1, 14, 12, 0, 0).getTime());
+  const valentineShelf = valentineShelves.find((s) => s.id === 'seasonal::saint-valentin');
+  assert.ok(valentineShelf);
+  const heartstopperEntry = valentineShelf?.entries.find(
+    (e) => e.item.seriesName === 'Heartstopper'
+  );
+  assert.ok(heartstopperEntry);
+  assert.equal(heartstopperEntry?.seriesGroup?.seasonCount, 2);
+  assert.equal(heartstopperEntry?.seriesGroup?.episodeCount, 2);
+});
+

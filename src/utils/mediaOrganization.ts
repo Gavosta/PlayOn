@@ -1966,6 +1966,78 @@ export function isHolidayChristmasMovie(
   return false;
 }
 
+const HOLIDAY_KNOWN_SERIES_TITLES_REGEX =
+  /\b(home for christmas|hjem til jul|merry happy whatever|the santa clauses|super noel la serie|hawkeye|how to ruin christmas|christmas flow|a storm for christmas|tempete de noel|over christmas|uberweihnachten|three days of christmas|trois noels|dash lily|dash and lily|a charlie brown christmas|olaf presents|guardians of the galaxy holiday special|les gardiens de la galaxie joyeuses fetes)\b/;
+
+export function isHolidayChristmasSeries(
+  item: Pick<
+    MediaItem,
+    | 'id'
+    | 'title'
+    | 'subtitle'
+    | 'description'
+    | 'genre'
+    | 'category'
+    | 'mediaKind'
+    | 'seriesName'
+    | 'seasonNumber'
+    | 'episodeNumber'
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'originType'
+    | 'isSample'
+    | 'filename'
+    | 'collectionName'
+  >
+): boolean {
+  if (!isSeriesCatalogEntry(item as MediaItem)) return false;
+  if (item.mediaKind === 'audio') return false;
+
+  const primaryGenre = getPrimaryShelfGenre(item);
+  const mediaGenre = getMediaGenre(item);
+  const genreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre].filter(Boolean).join(' ')
+  );
+  if (genreHaystack && HOLIDAY_GENRE_REGEX.test(genreHaystack)) {
+    return true;
+  }
+
+  const folderHaystack = normalizeHolidaySearchText(
+    [...splitPathDirectories(item.sourcePath || ''), item.sourceLabel].filter(Boolean).join(' ')
+  );
+  if (folderHaystack && HOLIDAY_FOLDER_REGEX.test(folderHaystack)) {
+    return true;
+  }
+
+  const seriesTitleHaystack = normalizeHolidaySearchText(
+    [item.seriesName, item.title, item.collectionName, item.filename].filter(Boolean).join(' ')
+  );
+  if (
+    seriesTitleHaystack &&
+    (HOLIDAY_TITLE_REGEX.test(seriesTitleHaystack) ||
+      HOLIDAY_KNOWN_SERIES_TITLES_REGEX.test(seriesTitleHaystack))
+  ) {
+    return true;
+  }
+
+  const cleanTitle = normalizeHolidaySearchText(item.seriesName || item.title);
+  if (
+    cleanTitle === 'elves' ||
+    cleanTitle === 'les lutins' ||
+    /^(?:elves|les lutins)\s+(?:202\d|s\d+)/.test(cleanTitle)
+  ) {
+    return true;
+  }
+
+  const descHaystack = normalizeHolidaySearchText(item.description);
+  if (descHaystack && HOLIDAY_DESCRIPTION_REGEX.test(descHaystack)) {
+    return true;
+  }
+
+  return false;
+}
+
 const REMEMBRANCE_EXPLICIT_FOLDER_REGEX =
   /\b(jour du souvenir|remembrance|remembrance day|war true story|guerre true story|guerre histoire vraie|films de guerre histoire vraie)\b/;
 
@@ -2060,6 +2132,79 @@ export function isRemembranceWarTrueStoryMovie(
     /^glory\s+1989$/.test(cleanTitle) ||
     cleanTitle === 'la ruse' ||
     /^invincible\s+2014$/.test(cleanTitle)
+  ) {
+    return true;
+  }
+
+  const descHaystack = normalizeHolidaySearchText(item.description);
+  const fullText = [genreHaystack, folderOrGenreHaystack, titleHaystack, descHaystack]
+    .filter(Boolean)
+    .join(' ');
+  if (!fullText) return false;
+
+  const hasWarSignal = REMEMBRANCE_WAR_SIGNAL_REGEX.test(fullText);
+  if (!hasWarSignal) return false;
+
+  return REMEMBRANCE_TRUE_STORY_SIGNAL_REGEX.test(fullText);
+}
+
+const REMEMBRANCE_KNOWN_WAR_TRUE_STORY_SERIES_REGEX =
+  /\b(band of brothers|freres d armes|the pacific|masters of the air|generation kill|sas rogue heroes|generation war|unsere mutter unsere vater|nos meres nos peres|the liberator|world war ii in colour|world war ii from the frontlines|greatest events of wwii in colour|wwii in hd|apocalypse la 2e guerre mondiale|apocalypse la 1re guerre mondiale|medal of honor|the long road home|our world war|the vietnam war|ken burns the civil war|five came back|valley of tears|vallee des larmes|anzacs|a small light|un petit rayon de lumiere|transatlantic|all the light we cannot see|toute la lumiere que nous ne pouvons voir|world on fire|the tattooist of auschwitz|le tatoueur d auschwitz|we were the lucky ones)\b/;
+
+export function isRemembranceWarTrueStorySeries(
+  item: Pick<
+    MediaItem,
+    | 'id'
+    | 'title'
+    | 'subtitle'
+    | 'description'
+    | 'genre'
+    | 'category'
+    | 'mediaKind'
+    | 'seriesName'
+    | 'seasonNumber'
+    | 'episodeNumber'
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'originType'
+    | 'isSample'
+    | 'filename'
+    | 'collectionName'
+  >
+): boolean {
+  if (!isSeriesCatalogEntry(item as MediaItem)) return false;
+  if (item.mediaKind === 'audio') return false;
+
+  const primaryGenre = getPrimaryShelfGenre(item);
+  const mediaGenre = getMediaGenre(item);
+  const genreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre].filter(Boolean).join(' ')
+  );
+  const titleHaystack = normalizeHolidaySearchText(
+    [item.seriesName, item.title, item.collectionName, item.filename].filter(Boolean).join(' ')
+  );
+
+  if (REMEMBRANCE_EXCLUDED_TITLE_REGEX.test(titleHaystack)) {
+    return false;
+  }
+  if (genreHaystack && REMEMBRANCE_EXCLUDED_GENRE_REGEX.test(genreHaystack)) {
+    return false;
+  }
+
+  const folderOrGenreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre, item.sourcePath, item.sourceLabel]
+      .filter(Boolean)
+      .join(' ')
+  );
+  if (folderOrGenreHaystack && REMEMBRANCE_EXPLICIT_FOLDER_REGEX.test(folderOrGenreHaystack)) {
+    return true;
+  }
+
+  if (
+    titleHaystack &&
+    (REMEMBRANCE_KNOWN_WAR_TRUE_STORY_SERIES_REGEX.test(titleHaystack) ||
+      REMEMBRANCE_KNOWN_WAR_TRUE_STORY_TITLES_REGEX.test(titleHaystack))
   ) {
     return true;
   }
@@ -2189,6 +2334,92 @@ export function isValentineLoveMovie(
   return false;
 }
 
+const VALENTINE_KNOWN_LOVE_SERIES_REGEX =
+  /\b(bridgerton|la chronique des bridgerton|queen charlotte|la reine charlotte|outlander|emily in paris|nobody wants this|heartstopper|normal people|maxton hall|virgin river|sweet magnolias|a l ombre des magnolias|jane the virgin|sex and the city|and just like that|gossip girl|gilmore girls|when calls the heart|le coeur a ses raisons|crash landing on you|business proposal|king the land|true beauty|hometown cha cha cha|my demon|marry my husband|the summer i turned pretty|l ete ou je suis devenue jolie|xo kitty|dash lily|dash and lily|modern love|lovesick|starstruck|fellow travelers|heated rivalry|my life with the walter boys|ma vie avec les walter boys|poldark|sanditon|les demoiselles du telephone|cable girls|velvet|love victor|young royals|pride and prejudice|orgueil et prejuges|sense and sensibility|jane eyre)\b/;
+
+export function isValentineLoveSeries(
+  item: Pick<
+    MediaItem,
+    | 'id'
+    | 'title'
+    | 'subtitle'
+    | 'description'
+    | 'genre'
+    | 'category'
+    | 'mediaKind'
+    | 'seriesName'
+    | 'seasonNumber'
+    | 'episodeNumber'
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'originType'
+    | 'isSample'
+    | 'filename'
+    | 'collectionName'
+  >
+): boolean {
+  if (!isSeriesCatalogEntry(item as MediaItem)) return false;
+  if (item.mediaKind === 'audio') return false;
+
+  const primaryGenre = getPrimaryShelfGenre(item);
+  const mediaGenre = getMediaGenre(item);
+  const titleHaystack = normalizeHolidaySearchText(
+    [item.seriesName, item.title, item.collectionName, item.filename].filter(Boolean).join(' ')
+  );
+  if (titleHaystack && VALENTINE_EXCLUDED_TITLE_REGEX.test(titleHaystack)) {
+    return false;
+  }
+
+  const folderOrGenreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre, item.sourcePath, item.sourceLabel]
+      .filter(Boolean)
+      .join(' ')
+  );
+  if (
+    folderOrGenreHaystack &&
+    /\b(saint valentin|st valentin|film d amour|films d amour|serie d amour|series d amour)\b/.test(
+      folderOrGenreHaystack
+    )
+  ) {
+    return true;
+  }
+
+  const genreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre].filter(Boolean).join(' ')
+  );
+  const hasExplicitRomanceGenre = Boolean(
+    folderOrGenreHaystack && VALENTINE_EXPLICIT_FOLDER_OR_GENRE_REGEX.test(folderOrGenreHaystack)
+  );
+  if (genreHaystack && VALENTINE_EXCLUDED_GENRE_REGEX.test(genreHaystack) && !hasExplicitRomanceGenre) {
+    return false;
+  }
+
+  if (hasExplicitRomanceGenre) {
+    return true;
+  }
+
+  if (
+    titleHaystack &&
+    (VALENTINE_KNOWN_LOVE_SERIES_REGEX.test(titleHaystack) ||
+      VALENTINE_KNOWN_LOVE_TITLES_REGEX.test(titleHaystack))
+  ) {
+    return true;
+  }
+
+  const cleanTitle = normalizeHolidaySearchText(item.seriesName || item.title);
+  if (cleanTitle === 'un jour' || cleanTitle === 'one day' || cleanTitle === 'heartland') {
+    return true;
+  }
+
+  const descHaystack = normalizeHolidaySearchText(item.description);
+  if (descHaystack && VALENTINE_DESCRIPTION_LOVE_REGEX.test(descHaystack)) {
+    return true;
+  }
+
+  return false;
+}
+
 const HALLOWEEN_EXPLICIT_FOLDER_OR_GENRE_REGEX =
   /\b(halloween|horreur|horror|epouvante|slasher|gore|films d horreur|film d horreur|horror movies)\b/;
 
@@ -2285,6 +2516,92 @@ export function isHalloweenHorrorMovie(
     /^alien\s+(?:1979|le huitieme passager)$/.test(cleanTitle) ||
     cleanTitle === 'saw' ||
     /^saw\s+(?:[2-9]|10|x|i+|legacy|the final chapter|200\d|201\d|202\d)\b/.test(cleanTitle)
+  ) {
+    return true;
+  }
+
+  const descHaystack = normalizeHolidaySearchText(item.description);
+  if (descHaystack && HALLOWEEN_DESCRIPTION_HORROR_REGEX.test(descHaystack)) {
+    return true;
+  }
+
+  return false;
+}
+
+const HALLOWEEN_KNOWN_HORROR_SERIES_REGEX =
+  /\b(the walking dead|fear the walking dead|the ones who live|dead city|daryl dixon|american horror story|american horror stories|the haunting of hill house|the haunting of bly manor|midnight mass|sermons de minuit|the fall of the house of usher|la chute de la maison usher|stranger things|wednesday|mercredi|chilling adventures of sabrina|les nouvelles aventures de sabrina|penny dreadful|bates motel|hannibal|ash vs evil dead|supernatural|the x files|x files|twin peaks|castle rock|lovecraft country|servant|yellowjackets|interview with the vampire|entretien avec un vampire|mayfair witches|slasher|the strain|all of us are dead|sweet home|hellbound|marianne|black summer|z nation|izombie|santa clarita diet|true blood|the vampire diaries|vampire diaries|the originals|buffy the vampire slayer|buffy contre les vampires|grimm|channel zero|creepshow|tales from the crypt|les contes de la crypte|goosebumps|chair de poule|are you afraid of the dark|fais moi peur|cabinet of curiosities|le cabinet de curiosites|archive 81|the terror|locke key|swarm|grotesquerie|agatha all along|it welcome to derry|welcome to derry|scream queens|the last of us|brand new cherry flavor|the midnight club|wayward pines|les revenants|hemlock grove|castlevania)\b/;
+
+export function isHalloweenHorrorSeries(
+  item: Pick<
+    MediaItem,
+    | 'id'
+    | 'title'
+    | 'subtitle'
+    | 'description'
+    | 'genre'
+    | 'category'
+    | 'mediaKind'
+    | 'seriesName'
+    | 'seasonNumber'
+    | 'episodeNumber'
+    | 'sourcePath'
+    | 'sourceFolderId'
+    | 'sourceLabel'
+    | 'originType'
+    | 'isSample'
+    | 'filename'
+    | 'collectionName'
+  >
+): boolean {
+  if (!isSeriesCatalogEntry(item as MediaItem)) return false;
+  if (item.mediaKind === 'audio') return false;
+
+  const primaryGenre = getPrimaryShelfGenre(item);
+  const mediaGenre = getMediaGenre(item);
+  const folderOrGenreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre, item.sourcePath, item.sourceLabel]
+      .filter(Boolean)
+      .join(' ')
+  );
+  const genreHaystack = normalizeHolidaySearchText(
+    [primaryGenre, mediaGenre, item.genre].filter(Boolean).join(' ')
+  );
+
+  const hasExplicitHorrorSignal = Boolean(
+    folderOrGenreHaystack && HALLOWEEN_EXPLICIT_FOLDER_OR_GENRE_REGEX.test(folderOrGenreHaystack)
+  );
+  if (hasExplicitHorrorSignal) {
+    return true;
+  }
+
+  if (genreHaystack && HALLOWEEN_EXCLUDED_GENRE_REGEX.test(genreHaystack)) {
+    return false;
+  }
+
+  const titleHaystack = normalizeHolidaySearchText(
+    [item.seriesName, item.title, item.collectionName, item.filename].filter(Boolean).join(' ')
+  );
+  if (
+    titleHaystack &&
+    (HALLOWEEN_KNOWN_HORROR_SERIES_REGEX.test(titleHaystack) ||
+      HALLOWEEN_KNOWN_HORROR_TITLES_REGEX.test(titleHaystack))
+  ) {
+    return true;
+  }
+
+  const cleanTitle = normalizeHolidaySearchText(item.seriesName || item.title);
+  if (
+    cleanTitle === 'from' ||
+    /^from\s+(?:202\d|s\d+)/.test(cleanTitle) ||
+    cleanTitle === 'evil' ||
+    /^evil\s+(?:2019|202\d|s\d+)/.test(cleanTitle) ||
+    cleanTitle === 'them' ||
+    /^them\s+(?:202\d|s\d+)/.test(cleanTitle) ||
+    cleanTitle === 'buffy' ||
+    cleanTitle === 'angel' ||
+    /^angel\s+(?:1999|s\d+)/.test(cleanTitle) ||
+    cleanTitle === 'kingdom' ||
+    /^kingdom\s+(?:2019|202\d|s\d+)/.test(cleanTitle)
   ) {
     return true;
   }
@@ -2520,196 +2837,277 @@ export function buildLibraryShelves(
   const excludedValentineIds = new Set(seasonalExclusions['seasonal::saint-valentin'] || []);
   const excludedHolidayIds = new Set(seasonalExclusions['seasonal::temps-des-fetes'] || []);
 
-  // 0a. Seasonal "Jour du Souvenir" folder: visible ONLY from November 1 to November 14 every year,
-  //     strictly hidden starting November 15, containing only true-story war movies.
-  if (remembranceSeasonActive) {
-    const remembranceEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
+  // Precompute grouped TV series so seasonal theme folders and series shelves share
+  // identical 1-card-per-series grouping and full episode ID lists.
+  const allSeriesItems = catalog.filter((item) => isSeriesCatalogEntry(item));
+  const groupedAllSeries = groupCatalogSeriesForDisplay(allSeriesItems, progressMap);
+  const newestAddedBySeries = new Map<string, number>();
+  const recentSeriesLatestByKey = new Map<string, number>();
+  const recentSeriesVerifiedYearByKey = new Map<string, number>();
+  const recentSeriesFallbackYearByKey = new Map<string, number>();
+  const seriesEpisodeIdsByKey = new Map<string, string[]>();
+  const seriesEpisodesByKey = new Map<string, MediaItem[]>();
+
+  for (const ep of allSeriesItems) {
+    const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
+    const addedAtMs = getItemAddedTimestampMs(ep);
+    newestAddedBySeries.set(sKey, Math.max(newestAddedBySeries.get(sKey) || 0, addedAtMs));
+
+    let ids = seriesEpisodeIdsByKey.get(sKey);
+    if (!ids) {
+      ids = [];
+      seriesEpisodeIdsByKey.set(sKey, ids);
+    }
+    ids.push(ep.id);
+
+    let eps = seriesEpisodesByKey.get(sKey);
+    if (!eps) {
+      eps = [];
+      seriesEpisodesByKey.set(sKey, eps);
+    }
+    eps.push(ep);
+
+    const exactMs = getExactAddedTimestampMs(ep);
+    if (exactMs === null) continue;
+    const prevMs = recentSeriesLatestByKey.get(sKey) || 0;
+    if (exactMs > prevMs) recentSeriesLatestByKey.set(sKey, exactMs);
+    const epYear = getEffectiveShelfSortYear(ep, currentYear);
+    if (epYear > 0) {
+      if (isYearExplicitOrVerified(ep, currentYear)) {
+        if (epYear > (recentSeriesVerifiedYearByKey.get(sKey) || 0)) {
+          recentSeriesVerifiedYearByKey.set(sKey, epYear);
+        }
+      } else if (epYear > (recentSeriesFallbackYearByKey.get(sKey) || 0)) {
+        recentSeriesFallbackYearByKey.set(sKey, epYear);
+      }
+    }
+  }
+
+  const anySeasonalActive =
+    remembranceSeasonActive ||
+    halloweenSeasonActive ||
+    valentineSeasonActive ||
+    holidaySeasonActive;
+
+  const groupedSeriesForSeasonal = anySeasonalActive
+    ? groupedAllSeries.map((group) => {
+        const sKey =
+          normalizeSeriesKeyLocal(group.item.seriesName || extractSeriesBaseName(group.item)) ||
+          group.item.id;
+        const episodeIds = seriesEpisodeIdsByKey.get(sKey) || [group.item.id];
+        const episodes = seriesEpisodesByKey.get(sKey) || [group.item];
+        const seriesTitle =
+          group.item.seriesName || extractSeriesBaseName(group.item) || group.item.title;
+        const mergedGenres = Array.from(
+          new Set(
+            episodes
+              .map((ep) => (ep.genre || '').trim())
+              .filter(Boolean)
+          )
+        ).join(', ');
+        const seriesDescription =
+          episodes.find(
+            (ep) =>
+              ep.description &&
+              ep.description.trim() &&
+              !ep.description.includes('vidéo importée')
+          )?.description || group.item.description;
+        const matchCandidate: MediaItem = {
+          ...group.item,
+          title: seriesTitle,
+          seriesName: seriesTitle,
+          subtitle: '',
+          filename: '',
+          genre: mergedGenres || group.item.genre,
+          description: seriesDescription,
+        };
+        const sortYear =
+          recentSeriesVerifiedYearByKey.get(sKey) ||
+          recentSeriesFallbackYearByKey.get(sKey) ||
+          getEffectiveShelfSortYear(group.item, currentYear);
+        const addedAtMs =
+          recentSeriesLatestByKey.get(sKey) ||
+          newestAddedBySeries.get(sKey) ||
+          getItemAddedTimestampMs(group.item);
+        return {
+          sKey,
+          group,
+          episodeIds,
+          matchCandidate,
+          sortYear,
+          addedAtMs,
+        };
+      })
+    : [];
+
+  const buildSeasonalShelfEntries = (
+    prefix: string,
+    excludedIds: Set<string>,
+    matchesMovie: (item: MediaItem) => boolean,
+    matchesSeries: (item: MediaItem) => boolean
+  ) => {
+    const entries: Array<LibraryShelfEntry & { sortYear: number }> = [];
+    const matchingItemIds: string[] = [];
+
     for (const item of catalog) {
-      if (excludedRemembranceIds.has(item.id)) continue;
-      if (!isRemembranceWarTrueStoryMovie(item)) continue;
+      if (excludedIds.has(item.id)) continue;
+      if (!matchesMovie(item)) continue;
       const exactMs = getExactAddedTimestampMs(item);
-      remembranceEntries.push({
-        key: `remembrance-${item.id}`,
+      entries.push({
+        key: `${prefix}-${item.id}`,
         item,
         addedAtMs: exactMs ?? getItemAddedTimestampMs(item),
         sortYear: getEffectiveShelfSortYear(item, currentYear),
       });
+      matchingItemIds.push(item.id);
     }
+
+    for (const seriesEntry of groupedSeriesForSeasonal) {
+      if (seriesEntry.episodeIds.some((id) => excludedIds.has(id))) continue;
+      if (!matchesSeries(seriesEntry.matchCandidate)) continue;
+      entries.push({
+        key: `${prefix}-series-${seriesEntry.sKey}`,
+        item: seriesEntry.group.item,
+        seriesGroup: seriesEntry.group,
+        addedAtMs: seriesEntry.addedAtMs,
+        sortYear: seriesEntry.sortYear,
+      });
+      for (const id of seriesEntry.episodeIds) {
+        matchingItemIds.push(id);
+      }
+    }
+
+    entries.sort((a, b) =>
+      compareByCurrentYearDescendingThenRecent(
+        a.sortYear,
+        a.addedAtMs,
+        a.seriesGroup ? a.item.seriesName || a.item.title : a.item.title,
+        b.sortYear,
+        b.addedAtMs,
+        b.seriesGroup ? b.item.seriesName || b.item.title : b.item.title
+      )
+    );
+
+    const cleanEntries: LibraryShelfEntry[] = entries.map(
+      ({ sortYear: _sortYear, ...entry }) => entry
+    );
+    return { cleanEntries, matchingItemIds };
+  };
+
+  // 0a. Seasonal "Jour du Souvenir" folder: visible ONLY from November 1 to November 14 every year,
+  //     strictly hidden starting November 15, containing true-story war movies and series.
+  if (remembranceSeasonActive) {
+    const { cleanEntries, matchingItemIds } = buildSeasonalShelfEntries(
+      'remembrance',
+      excludedRemembranceIds,
+      isRemembranceWarTrueStoryMovie,
+      isRemembranceWarTrueStorySeries
+    );
     if (
-      remembranceEntries.length > 0 ||
+      cleanEntries.length > 0 ||
       (includeEmptyExcludedSeasonal && excludedRemembranceIds.size > 0)
     ) {
-      remembranceEntries.sort((a, b) =>
-        compareByCurrentYearDescendingThenRecent(
-          a.sortYear,
-          a.addedAtMs,
-          a.item.title,
-          b.sortYear,
-          b.addedAtMs,
-          b.item.title
-        )
-      );
-      const cleanRemembranceEntries: LibraryShelfEntry[] = remembranceEntries.map(
-        ({ sortYear: _sortYear, ...entry }) => entry
-      );
       topRecentShelves.push({
         id: 'seasonal::jour-du-souvenir',
         title: 'Jour du Souvenir',
         category: 'Film',
         genre: 'Guerre',
         filterKind: 'remembrance',
-        itemIds: cleanRemembranceEntries.map((entry) => entry.item.id),
-        entries: cleanRemembranceEntries,
+        itemIds: matchingItemIds,
+        entries: cleanEntries,
         latestAddedAtMs:
-          cleanRemembranceEntries.length > 0
-            ? Math.max(...cleanRemembranceEntries.map((entry) => entry.addedAtMs))
+          cleanEntries.length > 0
+            ? Math.max(...cleanEntries.map((entry) => entry.addedAtMs))
             : referenceNowMs,
       });
     }
   }
 
   // 0a-bis. Seasonal "Halloween" folder: visible ONLY from October 1 to November 1 every year,
-  //         strictly hidden starting November 2, containing only horror movies.
+  //         strictly hidden starting November 2, containing horror movies and series.
   if (halloweenSeasonActive) {
-    const halloweenEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
-    for (const item of catalog) {
-      if (excludedHalloweenIds.has(item.id)) continue;
-      if (!isHalloweenHorrorMovie(item)) continue;
-      const exactMs = getExactAddedTimestampMs(item);
-      halloweenEntries.push({
-        key: `halloween-${item.id}`,
-        item,
-        addedAtMs: exactMs ?? getItemAddedTimestampMs(item),
-        sortYear: getEffectiveShelfSortYear(item, currentYear),
-      });
-    }
+    const { cleanEntries, matchingItemIds } = buildSeasonalShelfEntries(
+      'halloween',
+      excludedHalloweenIds,
+      isHalloweenHorrorMovie,
+      isHalloweenHorrorSeries
+    );
     if (
-      halloweenEntries.length > 0 ||
+      cleanEntries.length > 0 ||
       (includeEmptyExcludedSeasonal && excludedHalloweenIds.size > 0)
     ) {
-      halloweenEntries.sort((a, b) =>
-        compareByCurrentYearDescendingThenRecent(
-          a.sortYear,
-          a.addedAtMs,
-          a.item.title,
-          b.sortYear,
-          b.addedAtMs,
-          b.item.title
-        )
-      );
-      const cleanHalloweenEntries: LibraryShelfEntry[] = halloweenEntries.map(
-        ({ sortYear: _sortYear, ...entry }) => entry
-      );
-      hasSeasonalHalloweenShelf = cleanHalloweenEntries.length > 0;
+      hasSeasonalHalloweenShelf = cleanEntries.length > 0;
       topRecentShelves.push({
         id: 'seasonal::halloween',
         title: 'Halloween',
         category: 'Film',
         genre: 'Horreur',
         filterKind: 'halloween',
-        itemIds: cleanHalloweenEntries.map((entry) => entry.item.id),
-        entries: cleanHalloweenEntries,
+        itemIds: matchingItemIds,
+        entries: cleanEntries,
         latestAddedAtMs:
-          cleanHalloweenEntries.length > 0
-            ? Math.max(...cleanHalloweenEntries.map((entry) => entry.addedAtMs))
+          cleanEntries.length > 0
+            ? Math.max(...cleanEntries.map((entry) => entry.addedAtMs))
             : referenceNowMs,
       });
     }
   }
 
   // 0b. Seasonal "Saint-Valentin" folder: visible ONLY from February 1 to February 20 every year,
-  //     strictly hidden starting February 21, containing only love/romance movies.
+  //     strictly hidden starting February 21, containing love/romance movies and series.
   if (valentineSeasonActive) {
-    const valentineEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
-    for (const item of catalog) {
-      if (excludedValentineIds.has(item.id)) continue;
-      if (!isValentineLoveMovie(item)) continue;
-      const exactMs = getExactAddedTimestampMs(item);
-      valentineEntries.push({
-        key: `valentine-${item.id}`,
-        item,
-        addedAtMs: exactMs ?? getItemAddedTimestampMs(item),
-        sortYear: getEffectiveShelfSortYear(item, currentYear),
-      });
-    }
+    const { cleanEntries, matchingItemIds } = buildSeasonalShelfEntries(
+      'valentine',
+      excludedValentineIds,
+      isValentineLoveMovie,
+      isValentineLoveSeries
+    );
     if (
-      valentineEntries.length > 0 ||
+      cleanEntries.length > 0 ||
       (includeEmptyExcludedSeasonal && excludedValentineIds.size > 0)
     ) {
-      valentineEntries.sort((a, b) =>
-        compareByCurrentYearDescendingThenRecent(
-          a.sortYear,
-          a.addedAtMs,
-          a.item.title,
-          b.sortYear,
-          b.addedAtMs,
-          b.item.title
-        )
-      );
-      const cleanValentineEntries: LibraryShelfEntry[] = valentineEntries.map(
-        ({ sortYear: _sortYear, ...entry }) => entry
-      );
-      hasSeasonalValentineShelf = cleanValentineEntries.length > 0;
+      hasSeasonalValentineShelf = cleanEntries.length > 0;
       topRecentShelves.push({
         id: 'seasonal::saint-valentin',
         title: 'Saint-Valentin',
         category: 'Film',
         genre: 'Romance',
         filterKind: 'valentine',
-        itemIds: cleanValentineEntries.map((entry) => entry.item.id),
-        entries: cleanValentineEntries,
+        itemIds: matchingItemIds,
+        entries: cleanEntries,
         latestAddedAtMs:
-          cleanValentineEntries.length > 0
-            ? Math.max(...cleanValentineEntries.map((entry) => entry.addedAtMs))
+          cleanEntries.length > 0
+            ? Math.max(...cleanEntries.map((entry) => entry.addedAtMs))
             : referenceNowMs,
       });
     }
   }
 
   // 0c. Seasonal "Temps des Fêtes" folder: visible ONLY from December 1 to January 31 every year,
-  //     strictly hidden starting February 1, containing only Christmas & Holiday movies.
+  //     strictly hidden starting February 1, containing Christmas & Holiday movies and series.
   if (holidaySeasonActive) {
-    const holidayEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
-    for (const item of catalog) {
-      if (excludedHolidayIds.has(item.id)) continue;
-      if (!isHolidayChristmasMovie(item)) continue;
-      const exactMs = getExactAddedTimestampMs(item);
-      holidayEntries.push({
-        key: `holiday-${item.id}`,
-        item,
-        addedAtMs: exactMs ?? getItemAddedTimestampMs(item),
-        sortYear: getEffectiveShelfSortYear(item, currentYear),
-      });
-    }
+    const { cleanEntries, matchingItemIds } = buildSeasonalShelfEntries(
+      'holiday',
+      excludedHolidayIds,
+      isHolidayChristmasMovie,
+      isHolidayChristmasSeries
+    );
     if (
-      holidayEntries.length > 0 ||
+      cleanEntries.length > 0 ||
       (includeEmptyExcludedSeasonal && excludedHolidayIds.size > 0)
     ) {
-      holidayEntries.sort((a, b) =>
-        compareByCurrentYearDescendingThenRecent(
-          a.sortYear,
-          a.addedAtMs,
-          a.item.title,
-          b.sortYear,
-          b.addedAtMs,
-          b.item.title
-        )
-      );
-      const cleanHolidayEntries: LibraryShelfEntry[] = holidayEntries.map(
-        ({ sortYear: _sortYear, ...entry }) => entry
-      );
-      hasSeasonalHolidayShelf = cleanHolidayEntries.length > 0;
+      hasSeasonalHolidayShelf = cleanEntries.length > 0;
       topRecentShelves.push({
         id: 'seasonal::temps-des-fetes',
         title: 'Temps des Fêtes',
         category: 'Film',
         genre: 'Noël',
         filterKind: 'holiday',
-        itemIds: cleanHolidayEntries.map((entry) => entry.item.id),
-        entries: cleanHolidayEntries,
+        itemIds: matchingItemIds,
+        entries: cleanEntries,
         latestAddedAtMs:
-          cleanHolidayEntries.length > 0
-            ? Math.max(...cleanHolidayEntries.map((entry) => entry.addedAtMs))
+          cleanEntries.length > 0
+            ? Math.max(...cleanEntries.map((entry) => entry.addedAtMs))
             : referenceNowMs,
       });
     }
@@ -2776,17 +3174,7 @@ export function buildLibraryShelves(
 
   // 2. Rank TV series by the most recently added episode, and build Nouveautés Séries (year desc from current year)
   //    plus Nouvelles saisons ajoutées (Episode 1 only + series cover art, zero duplicate cover art).
-  const allSeriesItems = catalog.filter((item) => isSeriesCatalogEntry(item));
-  const groupedAllSeries = groupCatalogSeriesForDisplay(allSeriesItems, progressMap);
   if (groupedAllSeries.length > 0) {
-    const newestAddedBySeries = new Map<string, number>();
-    for (const episode of allSeriesItems) {
-      const key =
-        normalizeSeriesKeyLocal(episode.seriesName || extractSeriesBaseName(episode)) || episode.id;
-      const addedAtMs = getItemAddedTimestampMs(episode);
-      newestAddedBySeries.set(key, Math.max(newestAddedBySeries.get(key) || 0, addedAtMs));
-    }
-
     const entries = groupedAllSeries
       .map((group) => {
         const key =
@@ -2811,35 +3199,6 @@ export function buildLibraryShelves(
       entries,
       latestAddedAtMs: entries[0]?.addedAtMs || 0,
     });
-  }
-
-  const recentSeriesLatestByKey = new Map<string, number>();
-  const recentSeriesVerifiedYearByKey = new Map<string, number>();
-  const recentSeriesFallbackYearByKey = new Map<string, number>();
-  const seriesEpisodeIdsByKey = new Map<string, string[]>();
-  for (const ep of allSeriesItems) {
-    const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
-    let ids = seriesEpisodeIdsByKey.get(sKey);
-    if (!ids) {
-      ids = [];
-      seriesEpisodeIdsByKey.set(sKey, ids);
-    }
-    ids.push(ep.id);
-
-    const exactMs = getExactAddedTimestampMs(ep);
-    if (exactMs === null) continue;
-    const prevMs = recentSeriesLatestByKey.get(sKey) || 0;
-    if (exactMs > prevMs) recentSeriesLatestByKey.set(sKey, exactMs);
-    const epYear = getEffectiveShelfSortYear(ep, currentYear);
-    if (epYear > 0) {
-      if (isYearExplicitOrVerified(ep, currentYear)) {
-        if (epYear > (recentSeriesVerifiedYearByKey.get(sKey) || 0)) {
-          recentSeriesVerifiedYearByKey.set(sKey, epYear);
-        }
-      } else if (epYear > (recentSeriesFallbackYearByKey.get(sKey) || 0)) {
-        recentSeriesFallbackYearByKey.set(sKey, epYear);
-      }
-    }
   }
   if (recentSeriesLatestByKey.size > 0) {
     const sortedRecentSeries = groupedAllSeries

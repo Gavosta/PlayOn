@@ -49,6 +49,7 @@ import {
 } from '../utils/format';
 import {
   buildLibraryShelves,
+  extractSeriesBaseName,
   getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
   isSeasonalThemeShelfId,
@@ -1491,18 +1492,23 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                       Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
                     </p>
                     <div className="flex flex-wrap gap-1.5">
-                      {excludedItems.map((exItem) => (
-                        <button
-                          key={`restore-${shelf.id}-${exItem.id}`}
-                          type="button"
-                          onClick={() => onToggleSeasonalExclusion?.(shelf.id, exItem.id, false)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#151A26] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] cursor-pointer"
-                          title={`Remettre ${exItem.title} dans ${shelf.title}`}
-                        >
-                          <RotateCcw className="w-3 h-3 shrink-0" />
-                          <span className="truncate max-w-[180px]">{exItem.title}</span>
-                        </button>
-                      ))}
+                      {excludedItems.map((exItem) => {
+                        const exLabel = isSeriesCatalogEntry(exItem)
+                          ? exItem.seriesName || extractSeriesBaseName(exItem) || exItem.title
+                          : exItem.title;
+                        return (
+                          <button
+                            key={`restore-${shelf.id}-${exItem.id}`}
+                            type="button"
+                            onClick={() => onToggleSeasonalExclusion?.(shelf.id, exItem.id, false)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#151A26] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] cursor-pointer"
+                            title={`Remettre ${exLabel} dans ${shelf.title}`}
+                          >
+                            <RotateCcw className="w-3 h-3 shrink-0" />
+                            <span className="truncate max-w-[180px]">{exLabel}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -1529,8 +1535,11 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')
                 }
                 renderItem={(entry, idx) => {
-                  const { item } = entry;
-                  const isWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                  const { item, seriesGroup } = entry;
+                  const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
+                  const isWatched = isGroupedSeries
+                    ? isSeriesItemWatchedFromLookup(seriesWatchLookup, item, progressMap)
+                    : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
                   return (
                     <MediaPosterCard
                       key={`${shelf.id}-${entry.key}`}
@@ -1539,10 +1548,12 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                       savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
                       durationSec={progressMap[item.id]?.durationSec || 0}
                       isWatched={isWatched}
-                      inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, false)}
-                      isFavorite={isMediaInCollectionLookup(favoritesLookup, item, false)}
+                      inWatchlist={isMediaInCollectionLookup(watchlistLookup, item, isGroupedSeries)}
+                      isFavorite={isMediaInCollectionLookup(favoritesLookup, item, isGroupedSeries)}
                       priority={shelfIdx === 0 && idx < 5}
                       featured
+                      seriesGroup={seriesGroup}
+                      actionAsSeriesGroup={isGroupedSeries}
                       isFollowing={Boolean(
                         getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!)
                       )}

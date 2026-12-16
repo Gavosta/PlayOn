@@ -127,6 +127,15 @@ import {
   deriveUsernameFromDisplayName,
   findAuthenticatedLoginUser,
 } from './server/authLookup.ts';
+import {
+  deduplicateCatalogItems,
+  deduplicateHostFolders,
+  isAuxiliaryHostDirectoryName,
+  isAuxiliaryHostMediaFilename,
+  isAuxiliaryHostRelativePath,
+  normalizeHostPathKey,
+  resolveCanonicalHostPathKey,
+} from './server/hostSyncDedup.ts';
 import type {
   AdminDashboardStats,
   AdminHistoryEntry,
@@ -923,12 +932,33 @@ function readCatalog(): MediaItem[] {
           sourceLabel,
         };
       });
+    const dedupedCatalog = deduplicateCatalogItems(cleaned, (item) => {
+      if (item.sourcePath) {
+        return normalizeHostPathKey(item.sourcePath);
+      }
+      if (
+        !item.isSample &&
+        item.originType === 'upload' &&
+        item.filename &&
+        !path.isAbsolute(item.filename)
+      ) {
+        const candidate = path.resolve(UPLOADS_DIR, item.filename);
+        if (isPathInsideDir(candidate, UPLOADS_DIR) && candidate !== path.resolve(UPLOADS_DIR)) {
+          return normalizeHostPathKey(candidate);
+        }
+      }
+      return '';
+    });
+    const finalCatalog = dedupedCatalog.items;
+    if (dedupedCatalog.removedCount > 0) {
+      modified = true;
+    }
     if (modified) {
-      fs.writeFileSync(CATALOG_PATH, JSON.stringify(cleaned, null, 2), 'utf8');
+      fs.writeFileSync(CATALOG_PATH, JSON.stringify(finalCatalog, null, 2), 'utf8');
     }
     const postStat = modified ? fs.statSync(CATALOG_PATH) : stat;
-    catalogCache = { mtimeMs: postStat.mtimeMs, size: postStat.size, items: cleaned };
-    return cleaned.map((item) => ({ ...item }));
+    catalogCache = { mtimeMs: postStat.mtimeMs, size: postStat.size, items: finalCatalog };
+    return finalCatalog.map((item) => ({ ...item }));
   } catch {
     return [];
   }
@@ -1221,10 +1251,18 @@ function readHostFolders(): HostFolderEntry[] {
         ...entry,
         existsOnHost: fs.existsSync(entry.path),
       }));
-    if (modified) {
-      fs.writeFileSync(FOLDERS_PATH, JSON.stringify(filtered, null, 2), 'utf8');
+    const dedupedFolders = deduplicateHostFolders(filtered);
+    if (dedupedFolders.removedCount > 0) {
+      modified = true;
     }
-    return filtered;
+    if (modified) {
+      fs.writeFileSync(
+        FOLDERS_PATH,
+        JSON.stringify(dedupedFolders.folders, null, 2),
+        'utf8'
+      );
+    }
+    return dedupedFolders.folders;
   } catch {
     return [];
   }
@@ -2728,17 +2766,15 @@ function findSeriesSiblingIndices(catalog: MediaItem[], target: MediaItem): numb
 
 function collectMediaFilesRecursive(rootDir: string, maxDepth = 6): string[] {
   const results: string[] = [];
-  const skipDirs = new Set([
-    '$recycle.bin',
-    'system volume information',
-    'node_modules',
-    'windows',
-    'program files',
-    'program files (x86)',
-  ]);
+  const visitedDirs = new Set<string>();
 
   const walk = (dir: string, depth: number) => {
     if (depth > maxDepth) return;
+    const dirKey = resolveCanonicalHostPathKey(dir);
+    if (dirKey) {
+      if (visitedDirs.has(dirKey)) return;
+      visitedDirs.add(dirKey);
+    }
     let entries: fs.Dirent[] = [];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -2749,12 +2785,12 @@ function collectMediaFilesRecursive(rootDir: string, maxDepth = 6): string[] {
       if (entry.name.startsWith('.')) continue;
       const fullPath = path.resolve(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!skipDirs.has(entry.name.toLowerCase())) {
+        if (!isAuxiliaryHostDirectoryName(entry.name)) {
           walk(fullPath, depth + 1);
         }
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
-        if (MEDIA_EXTS.has(ext)) {
+        if (MEDIA_EXTS.has(ext) && !isAuxiliaryHostMediaFilename(entry.name)) {
           results.push(fullPath);
         }
       }
@@ -2966,8 +3002,37 @@ async function runWithConcurrency<T>(
 
 let activeHostSyncCount = 0;
 let pendingHostSyncItems = 0;
+let hostSyncQueue: Promise<unknown> = Promise.resolve();
 
-async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
+function getCatalogItemCanonicalPathKey(
+  item: MediaItem,
+  folders: HostFolderEntry[]
+): string {
+  const resolved = resolveMediaFilePath(item, folders);
+  if (resolved) {
+    return resolveCanonicalHostPathKey(resolved);
+  }
+  if (item.sourcePath) {
+    return resolveCanonicalHostPathKey(item.sourcePath);
+  }
+  return '';
+}
+
+function syncHostFoldersInternal(targetFolderId?: string): Promise<{
+  syncedFolders: number;
+  addedCount: number;
+  removedCount: number;
+  updatedCount: number;
+  totalCount: number;
+  items: MediaItem[];
+  folders: HostFolderEntry[];
+}> {
+  const run = hostSyncQueue.then(() => runSyncHostFoldersInternal(targetFolderId));
+  hostSyncQueue = run.catch(() => {});
+  return run;
+}
+
+async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
   syncedFolders: number;
   addedCount: number;
   removedCount: number;
@@ -2986,13 +3051,53 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
 
   const pruned = pruneMissingHostMedia(catalog, targetFolders);
   catalog = pruned.items;
-  const removedCount = pruned.removedCount;
-  let updatedCount = 0;
-  const existingFolders = targetFolders.filter((folder) => isExistingDirectory(folder.path));
+  let removedCount = pruned.removedCount;
+  const availableTargetFolders = targetFolders.filter((folder) => isExistingDirectory(folder.path));
 
-  const existingSourcePaths = new Set(
-    catalog.map((c) => (c.sourcePath ? path.resolve(c.sourcePath) : '')).filter(Boolean)
+  const withoutAuxiliary = catalog.filter((item) => {
+    if (
+      item.originType !== 'host-folder' ||
+      !item.sourcePath ||
+      isManualMetadataLocked(item)
+    ) {
+      return true;
+    }
+    const matchingFolder = availableTargetFolders
+      .filter((folder) => isPathInsideDir(item.sourcePath!, folder.path))
+      .sort((a, b) => path.resolve(b.path).length - path.resolve(a.path).length)[0];
+    if (!matchingFolder) return true;
+    const rel = path.relative(path.resolve(matchingFolder.path), path.resolve(item.sourcePath));
+    if (isAuxiliaryHostRelativePath(rel)) {
+      removedCount += 1;
+      return false;
+    }
+    return true;
+  });
+  catalog = withoutAuxiliary;
+
+  const initialDedup = deduplicateCatalogItems(catalog, (item) =>
+    getCatalogItemCanonicalPathKey(item, folders)
   );
+  if (initialDedup.removedCount > 0) {
+    catalog = initialDedup.items;
+    removedCount += initialDedup.removedCount;
+    for (const dup of initialDedup.removedItems) {
+      cleanupReplacedCoverFile(dup.posterUrl, catalog, dup.id);
+      cleanupReplacedCoverFile(dup.backdropUrl, catalog, dup.id);
+    }
+  }
+
+  let updatedCount = 0;
+  const existingFolders = availableTargetFolders;
+
+  const catalogByPathKey = new Map<string, MediaItem>();
+  for (const c of catalog) {
+    const key = getCatalogItemCanonicalPathKey(c, folders);
+    if (key && !catalogByPathKey.has(key)) {
+      catalogByPathKey.set(key, c);
+    }
+  }
+  const seenCanonicalFilesInRun = new Set<string>();
 
   const newlyAdded: MediaItem[] = [];
   for (const folder of existingFolders) {
@@ -3000,17 +3105,20 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
     const files = collectMediaFilesRecursive(resolvedDir, 6);
     const dirMediaCounts = new Map<string, number>();
     for (const fPath of files) {
-      const parent = path.dirname(fPath);
+      const parent = normalizeHostPathKey(path.dirname(fPath));
       dirMediaCounts.set(parent, (dirMediaCounts.get(parent) || 0) + 1);
     }
     let folderTotalPresent = 0;
 
     for (const fullFilePath of files) {
-      const prefix = resolvedDir.endsWith(path.sep) ? resolvedDir : resolvedDir + path.sep;
-      if (!fullFilePath.startsWith(prefix)) continue;
+      if (!isPathInsideDir(fullFilePath, resolvedDir)) continue;
       folderTotalPresent += 1;
 
-      const siblingCount = dirMediaCounts.get(path.dirname(fullFilePath)) || 1;
+      const fileKey = resolveCanonicalHostPathKey(fullFilePath);
+      if (fileKey && seenCanonicalFilesInRun.has(fileKey)) continue;
+      if (fileKey) seenCanonicalFilesInRun.add(fileKey);
+
+      const siblingCount = dirMediaCounts.get(normalizeHostPathKey(path.dirname(fullFilePath))) || 1;
       const filename = path.basename(fullFilePath);
       const ext = path.extname(filename).toLowerCase();
       const mediaKind: MediaKind = AUDIO_EXTS.has(ext) ? 'audio' : 'video';
@@ -3021,9 +3129,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         mediaKind,
         siblingCount
       );
-      const existingMatch = catalog.find(
-        (c) => c.sourcePath && path.resolve(c.sourcePath) === fullFilePath
-      );
+      const existingMatch = fileKey ? catalogByPathKey.get(fileKey) : undefined;
       if (existingMatch) {
         let itemUpdated = false;
         const preferredFolder =
@@ -3147,7 +3253,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         if (itemUpdated) updatedCount += 1;
         continue;
       }
-      if (existingSourcePaths.has(fullFilePath)) continue;
+      if (fileKey && catalogByPathKey.has(fileKey)) continue;
 
       let stat: fs.Stats;
       try {
@@ -3220,7 +3326,9 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
       };
       newlyAdded.push(item);
       catalog.unshift(item);
-      existingSourcePaths.add(fullFilePath);
+      if (fileKey) {
+        catalogByPathKey.set(fileKey, item);
+      }
     }
 
     const folderIdx = folders.findIndex((f) => f.id === folder.id);
@@ -3288,7 +3396,21 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
     });
   }
 
-  if (newlyAdded.length > 0 || removedCount > 0 || toEnrich.length > 0 || existingFolders.length > 0) {
+  const finalDedup = deduplicateCatalogItems(catalog, (item) =>
+    getCatalogItemCanonicalPathKey(item, folders)
+  );
+  if (finalDedup.removedCount > 0) {
+    catalog = finalDedup.items;
+    removedCount += finalDedup.removedCount;
+  }
+
+  if (
+    newlyAdded.length > 0 ||
+    removedCount > 0 ||
+    updatedCount > 0 ||
+    toEnrich.length > 0 ||
+    existingFolders.length > 0
+  ) {
     writeCatalog(catalog);
     writeHostFolders(folders);
   }
@@ -10044,6 +10166,24 @@ async function startServer() {
         : 'external';
 
     const folders = readHostFolders();
+    const requestedFolderKey = resolveCanonicalHostPathKey(rawPath);
+    const existingDuplicateFolder = requestedFolderKey
+      ? folders.find((f) => resolveCanonicalHostPathKey(f.path) === requestedFolderKey)
+      : undefined;
+    if (existingDuplicateFolder) {
+      let addedCount = 0;
+      let updatedFolder = existingDuplicateFolder;
+      if (existingDuplicateFolder.existsOnHost) {
+        const syncResult = await syncHostFoldersInternal(existingDuplicateFolder.id);
+        addedCount = syncResult.addedCount;
+        updatedFolder =
+          syncResult.folders.find((f) => f.id === existingDuplicateFolder.id) ||
+          existingDuplicateFolder;
+      }
+      res.status(200).json({ folder: updatedFolder, addedCount });
+      return;
+    }
+
     const newFolder: HostFolderEntry = {
       id: `folder-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       path: rawPath,

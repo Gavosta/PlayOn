@@ -2409,13 +2409,44 @@ export default function App() {
     return ids && ids.length > 0 ? new Set(ids) : null;
   }, [seasonalExclusions, selectedShelf]);
 
+  const selectedShelfExcludedSeriesKeys = useMemo(() => {
+    if (!selectedShelfExcludedIdSet || selectedShelfExcludedIdSet.size === 0) return null;
+    const keys = new Set<string>();
+    for (const item of catalog) {
+      if (!selectedShelfExcludedIdSet.has(item.id)) continue;
+      if (!isSeriesCatalogEntry(item)) continue;
+      const sKey = normalizeSeriesKey(item.seriesName || extractSeriesBaseName(item));
+      if (sKey) keys.add(sKey);
+    }
+    return keys.size > 0 ? keys : null;
+  }, [catalog, selectedShelfExcludedIdSet]);
+
   const selectedShelfItemIdSet = useMemo(() => {
     if (!selectedShelf?.itemIds) return null;
     if (!selectedShelfExcludedIdSet || selectedShelfExcludedIdSet.size === 0) {
       return new Set(selectedShelf.itemIds);
     }
-    return new Set(selectedShelf.itemIds.filter((id) => !selectedShelfExcludedIdSet.has(id)));
-  }, [selectedShelf, selectedShelfExcludedIdSet]);
+    const seriesKeyById = selectedShelfExcludedSeriesKeys
+      ? new Map<string, string>(
+          catalog
+            .filter((item) => isSeriesCatalogEntry(item))
+            .map((item) => [
+              item.id,
+              normalizeSeriesKey(item.seriesName || extractSeriesBaseName(item)),
+            ])
+        )
+      : null;
+    return new Set(
+      selectedShelf.itemIds.filter((id) => {
+        if (selectedShelfExcludedIdSet.has(id)) return false;
+        if (selectedShelfExcludedSeriesKeys && seriesKeyById) {
+          const sKey = seriesKeyById.get(id);
+          if (sKey && selectedShelfExcludedSeriesKeys.has(sKey)) return false;
+        }
+        return true;
+      })
+    );
+  }, [catalog, selectedShelf, selectedShelfExcludedIdSet, selectedShelfExcludedSeriesKeys]);
 
   const filteredCatalog = useMemo(() => {
     if (!isFilteredViewActive) return [];
@@ -3578,24 +3609,31 @@ export default function App() {
                                       {(seasonalExclusions[selectedShelf.id] || [])
                                         .map((id) => catalog.find((m) => m.id === id))
                                         .filter((m): m is MediaItem => Boolean(m))
-                                        .map((exItem) => (
-                                          <button
-                                            key={`shelf-restore-${selectedShelf.id}-${exItem.id}`}
-                                            type="button"
-                                            onClick={() =>
-                                              void handleToggleSeasonalExclusion(
-                                                selectedShelf.id,
-                                                exItem.id,
-                                                false
-                                              )
-                                            }
-                                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171C28] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] cursor-pointer"
-                                            title={`Remettre ${exItem.title} dans ${selectedShelf.title}`}
-                                          >
-                                            <RotateCcw className="w-3 h-3 shrink-0" />
-                                            <span>{exItem.title}</span>
-                                          </button>
-                                        ))}
+                                        .map((exItem) => {
+                                          const exLabel = isSeriesCatalogEntry(exItem)
+                                            ? exItem.seriesName ||
+                                              extractSeriesBaseName(exItem) ||
+                                              exItem.title
+                                            : exItem.title;
+                                          return (
+                                            <button
+                                              key={`shelf-restore-${selectedShelf.id}-${exItem.id}`}
+                                              type="button"
+                                              onClick={() =>
+                                                void handleToggleSeasonalExclusion(
+                                                  selectedShelf.id,
+                                                  exItem.id,
+                                                  false
+                                                )
+                                              }
+                                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171C28] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] cursor-pointer"
+                                              title={`Remettre ${exLabel} dans ${selectedShelf.title}`}
+                                            >
+                                              <RotateCcw className="w-3 h-3 shrink-0" />
+                                              <span>{exLabel}</span>
+                                            </button>
+                                          );
+                                        })}
                                     </div>
                                   </div>
                                 )}
@@ -4618,7 +4656,8 @@ export default function App() {
       if (
         shelf.category === 'Séries' ||
         shelf.filterKind === 'recent-series' ||
-        shelf.filterKind === 'recent-seasons'
+        shelf.filterKind === 'recent-seasons' ||
+        isSeasonalThemeShelfId(shelf.id)
       ) {
         setSelectedProvenance('Toutes');
       }
