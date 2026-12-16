@@ -6015,8 +6015,8 @@ class MainActivity : Activity() {
             if (!cookie.isNullOrBlank()) requestProperties["Cookie"] = cookie
             val httpFactory = DefaultHttpDataSource.Factory()
                 .setUserAgent("PlayOnAndroid/${RELEASE_VERSION}")
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(30_000)
+                .setConnectTimeoutMs(20_000)
+                .setReadTimeoutMs(45_000)
                 .setAllowCrossProtocolRedirects(true)
                 .setDefaultRequestProperties(requestProperties)
             val mediaSourceFactory = DefaultMediaSourceFactory(
@@ -6122,7 +6122,7 @@ class MainActivity : Activity() {
 
     private fun scheduleNativePlayerStartupTimeout() {
         mainHandler.removeCallbacks(nativePlayerStartupTimeoutRunnable)
-        mainHandler.postDelayed(nativePlayerStartupTimeoutRunnable, 35000L)
+        mainHandler.postDelayed(nativePlayerStartupTimeoutRunnable, 45000L)
     }
 
     private fun stopNativeExoPlayer(reason: String, notifyWeb: Boolean = true, errorMessage: String? = null) {

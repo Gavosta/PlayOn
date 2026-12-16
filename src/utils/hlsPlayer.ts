@@ -58,8 +58,8 @@ export function mountMseHlsPlayer({
     highBufferWatchdogPeriod: 2,
     nudgeOffset: 0.25,
     nudgeMaxRetry: 10,
-    fragLoadingTimeOut: 26000,
-    manifestLoadingTimeOut: 28000,
+    fragLoadingTimeOut: 30000,
+    manifestLoadingTimeOut: 30000,
     fragLoadingMaxRetry: 10,
     fragLoadingRetryDelay: 900,
     fragLoadingMaxRetryTimeout: 10000,
@@ -91,7 +91,7 @@ export function mountMseHlsPlayer({
     startupWatchdogTimer = null;
     if (destroyed || hasBufferedFirstSegment) return;
     onFatalError?.('hls-startup-timeout');
-  }, 15_000);
+  }, 28_000);
 
   const clearStartupWatchdog = () => {
     if (startupWatchdogTimer !== null) {

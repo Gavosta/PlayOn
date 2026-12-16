@@ -258,13 +258,13 @@ describe('Android native video playback package', () => {
     assert.match(activity, /MimeTypes\.APPLICATION_M3U8/);
     assert.match(activity, /isTrustedMediaStreamUrl\(url\)/);
     assert.match(activity, /ExoPlayer\.Builder\(this\)\.build\(\)/);
-    assert.match(activity, /setReadTimeoutMs\(30_000\)/);
+    assert.match(activity, /setReadTimeoutMs\(45_000\)/);
     assert.match(activity, /setAllowCrossProtocolRedirects\(true\)/);
     assert.match(activity, /if \(startPositionMs > 0L\)/);
     assert.match(activity, /import android\.graphics\.Bitmap/);
     assert.match(activity, /override fun getDefaultVideoPoster\(\): Bitmap\?/);
     assert.match(activity, /scheduleNativePlayerStartupTimeout\(\)/);
-    assert.match(activity, /postDelayed\(nativePlayerStartupTimeoutRunnable, 35000L\)/);
+    assert.match(activity, /postDelayed\(nativePlayerStartupTimeoutRunnable, 45000L\)/);
     assert.match(activity, /if \(player\.playWhenReady && !player\.isPlaying\) \{\s*stopNativeExoPlayer\("error"\)/);
     assert.match(activity, /PlayerView\(this\)/);
     assert.match(activity, /playon-exoplayer-event/);

@@ -9399,7 +9399,8 @@ async function startServer() {
     if (
       item.durationSec > 0 &&
       (item.videoCodec || item.audioCodec) &&
-      (item.audioTracks !== undefined || item.mediaKind === 'audio') &&
+      ((Array.isArray(item.audioTracks) && item.audioTracks.length > 0) ||
+        item.mediaKind === 'audio') &&
       (item.bitDepth !== undefined || item.mediaKind === 'audio')
     ) {
       res.json({
@@ -9596,7 +9597,7 @@ async function startServer() {
         : 0;
     const audioTrackCount = item.audioTracks?.length || 0;
     const audioTrackIndex =
-      audioTrackCount > 0 ? Math.min(parsedTrack, audioTrackCount - 1) : 0;
+      audioTrackCount > 0 ? Math.min(parsedTrack, audioTrackCount - 1) : parsedTrack;
 
     const startSec =
       typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
@@ -9743,11 +9744,17 @@ async function startServer() {
     }
 
     // Probe unprobed files, missing duration, bitDepth or multi-audio tracks on-the-fly
+    const requestedTrack =
+      typeof req.query.atrack === 'string' && Number.isFinite(Number(req.query.atrack))
+        ? Math.max(0, Math.floor(Number(req.query.atrack)))
+        : 0;
     if (
       (!item.videoCodec && !item.audioCodec) ||
       !item.durationSec ||
       (item.mediaKind !== 'audio' && item.bitDepth === undefined) ||
-      (item.mediaKind !== 'audio' && item.audioTracks === undefined)
+      (item.mediaKind !== 'audio' &&
+        (item.audioTracks === undefined ||
+          (item.audioTracks.length === 0 && requestedTrack > 0)))
     ) {
       const probed = probeMediaFile(filePath);
       if (probed) {

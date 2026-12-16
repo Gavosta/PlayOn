@@ -233,12 +233,13 @@ function isLikelyTvAutoTranscoded(
     return true;
   }
 
-  const primaryChannels = item.audioTracks?.[0]?.channels;
+  const primaryAudio = item.audioTracks?.[0];
+  const primaryChannels = primaryAudio?.channels;
   if (item.mediaKind !== 'audio' && primaryChannels && primaryChannels > 2) {
     return true;
   }
 
-  const ac = (item.audioCodec || '').toLowerCase();
+  const ac = (primaryAudio?.codec || item.audioCodec || '').toLowerCase();
   if (ac.includes('e-ac3') || ac.includes('eac3')) {
     if (!caps.supportsEac3) return true;
   } else if (ac.includes('ac3')) {
@@ -784,7 +785,8 @@ export function TvReceiverScreen({
 
       const needsProbe =
         activeMedia.durationSec <= 0 ||
-        (activeMedia.audioTracks === undefined && activeMedia.mediaKind !== 'audio');
+        ((!Array.isArray(activeMedia.audioTracks) || activeMedia.audioTracks.length === 0) &&
+          activeMedia.mediaKind !== 'audio');
       if (needsProbe) {
         const qs = ticket ? `?ticket=${encodeURIComponent(ticket)}` : '';
         const probeRes = await fetch(
@@ -2291,7 +2293,13 @@ export function TvReceiverScreen({
       fallbackLevel >= 1 ||
       activeQuality !== 'original' ||
       audioTrackIndex > 0 ||
-      isLikelyTvAutoTranscoded(localMedia, tvCodecCaps);
+      isLikelyTvAutoTranscoded(
+        {
+          ...localMedia,
+          audioTracks: localMedia.audioTracks?.length ? localMedia.audioTracks : probedAudioTracks,
+        },
+        tvCodecCaps
+      );
     const activeTvStreamStartSec =
       needsTranscodeStream && transcodeStartSec > 0 ? Math.floor(transcodeStartSec) : 0;
     const transportMode = selectTvStreamTransport({
@@ -2368,7 +2376,10 @@ export function TvReceiverScreen({
         );
         internalReloadingRef.current = true;
         tvHlsFatalRetriesRef.current += 1;
-        if (!hasMediaStartedRef.current || tvHlsFatalRetriesRef.current >= 2) {
+        if (!safeMode && tvHlsFatalRetriesRef.current === 1) {
+          setSafeMode(true);
+          setFallbackLevel((f) => (f < 1 ? 1 : f));
+        } else if (!hasMediaStartedRef.current || tvHlsFatalRetriesRef.current >= 2) {
           setMseHlsFailed(true);
           setSafeMode(true);
           setFallbackLevel((f) => (f < 1 ? 1 : f));
@@ -2477,7 +2488,13 @@ export function TvReceiverScreen({
         safeMode ||
         activeQuality !== 'original' ||
         nextTrackIndex > 0 ||
-        isLikelyTvAutoTranscoded(localMedia, tvCodecCaps);
+        isLikelyTvAutoTranscoded(
+          {
+            ...localMedia,
+            audioTracks: localMedia.audioTracks?.length ? localMedia.audioTracks : probedAudioTracks,
+          },
+          tvCodecCaps
+        );
       if (!stayTranscoded) {
         pendingNativeSeekRef.current = pos;
         setTranscodeStartSec(0);

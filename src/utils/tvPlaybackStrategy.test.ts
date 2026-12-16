@@ -211,6 +211,21 @@ describe('Fire TV playback strategy', () => {
       }),
       'direct'
     );
+    // PlayOnAndroid WebView fallback uses MSE HLS (with worker disabled) instead of chunked empty_moov MP4
+    assert.equal(
+      selectTvStreamTransport({
+        isAppleWebKit: false,
+        isAndroidOrFireTv: true,
+        preferDirect: false,
+        isAudio: false,
+        needsTranscodeStream: true,
+        fallbackLevel: 1,
+        supportsMseHls: true,
+        mseHlsFailed: false,
+        forceH264Aac: true,
+      }),
+      'mse-hls'
+    );
     assert.equal(
       selectTvStreamTransport({
         isAppleWebKit: false,

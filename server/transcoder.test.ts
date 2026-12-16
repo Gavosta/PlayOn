@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildAudioOnlyAacOutputArgs,
   buildAudioOnlyMp3OutputArgs,
+  buildVideoOutputAudioArgs,
   parseFfprobeOutput,
 } from './transcoder.ts';
 
@@ -53,4 +54,37 @@ test('builds a stereo MP3 fallback stream for clients that reject AAC', () => {
   assert.equal(args[args.indexOf('-ac') + 1], '2');
   assert.equal(args[args.indexOf('-b:a') + 1], '320k');
   assert.equal(args[args.indexOf('-f') + 1], 'mp3');
+});
+
+test('re-encodes and resamples secondary audio tracks and HLS TS audio instead of copying raw packets', () => {
+  const baseOpts = {
+    filePath: '/media/movie.mp4',
+    mediaKind: 'video' as const,
+    quality: 'original' as const,
+    videoCodec: 'auto' as const,
+    audioCodec: 'auto' as const,
+    audioLayout: 'auto' as const,
+    hardwareMode: 'cpu' as const,
+    sourceAudioCodec: 'aac',
+    sourceAudioChannels: 2,
+    audioTrackIndex: 0,
+  };
+
+  const mp4PrimaryArgs = buildVideoOutputAudioArgs(baseOpts, false, true, false);
+  assert.deepEqual(mp4PrimaryArgs, ['-c:a', 'copy']);
+
+  const secondaryTrackArgs = buildVideoOutputAudioArgs(
+    { ...baseOpts, audioTrackIndex: 1 },
+    false,
+    true,
+    false
+  );
+  assert.equal(secondaryTrackArgs[secondaryTrackArgs.indexOf('-c:a') + 1], 'aac');
+  assert.equal(secondaryTrackArgs[secondaryTrackArgs.indexOf('-ac') + 1], '2');
+  assert.ok(secondaryTrackArgs.includes('aresample=async=1:first_pts=0'));
+
+  const hlsPrimaryArgs = buildVideoOutputAudioArgs(baseOpts, false, true, true);
+  assert.equal(hlsPrimaryArgs[hlsPrimaryArgs.indexOf('-c:a') + 1], 'aac');
+  assert.equal(hlsPrimaryArgs[hlsPrimaryArgs.indexOf('-ac') + 1], '2');
+  assert.ok(hlsPrimaryArgs.includes('aresample=async=1:first_pts=0'));
 });

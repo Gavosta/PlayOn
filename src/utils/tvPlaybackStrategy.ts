@@ -117,11 +117,10 @@ export function shouldForceSafeVideoTranscode(opts: {
  * Selects the optimal playback transport:
  * - Apple WebKit (iPad / iPhone / Safari) uses native `<video src=".../hls/index.m3u8">`
  *   across quality step-downs unless native HLS itself failed (`appleHlsFailed`).
- * - Native PlayOn Android uses progressive MP4 streams when transcoding.
- * - Non-Apple browsers (Android tablets — even in Chrome Desktop Mode — Fire TV,
- *   Chromebook/Windows tablets, and Desktop Chrome/Edge/Firefox) use `hls.js` MSE
- *   over discrete 2s `.ts` segments when transcoding H.264/AAC, buffering smoothly
- *   and recovering from Wi-Fi hiccups without stopping or restarting from 0.
+ * - Fire TV Silk/WebView may prefer progressive direct streams when requested (`preferDirect`).
+ * - Non-Apple browsers (PlayOn Android WebView fallback, Android tablets — even in Chrome Desktop Mode —
+ *   and Desktop Chrome/Edge/Firefox) use `hls.js` MSE over discrete 2s `.ts` segments when transcoding
+ *   H.264/AAC, buffering smoothly and recovering from Wi-Fi hiccups without stopping or restarting from 0.
  * - Falls back cleanly to direct `/api/stream/:id` if MSE is unavailable or fails.
  */
 export function selectTvStreamTransport(opts: {

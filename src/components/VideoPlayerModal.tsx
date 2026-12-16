@@ -302,12 +302,13 @@ function isLikelyAutoTranscoded(item: MediaItem, caps?: ClientCodecCaps): boolea
     return true;
   }
 
-  const primaryChannels = item.audioTracks?.[0]?.channels;
+  const primaryAudio = item.audioTracks?.[0];
+  const primaryChannels = primaryAudio?.channels;
   if (item.mediaKind !== 'audio' && primaryChannels && primaryChannels > 2) {
     return true;
   }
 
-  const ac = (item.audioCodec || '').toLowerCase();
+  const ac = (primaryAudio?.codec || item.audioCodec || '').toLowerCase();
   if (ac.includes('e-ac3') || ac.includes('eac3')) {
     if (!caps?.supportsEac3) return true;
   } else if (ac.includes('ac3')) {
@@ -1172,7 +1173,8 @@ export function VideoPlayerModal({
     if (!media || trailerMode || ticketLoading) return;
     const alreadyComplete =
       media.durationSec > 0 &&
-      (media.audioTracks !== undefined || media.mediaKind === 'audio') &&
+      ((Array.isArray(media.audioTracks) && media.audioTracks.length > 0) ||
+        media.mediaKind === 'audio') &&
       (media.bitDepth !== undefined || media.mediaKind === 'audio');
     if (alreadyComplete) return;
     let active = true;
@@ -1986,7 +1988,16 @@ export function VideoPlayerModal({
       initialTrackIdx > 0 ||
       initialAudioLayout !== 'auto' ||
       initialBitDepth !== 'auto' ||
-      isLikelyAutoTranscoded(media, clientCaps);
+      isLikelyAutoTranscoded(
+        {
+          ...media,
+          videoCodec: media.videoCodec || probedVideoCodec,
+          audioCodec: media.audioCodec || probedAudioCodec,
+          bitDepth: media.bitDepth ?? probedBitDepth,
+          audioTracks: media.audioTracks?.length ? media.audioTracks : probedAudioTracks,
+        },
+        clientCaps
+      );
 
     if (validResume && needsLiveTranscode) {
       isLiveTranscodeRef.current = true;
@@ -2917,6 +2928,11 @@ export function VideoPlayerModal({
               videoCodec: media.videoCodec || (!hasMediaStartedRef.current ? probedVideoCodec : undefined),
               audioCodec: media.audioCodec || (!hasMediaStartedRef.current ? probedAudioCodec : undefined),
               bitDepth: media.bitDepth ?? (!hasMediaStartedRef.current ? probedBitDepth : undefined),
+              audioTracks: media.audioTracks?.length
+                ? media.audioTracks
+                : !hasMediaStartedRef.current
+                  ? probedAudioTracks
+                  : undefined,
             },
             clientCaps
           )
@@ -2971,7 +2987,7 @@ export function VideoPlayerModal({
   const streamTransportMode = selectTvStreamTransport({
     isAppleWebKit: clientCaps.isAppleWebKit,
     isAndroidOrFireTv: clientCaps.isAndroidOrFireTv,
-    preferDirect: isNativeAndroidWebView || clientCaps.isFireTvDevice,
+    preferDirect: clientCaps.isFireTvDevice,
     isAudio: media?.mediaKind === 'audio' || trailerMode || Boolean(offlineBlobUrl),
     needsTranscodeStream,
     fallbackLevel: fallbackStep,
@@ -3036,7 +3052,7 @@ export function VideoPlayerModal({
   };
   const mediaElementKey = `${media?.id || 'none'}-${trailerMode ? 'trailer' : 'main'}-${
     shouldUseNativeExoPlayer ? 'exo' : streamTransportMode
-  }-r${retryNonce}${safeMode ? '-safe' : ''}`;
+  }-q${effectiveStreamQuality}-a${audioTrackIndex}-al${audioLayout}-bd${bitDepthMode}-r${retryNonce}${safeMode ? '-safe' : ''}`;
 
   useEffect(() => {
     hasMediaStartedRef.current = false;
@@ -3337,7 +3353,7 @@ export function VideoPlayerModal({
     const isVideo = media.mediaKind !== 'audio';
     const startupTimeoutMs =
       isLiveTranscodeRequested || isLiveTranscodeRef.current || safeMode || clientCaps.isAppleWebKit
-        ? 24_000
+        ? 32_000
         : 12_000;
     const stallTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
@@ -3405,9 +3421,16 @@ export function VideoPlayerModal({
       internalReloadingRef.current = true;
       setIsBuffering(true);
       hlsFatalRetriesRef.current += 1;
-      if (!hasMediaStartedRef.current || hlsFatalRetriesRef.current >= 2) {
+      if (!safeMode && hlsFatalRetriesRef.current === 1) {
+        setSafeMode(true);
+        setAudioLayout('stereo');
+        setBitDepthMode('8bit');
+        setFallbackStep((f) => Math.max(f, 1));
+      } else if (!hasMediaStartedRef.current || hlsFatalRetriesRef.current >= 2) {
         setMseHlsFailed(true);
         setSafeMode(true);
+        setAudioLayout('stereo');
+        setBitDepthMode('8bit');
         setFallbackStep((f) => Math.max(f, 1));
       }
       setTranscodeStartSec(Math.floor(resumeAt));
@@ -3600,7 +3623,14 @@ export function VideoPlayerModal({
       setIsPlaying(false);
       setIsBuffering(false);
       if (detail.reason === 'error') {
-        if (useNativeExoHls && !nativeExoHlsFailed) {
+        if (!safeMode) {
+          setFallbackStep((f) => Math.max(f, 1));
+          setSafeMode(true);
+          setAudioLayout('stereo');
+          setBitDepthMode('8bit');
+          setRetryNonce((n) => n + 1);
+          setIsBuffering(true);
+        } else if (useNativeExoHls && !nativeExoHlsFailed) {
           setNativeExoHlsFailed(true);
           setFallbackStep((f) => Math.max(f, 1));
           setSafeMode(true);
@@ -3609,8 +3639,20 @@ export function VideoPlayerModal({
           setRetryNonce((n) => n + 1);
           setIsBuffering(true);
         } else {
+          hlsFatalRetriesRef.current = 0;
+          stallRescueCountRef.current = 0;
+          prematureEofRetriesRef.current = 0;
+          setMseHlsFailed(false);
           setNativeExoPlayerFailed(true);
-          triggerQualityFallback('video', 'Bascule automatique vers le lecteur Web compatible', true);
+          setSafeMode(true);
+          setAudioLayout('stereo');
+          setBitDepthMode('8bit');
+          setFallbackStep(1);
+          setPlaybackError('');
+          setIsBuffering(true);
+          setRetryNonce((n) => n + 1);
+          setStreamNotice('Bascule automatique vers le lecteur Web compatible');
+          window.setTimeout(() => setStreamNotice(''), 4000);
         }
       } else if (detail.reason === 'user') {
         if (position >= 1) {
@@ -3630,6 +3672,7 @@ export function VideoPlayerModal({
     shouldUseNativeExoPlayer,
     useNativeExoHls,
     nativeExoHlsFailed,
+    safeMode,
     activeStreamStartSec,
     knownDuration,
     nativeExoPlayerFailed,
@@ -3638,7 +3681,6 @@ export function VideoPlayerModal({
     persistPausedProgressForMedia,
     persistProgressForMedia,
     recordLastKnownPlayback,
-    triggerQualityFallback,
   ]);
 
   useEffect(() => {
@@ -3671,25 +3713,55 @@ export function VideoPlayerModal({
         Math.max(0, Math.floor(resumePositionSec * 1000))
       );
       if (!started) {
-        if (useNativeExoHls && !nativeExoHlsFailed) {
+        if (!safeMode) {
+          setFallbackStep((f) => Math.max(f, 1));
+          setSafeMode(true);
+          setAudioLayout('stereo');
+          setBitDepthMode('8bit');
+          setRetryNonce((n) => n + 1);
+        } else if (useNativeExoHls && !nativeExoHlsFailed) {
           setNativeExoHlsFailed(true);
           setFallbackStep((f) => Math.max(f, 1));
           setSafeMode(true);
           setRetryNonce((n) => n + 1);
         } else {
+          hlsFatalRetriesRef.current = 0;
+          stallRescueCountRef.current = 0;
+          prematureEofRetriesRef.current = 0;
+          setMseHlsFailed(false);
           setNativeExoPlayerFailed(true);
-          triggerQualityFallback('video', undefined, true);
+          setSafeMode(true);
+          setAudioLayout('stereo');
+          setBitDepthMode('8bit');
+          setFallbackStep(1);
+          setPlaybackError('');
+          setRetryNonce((n) => n + 1);
         }
       }
     } catch {
-      if (useNativeExoHls && !nativeExoHlsFailed) {
+      if (!safeMode) {
+        setFallbackStep((f) => Math.max(f, 1));
+        setSafeMode(true);
+        setAudioLayout('stereo');
+        setBitDepthMode('8bit');
+        setRetryNonce((n) => n + 1);
+      } else if (useNativeExoHls && !nativeExoHlsFailed) {
         setNativeExoHlsFailed(true);
         setFallbackStep((f) => Math.max(f, 1));
         setSafeMode(true);
         setRetryNonce((n) => n + 1);
       } else {
+        hlsFatalRetriesRef.current = 0;
+        stallRescueCountRef.current = 0;
+        prematureEofRetriesRef.current = 0;
+        setMseHlsFailed(false);
         setNativeExoPlayerFailed(true);
-        triggerQualityFallback('video', undefined, true);
+        setSafeMode(true);
+        setAudioLayout('stereo');
+        setBitDepthMode('8bit');
+        setFallbackStep(1);
+        setPlaybackError('');
+        setRetryNonce((n) => n + 1);
       }
     }
   }, [
@@ -4133,8 +4205,14 @@ export function VideoPlayerModal({
     revealControls();
     setPlaybackError('');
     setIsBuffering(true);
-    setSafeMode(false);
-    setFallbackStep(0);
+    hlsFatalRetriesRef.current = 0;
+    stallRescueCountRef.current = 0;
+    prematureEofRetriesRef.current = 0;
+    setMseHlsFailed(false);
+    setAppleHlsFailed(false);
+    if (!isFireTvApp && fallbackStep === 0) {
+      setSafeMode(false);
+    }
 
     const nextTrack = typeof next.trackIndex === 'number' ? next.trackIndex : audioTrackIndex;
     const nextLayout =
@@ -4171,11 +4249,22 @@ export function VideoPlayerModal({
       onUpdatePlayerPreferences?.(prefsPatch, true);
     }
     const staysDirectPlay =
+      !safeMode &&
+      fallbackStep === 0 &&
       effectiveStreamQuality === 'original' &&
       nextTrack === 0 &&
       nextLayout === 'auto' &&
       nextBitDepth === 'auto' &&
-      !isLikelyAutoTranscoded(media, clientCaps);
+      !isLikelyAutoTranscoded(
+        {
+          ...media,
+          videoCodec: media.videoCodec || probedVideoCodec,
+          audioCodec: media.audioCodec || probedAudioCodec,
+          bitDepth: media.bitDepth ?? probedBitDepth,
+          audioTracks: media.audioTracks?.length ? media.audioTracks : probedAudioTracks,
+        },
+        clientCaps
+      );
     if (staysDirectPlay) {
       pendingNativeSeekRef.current = pos;
       setTranscodeStartSec(0);
@@ -4731,6 +4820,14 @@ export function VideoPlayerModal({
               mediaElRef.current = node;
             }}
             src={shouldUseNativeExoPlayer || useMseHlsTransport ? undefined : streamUrl || undefined}
+            crossOrigin={
+              !trailerMode &&
+              !offlineBlobUrl &&
+              typeof window !== 'undefined' &&
+              window.location.hostname === 'appassets.androidplatform.net'
+                ? 'use-credentials'
+                : undefined
+            }
             data-transcode-start={activeStreamStartSec}
             poster={
               !hasVideoPicture
@@ -5142,6 +5239,14 @@ export function VideoPlayerModal({
                 type="button"
                 onClick={() => {
                   userPausedRef.current = false;
+                  hlsFatalRetriesRef.current = 0;
+                  stallRescueCountRef.current = 0;
+                  prematureEofRetriesRef.current = 0;
+                  setMseHlsFailed(false);
+                  setAppleHlsFailed(false);
+                  if (isNativeAndroidWebView) {
+                    setNativeExoPlayerFailed(true);
+                  }
                   setFallbackStep(1);
                   setSafeMode(true);
                   setAudioLayout('stereo');
@@ -5161,6 +5266,14 @@ export function VideoPlayerModal({
                 type="button"
                 onClick={() => {
                   userPausedRef.current = false;
+                  hlsFatalRetriesRef.current = 0;
+                  stallRescueCountRef.current = 0;
+                  prematureEofRetriesRef.current = 0;
+                  setMseHlsFailed(false);
+                  setAppleHlsFailed(false);
+                  setNativeExoPlayerFailed(false);
+                  setNativeExoHlsFailed(false);
+                  setFallbackStep(0);
                   setRetryNonce((n) => n + 1);
                   setPlaybackError('');
                 }}

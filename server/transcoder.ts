@@ -1020,10 +1020,11 @@ function selectVideoEncoderArgs(
   };
 }
 
-function buildVideoOutputAudioArgs(
+export function buildVideoOutputAudioArgs(
   opts: TranscodeStreamOptions,
   forceSafe: boolean,
-  videoWillBeCopied = false
+  videoWillBeCopied = false,
+  isHlsTsOutput = false
 ): string[] {
   const syncFilter = ['-af', 'aresample=async=1:first_pts=0'];
   const stereoBitrate = opts.lightweight ? '128k' : '160k';
@@ -1034,6 +1035,7 @@ function buildVideoOutputAudioArgs(
   const srcExt = path.extname(opts.filePath || '').toLowerCase();
   const isMp4FamilyContainer = srcExt === '.mp4' || srcExt === '.m4v' || srcExt === '.mov';
   const hasSeekOffset = Boolean(opts.startSec && opts.startSec > 0);
+  const isPrimaryAudioTrack = (opts.audioTrackIndex ?? 0) === 0;
   const layout = opts.audioLayout || 'auto';
   const srcAc = (opts.sourceAudioCodec || '').toLowerCase();
   const srcCh = opts.sourceAudioChannels || 2;
@@ -1046,8 +1048,11 @@ function buildVideoOutputAudioArgs(
   const isTargetOpus = targetCodec === 'opus';
   const isTargetMp3 = targetCodec === 'mp3';
 
-  // Fast copy only at t=0 when video is also copied and 2.0 AAC sits cleanly inside an MP4-family container
+  // Fast copy only for fragmented MP4 at t=0 on track 0 when video is copied and 2.0 AAC sits cleanly inside an MP4 container.
+  // Never stream-copy secondary tracks (atrack > 0) or into MPEG-TS HLS, where PTS offsets / HE-AAC / missing ADTS cause silent audio.
   if (
+    !isHlsTsOutput &&
+    isPrimaryAudioTrack &&
     videoWillBeCopied &&
     !hasSeekOffset &&
     isMp4FamilyContainer &&
@@ -1061,6 +1066,8 @@ function buildVideoOutputAudioArgs(
   }
 
   if (
+    !isHlsTsOutput &&
+    isPrimaryAudioTrack &&
     videoWillBeCopied &&
     !hasSeekOffset &&
     layout === 'optic' &&
@@ -1138,9 +1145,9 @@ export function streamTranscodedMedia(
       '-threads',
       '0',
       '-analyzeduration',
-      relaxedProbe ? '5M' : '1500000',
+      '10M',
       '-probesize',
-      relaxedProbe ? '5M' : '1500000',
+      '10M',
       '-fflags',
       '+genpts+discardcorrupt',
     ];
@@ -1678,7 +1685,8 @@ export async function startOrServeHlsPlaylist(
         audioCodec: opts.audioCodec === 'lossless' || opts.audioCodec === 'opus' ? 'aac' : opts.audioCodec,
       },
       Boolean(opts.forceSafeCpu),
-      canCopyForTs
+      canCopyForTs,
+      true
     );
 
     const inputArgs: string[] = [
@@ -1686,9 +1694,9 @@ export async function startOrServeHlsPlaylist(
       '-loglevel',
       'error',
       '-analyzeduration',
-      '2M',
+      '10M',
       '-probesize',
-      '2M',
+      '10M',
       '-fflags',
       '+genpts+discardcorrupt',
     ];
@@ -1766,7 +1774,7 @@ export async function startOrServeHlsPlaylist(
 
   try {
   const deadline =
-    Date.now() + (allowCpuFallbackRetry && !opts.forceSafeCpu ? 10000 : 26000);
+    Date.now() + (allowCpuFallbackRetry && !opts.forceSafeCpu ? 6500 : 20000);
   let rawPlaylist = '';
   while (Date.now() < deadline && !clientClosed) {
     if (fs.existsSync(sess.playlistPath)) {
