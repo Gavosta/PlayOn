@@ -1,4 +1,5 @@
 import Hls from 'hls.js';
+import { shouldDisableHlsWorker } from './tvPlaybackStrategy';
 
 export function isMseHlsSupported(): boolean {
   if (typeof window === 'undefined') return false;
@@ -41,8 +42,9 @@ export function mountMseHlsPlayer({
   onFatalError,
 }: MseHlsMountOptions): () => void {
   const lowMemDevice = isConstrainedPlaybackDevice();
-  const hls = new Hls({
-    enableWorker: true,
+  const useWorker = typeof Worker === 'function' && !shouldDisableHlsWorker();
+  const buildHlsConfig = (enableWorker: boolean) => ({
+    enableWorker,
     startPosition: 0,
     lowLatencyMode: false,
     backBufferLength: lowMemDevice ? 12 : 24,
@@ -65,6 +67,13 @@ export function mountMseHlsPlayer({
     appendErrorMaxRetry: 5,
     liveDurationInfinity: false,
   });
+
+  let hls: Hls;
+  try {
+    hls = new Hls(buildHlsConfig(useWorker));
+  } catch {
+    hls = new Hls(buildHlsConfig(false));
+  }
 
   let destroyed = false;
   let mediaRecoverAttempts = 0;

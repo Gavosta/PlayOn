@@ -777,6 +777,23 @@ export function VideoPlayerModal({
   const [appleHlsFailed, setAppleHlsFailed] = useState(false);
   const isUsingMseHlsRef = useRef(false);
   const hlsControllerRef = useRef<MseHlsController | null>(null);
+  const nativeExoControlRef = useRef<{
+    active: boolean;
+    bridge: PlayOnNativeBridgeInfo | undefined;
+    streamUrl: string;
+    ticketLoading: boolean;
+    isPlaying: boolean;
+    isServerSeekedStream: boolean;
+    title: string;
+  }>({
+    active: false,
+    bridge: undefined,
+    streamUrl: '',
+    ticketLoading: false,
+    isPlaying: false,
+    isServerSeekedStream: false,
+    title: '',
+  });
   const hlsFatalRetriesRef = useRef(0);
   const stallRescueCountRef = useRef(0);
   const softNudgeAttemptedAtRef = useRef(0);
@@ -2148,7 +2165,8 @@ export function VideoPlayerModal({
   const handleSeek = useCallback(
     (val: number) => {
       const el = mediaElRef.current;
-      if (!el) return;
+      const exo = nativeExoControlRef.current;
+      if (!el && !exo.active) return;
       const maxDur = getEffectiveDuration();
       const clamped = Math.max(0, maxDur > 0 ? Math.min(val, maxDur) : val);
       const currentActual = getActualCurrentTime();
@@ -2160,6 +2178,23 @@ export function VideoPlayerModal({
       syncMediaSessionPosition(clamped);
       persistProgress(clamped, maxDur, true);
       emitPartySync({ positionSec: clamped });
+
+      if (exo.active && exo.bridge) {
+        if (!isLiveTranscodeRef.current && exo.bridge.seekExoPlayer) {
+          seekLockUntilRef.current = Date.now() + 850;
+          exo.bridge.seekExoPlayer(Math.floor(clamped * 1000));
+          return;
+        }
+        if (Math.abs(clamped - currentActual) >= 0.5 || clamped - transcodeStartSec < 0) {
+          seekLockUntilRef.current = Date.now() + 1500;
+          internalReloadingRef.current = true;
+          setIsBuffering(true);
+          setTranscodeStartSec(Math.floor(clamped));
+        }
+        return;
+      }
+
+      if (!el) return;
 
       if (!isLiveTranscodeRef.current) {
         seekLockUntilRef.current = Date.now() + 850;
@@ -2305,7 +2340,11 @@ export function VideoPlayerModal({
     const desiredVol = desiredMuted ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
     el.muted = desiredMuted;
     el.volume = desiredVol;
-    if (el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+    if (
+      !isUsingMseHlsRef.current &&
+      el.networkState === HTMLMediaElement.NETWORK_EMPTY &&
+      Boolean(el.getAttribute('src'))
+    ) {
       el.load();
     }
     const isCurrentAttempt = () =>
@@ -2353,8 +2392,9 @@ export function VideoPlayerModal({
           setIsPlaying(false);
           return;
         }
-        if (getErrorName(error) === 'AbortError') return;
-        if (getErrorName(error) === 'NotAllowedError' && !desiredMuted) {
+        const errorName = getErrorName(error);
+        if (errorName === 'AbortError') return;
+        if (errorName === 'NotAllowedError' && !desiredMuted) {
           el.muted = true;
           el.volume = 0;
           mutedRef.current = true;
@@ -2373,7 +2413,10 @@ export function VideoPlayerModal({
           }
           return;
         }
-        setNeedsPlaybackGesture(getErrorName(error) === 'NotAllowedError');
+        if (isUsingMseHlsRef.current && errorName !== 'NotAllowedError') {
+          hlsControllerRef.current?.nudge();
+        }
+        setNeedsPlaybackGesture(errorName === 'NotAllowedError');
         setIsBuffering(false);
         setIsPlaying(false);
       }
@@ -2382,20 +2425,73 @@ export function VideoPlayerModal({
 
   const togglePlay = useCallback(() => {
     const el = mediaElRef.current;
-    if (!el) return;
+    const exo = nativeExoControlRef.current;
+    if (!el && !exo.active) return;
     if (!isMiniModeRef.current) {
       revealControls();
     } else {
       setMiniControlsVisible(true);
     }
     const pos = getActualCurrentTime();
+
+    if (exo.active && exo.bridge) {
+      if (!exo.isPlaying) {
+        userPausedRef.current = false;
+        recentLocalPauseUntilRef.current = 0;
+        const resumed = exo.bridge.resumeExoPlayer?.();
+        if (resumed) {
+          setIsPlaying(true);
+        } else if (exo.bridge.playWithExoPlayer && exo.streamUrl && !exo.ticketLoading) {
+          try {
+            const absoluteUrl = new URL(exo.streamUrl, `${getPlayOnServerOrigin()}/`).toString();
+            const startMs = exo.isServerSeekedStream ? 0 : Math.max(0, Math.floor(pos * 1000));
+            setIsBuffering(true);
+            setPlaybackError('');
+            const started = exo.bridge.playWithExoPlayer(absoluteUrl, exo.title, startMs);
+            if (!started) {
+              setNativeExoPlayerFailed(true);
+            }
+          } catch {
+            setNativeExoPlayerFailed(true);
+          }
+        }
+        sendPlaybackHeartbeat('playing', pos);
+        emitPartySync({ status: 'playing', positionSec: pos });
+      } else {
+        playAttemptTokenRef.current += 1;
+        userPausedRef.current = true;
+        recentLocalPauseUntilRef.current = Date.now() + 2500;
+        const paused = exo.bridge.pauseExoPlayer?.();
+        if (!paused) {
+          exo.bridge.stopExoPlayer?.();
+        }
+        setIsPlaying(false);
+        setIsBuffering(false);
+        sendPlaybackHeartbeat('paused', pos);
+        emitPartySync({ status: 'paused', positionSec: pos });
+      }
+      return;
+    }
+
+    if (!el) return;
     if (el.paused) {
       userPausedRef.current = false;
       recentLocalPauseUntilRef.current = 0;
-      if (el.error || el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
-        el.load();
+      if (isUsingMseHlsRef.current) {
+        if (el.error || (!el.currentSrc && !el.srcObject)) {
+          setPlaybackError('');
+          setIsBuffering(true);
+          setRetryNonce((n) => n + 1);
+        } else {
+          hlsControllerRef.current?.nudge();
+          attemptPlay(el);
+        }
+      } else {
+        if (el.error || (!el.currentSrc && Boolean(el.getAttribute('src')))) {
+          el.load();
+        }
+        attemptPlay(el);
       }
-      attemptPlay(el);
       sendPlaybackHeartbeat('playing', pos);
       emitPartySync({ status: 'playing', positionSec: pos });
     } else {
@@ -2585,10 +2681,18 @@ export function VideoPlayerModal({
         });
       }
       ms.setActionHandler('play', () => {
+        if (nativeExoControlRef.current.active) {
+          if (!nativeExoControlRef.current.isPlaying) togglePlay();
+          return;
+        }
         userPausedRef.current = false;
         attemptPlay(mediaElRef.current);
       });
       ms.setActionHandler('pause', () => {
+        if (nativeExoControlRef.current.active) {
+          if (nativeExoControlRef.current.isPlaying) togglePlay();
+          return;
+        }
         userPausedRef.current = true;
         mediaElRef.current?.pause();
         setIsPlaying(false);
@@ -2645,6 +2749,7 @@ export function VideoPlayerModal({
     handleStopPlayer,
     nextPlayerItem,
     previousPlayerItem,
+    togglePlay,
   ]);
 
   useEffect(() => {
@@ -2848,12 +2953,13 @@ export function VideoPlayerModal({
   if (clientCaps.supportsAv1) streamParams.set('av1', '1');
 
   const streamQuery = streamParams.toString();
+  const needsTranscodeStream = isLiveTranscodeRequested || fallbackStep > 0 || safeMode;
   const streamTransportMode = selectTvStreamTransport({
     isAppleWebKit: clientCaps.isAppleWebKit,
     isAndroidOrFireTv: clientCaps.isAndroidOrFireTv,
-    preferDirect: shouldUseNativeExoPlayer || clientCaps.isFireTvDevice,
+    preferDirect: clientCaps.isFireTvDevice,
     isAudio: media?.mediaKind === 'audio' || trailerMode || Boolean(offlineBlobUrl),
-    needsTranscodeStream: isLiveTranscodeRequested || fallbackStep > 0 || safeMode,
+    needsTranscodeStream,
     fallbackLevel: fallbackStep,
     supportsMseHls,
     mseHlsFailed,
@@ -2865,14 +2971,20 @@ export function VideoPlayerModal({
       (audioLayout !== '5.1' && audioLayout !== 'optic' && bitDepthMode !== '10bit'),
   });
   const useAppleHlsTransport = streamTransportMode === 'apple-native-hls';
-  const useMseHlsTransport = streamTransportMode === 'mse-hls';
+  const useNativeExoHls =
+    shouldUseNativeExoPlayer &&
+    media?.mediaKind !== 'audio' &&
+    !trailerMode &&
+    !offlineBlobUrl &&
+    needsTranscodeStream;
+  const useMseHlsTransport = !shouldUseNativeExoPlayer && streamTransportMode === 'mse-hls';
   isUsingMseHlsRef.current = useMseHlsTransport;
   const activeStreamStartSec =
-    transcodeStartSec > 0 && (isLiveTranscodeRequested || fallbackStep > 0 || safeMode)
+    transcodeStartSec > 0 && needsTranscodeStream
       ? Math.floor(transcodeStartSec)
       : 0;
   const baseStreamPath =
-    useAppleHlsTransport || useMseHlsTransport
+    useAppleHlsTransport || useMseHlsTransport || useNativeExoHls
       ? `/api/stream/${encodeURIComponent(media?.id || '')}/hls/index.m3u8`
       : `/api/stream/${encodeURIComponent(media?.id || '')}`;
   const relativeStreamUrl = streamQuery ? `${baseStreamPath}?${streamQuery}` : baseStreamPath;
@@ -2898,8 +3010,17 @@ export function VideoPlayerModal({
       : trailerMode && resolvedTrailerUrl
         ? resolvedTrailerUrl
         : offlineBlobUrl || baseStreamUrl;
+  nativeExoControlRef.current = {
+    active: shouldUseNativeExoPlayer,
+    bridge: nativeBridge,
+    streamUrl,
+    ticketLoading,
+    isPlaying,
+    isServerSeekedStream: activeStreamStartSec > 0 || needsTranscodeStream,
+    title: media?.title || media?.filename || 'PlayOn',
+  };
   const mediaElementKey = `${media?.id || 'none'}-${trailerMode ? 'trailer' : 'main'}-${
-    streamTransportMode
+    shouldUseNativeExoPlayer ? 'exo' : streamTransportMode
   }-r${retryNonce}${safeMode ? '-safe' : ''}`;
 
   useEffect(() => {

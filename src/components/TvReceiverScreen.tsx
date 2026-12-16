@@ -130,7 +130,7 @@ import {
   isVideoTranscodeQuality,
   pickFallbackVideoQuality,
   resolveEffectiveVideoQuality,
-  resolveInitialMediaQuality,
+  resolveInitialTranscodedMediaQuality,
   resolveInitialVideoQuality,
 } from '../utils/transcodePresets';
 
@@ -406,7 +406,7 @@ export function TvReceiverScreen({
   const [ticketLoading, setTicketLoading] = useState(false);
   const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
   const [quality, setQuality] = useState<TranscodeQuality>(() =>
-    resolveInitialMediaQuality({
+    resolveInitialTranscodedMediaQuality({
       mediaKind: 'video',
       preferredVideoQuality: playerPreferences?.videoQuality,
       preferredAudioQuality: playerPreferences?.audioQuality,
@@ -614,7 +614,15 @@ export function TvReceiverScreen({
 
   const attemptTvPlayback = useCallback(async (el: HTMLVideoElement) => {
     if (userPausedRef.current || isTvStoppingRef.current) return;
+    if (isUsingMseHlsRef.current && (el.error || (!el.currentSrc && !el.srcObject))) {
+      setPlaybackError('');
+      setRetryNonce((n) => n + 1);
+      return;
+    }
     try {
+      if (isUsingMseHlsRef.current) {
+        tvHlsControllerRef.current?.nudge();
+      }
       await el.play();
       setNeedsPlaybackGesture(false);
       setAutoplayMutedNotice(false);
@@ -625,6 +633,9 @@ export function TvReceiverScreen({
           : '';
       if (errorName === 'AbortError') return;
       if (errorName !== 'NotAllowedError' || el.muted) {
+        if (isUsingMseHlsRef.current && errorName !== 'NotAllowedError') {
+          tvHlsControllerRef.current?.nudge();
+        }
         setNeedsPlaybackGesture(errorName === 'NotAllowedError');
         return;
       }
@@ -659,7 +670,7 @@ export function TvReceiverScreen({
     setPlaybackError('');
     setAutoplayMutedNotice(false);
     setNeedsPlaybackGesture(false);
-    const initialVideoQuality = resolveInitialMediaQuality({
+    const initialVideoQuality = resolveInitialTranscodedMediaQuality({
       mediaKind: activeMedia?.mediaKind,
       preferredVideoQuality: playerPreferences?.videoQuality,
       preferredAudioQuality: playerPreferences?.audioQuality,
@@ -801,7 +812,7 @@ export function TvReceiverScreen({
   useEffect(() => {
     if (!localMedia) return;
     if (!userChangedQualityRef.current && fallbackLevel === 0) {
-      const target = resolveInitialMediaQuality({
+      const target = resolveInitialTranscodedMediaQuality({
         mediaKind: localMedia.mediaKind,
         preferredVideoQuality: playerPreferences?.videoQuality,
         preferredAudioQuality: playerPreferences?.audioQuality,

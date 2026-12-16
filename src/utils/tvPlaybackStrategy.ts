@@ -61,6 +61,19 @@ export function shouldUseNativeHlsTransport(opts: {
 }
 
 /**
+ * Disables hls.js blob Web Workers on Android / Fire TV / WebView / sandboxed OTA asset
+ * origins where blob worker spawning stalls or fails before MSE demuxing starts.
+ */
+export function shouldDisableHlsWorker(userAgent?: string, hostname?: string): boolean {
+  const ua =
+    userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
+  const host =
+    hostname ?? (typeof window !== 'undefined' ? window.location.hostname || '' : '');
+  if (host === 'appassets.androidplatform.net') return true;
+  return /PlayOnAndroid|PlayOnFireTV|;\s*wv\)|\bAndroid\b/i.test(ua);
+}
+
+/**
  * Detects touch tablets & mobile browsers including iPadOS (Macintosh + touch points)
  * and Android tablets running Chrome in "Desktop site" mode (Linux x86_64 + coarse pointer / touch points).
  */

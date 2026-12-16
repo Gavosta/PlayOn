@@ -251,7 +251,10 @@ describe('Android native video playback package', () => {
     assert.match(gradle, /androidx\.media3:media3-exoplayer-hls:1\.8\.0/);
     assert.match(gradle, /androidx\.media3:media3-ui:1\.8\.0/);
     assert.match(activity, /fun playWithExoPlayer\(/);
+    assert.match(activity, /fun pauseExoPlayer\(/);
+    assert.match(activity, /fun resumeExoPlayer\(/);
     assert.match(activity, /fun seekExoPlayer\(/);
+    assert.match(activity, /MimeTypes\.APPLICATION_M3U8/);
     assert.match(activity, /isTrustedMediaStreamUrl\(url\)/);
     assert.match(activity, /ExoPlayer\.Builder\(this\)\.build\(\)/);
     assert.match(activity, /setReadTimeoutMs\(30_000\)/);

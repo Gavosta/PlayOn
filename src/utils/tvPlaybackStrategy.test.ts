@@ -11,6 +11,7 @@ import {
   isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
+  shouldDisableHlsWorker,
   shouldForceSafeVideoTranscode,
   shouldUseNativeHlsTransport,
 } from './tvPlaybackStrategy.ts';
@@ -414,6 +415,19 @@ describe('Fire TV playback strategy', () => {
         isLiveTranscode: true,
       }),
       true
+    );
+  });
+
+  it('disables hls.js blob workers on Android WebView, Fire TV, and OTA asset hostnames', () => {
+    assert.equal(shouldDisableHlsWorker('Mozilla/5.0 (Linux; Android 14) PlayOnAndroid/1.1.205', 'playon.local'), true);
+    assert.equal(shouldDisableHlsWorker('Mozilla/5.0 (X11; Linux x86_64)', 'appassets.androidplatform.net'), true);
+    assert.equal(shouldDisableHlsWorker('Mozilla/5.0 (Linux; Android 9; AFTMM) PlayOnFireTV/1.1.205', '192.168.1.10'), true);
+    assert.equal(
+      shouldDisableHlsWorker(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+        'playon.example'
+      ),
+      false
     );
   });
 });

@@ -5378,6 +5378,7 @@ import java.util.concurrent.Executors
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
@@ -5418,6 +5419,7 @@ class MainActivity : Activity() {
     private var pendingUpdateUrl: String? = null
     private var pendingUpdateVersion: String = ""
     private var installReceiver: BroadcastReceiver? = null
+    @Volatile
     private var nativePlayer: ExoPlayer? = null
     private var nativePlayerView: PlayerView? = null
     private var nativePlayerCloseButton: Button? = null
@@ -6084,14 +6086,18 @@ class MainActivity : Activity() {
                 }
             })
 
-            val mediaItem = MediaItem.Builder()
+            val mediaItemBuilder = MediaItem.Builder()
                 .setUri(rawUrl)
                 .setMediaMetadata(
                     androidx.media3.common.MediaMetadata.Builder()
                         .setTitle(title)
                         .build()
                 )
-                .build()
+            val lowerStreamPath = try { Uri.parse(rawUrl).path?.lowercase() ?: "" } catch (_: Exception) { "" }
+            if (lowerStreamPath.endsWith(".m3u8")) {
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            val mediaItem = mediaItemBuilder.build()
             player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItem))
             if (startPositionMs > 0L) {
                 player.seekTo(startPositionMs)
@@ -6403,6 +6409,27 @@ class MainActivity : Activity() {
                 startNativeExoPlayer(url, title.take(240), safePosition)
             }
             return true
+        }
+
+        @JavascriptInterface
+        fun pauseExoPlayer(): Boolean {
+            val hasPlayer = nativePlayer != null
+            runOnUiThread {
+                nativePlayer?.pause()
+            }
+            return hasPlayer
+        }
+
+        @JavascriptInterface
+        fun resumeExoPlayer(): Boolean {
+            val hasPlayer = nativePlayer != null
+            runOnUiThread {
+                nativePlayer?.let { player ->
+                    player.playWhenReady = true
+                    player.play()
+                }
+            }
+            return hasPlayer
         }
 
         @JavascriptInterface

@@ -22,6 +22,8 @@ export interface PlayOnNativeBridgeInfo {
   getPlatform?: () => string;
   getServerUrl?: () => string;
   playWithExoPlayer?: (url: string, title: string, startPositionMs: number) => boolean;
+  pauseExoPlayer?: () => boolean;
+  resumeExoPlayer?: () => boolean;
   seekExoPlayer?: (positionMs: number) => boolean;
   stopExoPlayer?: () => boolean;
   openDownloadUrl?: (downloadUrl: string) => boolean;
