@@ -765,6 +765,7 @@ export function TvReceiverScreen({
         try {
           const ticketRes = await fetch(`/api/media/${encodeURIComponent(activeMedia.id)}/stream-ticket`, {
             method: 'POST',
+            credentials: 'include',
             headers: {
               ...authHeaders,
               'x-device-id': device.deviceId,

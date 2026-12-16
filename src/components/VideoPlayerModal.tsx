@@ -733,6 +733,10 @@ export function VideoPlayerModal({
 
   const [trailerMode, setTrailerMode] = useState(initialTrailerMode);
   const [trailerTicket, setTrailerTicket] = useState<string | null>(null);
+  const [trailerTicketLoading, setTrailerTicketLoading] = useState(false);
+  const [fallbackTicket, setFallbackTicket] = useState<string | null>(null);
+  const [fallbackTicketLoading, setFallbackTicketLoading] = useState(false);
+  const fallbackTicketAttemptKeyRef = useRef<string>('');
   const [offlineBlobUrl, setOfflineBlobUrl] = useState<string | null>(null);
   const [offlineDownloading, setOfflineDownloading] = useState<number | null>(null);
   const [offlineMessage, setOfflineMessage] = useState('');
@@ -1181,7 +1185,10 @@ export function VideoPlayerModal({
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const qs = streamTicket ? `?ticket=${encodeURIComponent(streamTicket)}` : '';
-    fetch(`/api/media/${encodeURIComponent(media.id)}/probe${qs}`, { headers })
+    fetch(`/api/media/${encodeURIComponent(media.id)}/probe${qs}`, {
+      headers,
+      credentials: 'include',
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then(
         (
@@ -1901,6 +1908,10 @@ export function VideoPlayerModal({
     prematureEofRetriesRef.current = 0;
     setTrailerMode(initialTrailerMode);
     setTrailerTicket(null);
+    setTrailerTicketLoading(false);
+    setFallbackTicket(null);
+    setFallbackTicketLoading(false);
+    fallbackTicketAttemptKeyRef.current = '';
     setQuality(initialVideoQuality);
     setAudioTrackIndex(initialTrackIdx);
     setAudioLayout(initialAudioLayout);
@@ -2110,6 +2121,8 @@ export function VideoPlayerModal({
   // Adopt non-null streamTicket if initial snapshot captured null before ticket arrived
   useEffect(() => {
     if (!media || !streamTicket) return;
+    setFallbackTicket(null);
+    setFallbackTicketLoading(false);
     if (
       initialTicketSnapshotRef.current.mediaId === media.id &&
       !initialTicketSnapshotRef.current.ticket
@@ -2118,18 +2131,73 @@ export function VideoPlayerModal({
     }
   }, [media?.id, streamTicket]);
 
+  // Self-healing fallback ticket acquisition if caller did not deliver one before playback starts
+  useEffect(() => {
+    if (!media || trailerMode || offlineBlobUrl || ticketLoading || streamTicket || fallbackTicket || !authToken) {
+      return;
+    }
+    const attemptKey = `${media.id}:${authToken}`;
+    if (fallbackTicketAttemptKeyRef.current === attemptKey) return;
+    fallbackTicketAttemptKeyRef.current = attemptKey;
+
+    let active = true;
+    setFallbackTicketLoading(true);
+    const device = getClientDeviceMeta();
+    fetch(`/api/media/${encodeURIComponent(media.id)}/stream-ticket`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        'x-device-id': device.deviceId,
+        'x-device-name': device.deviceName,
+      },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ticket?: string } | null) => {
+        if (!active) return;
+        if (data?.ticket) {
+          setFallbackTicket(data.ticket);
+          if (
+            initialTicketSnapshotRef.current.mediaId === media.id &&
+            !initialTicketSnapshotRef.current.ticket
+          ) {
+            initialTicketSnapshotRef.current.ticket = data.ticket;
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setFallbackTicketLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [media?.id, trailerMode, offlineBlobUrl, ticketLoading, streamTicket, fallbackTicket, authToken]);
+
   useEffect(() => {
     let active = true;
     setTrailerTicket(null);
     if (!media || !trailerMode || !authToken || !media.trailerUrl?.startsWith('/api/stream/')) {
+      setTrailerTicketLoading(false);
       return;
     }
     const targetId = media.trailerUrl.slice('/api/stream/'.length).split('?')[0];
-    if (!targetId) return;
+    if (!targetId) {
+      setTrailerTicketLoading(false);
+      return;
+    }
 
+    setTrailerTicketLoading(true);
+    const device = getClientDeviceMeta();
     fetch(`/api/media/${encodeURIComponent(targetId)}/stream-ticket`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${authToken}` },
+      credentials: 'include',
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        'x-device-id': device.deviceId,
+        'x-device-name': device.deviceName,
+      },
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { ticket?: string } | null) => {
@@ -2137,7 +2205,10 @@ export function VideoPlayerModal({
           setTrailerTicket(data.ticket);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setTrailerTicketLoading(false);
+      });
 
     return () => {
       active = false;
@@ -2884,8 +2955,8 @@ export function VideoPlayerModal({
 
   const stableTicketForStream =
     media && initialTicketSnapshotRef.current.mediaId === media.id
-      ? initialTicketSnapshotRef.current.ticket || streamTicket || null
-      : streamTicket;
+      ? initialTicketSnapshotRef.current.ticket || streamTicket || fallbackTicket || null
+      : streamTicket || fallbackTicket || null;
 
   const rawStreamQuality: TranscodeQuality =
     fallbackStep >= 2 &&
@@ -3034,9 +3105,15 @@ export function VideoPlayerModal({
       ? `${media.trailerUrl.split('?')[0]}?ticket=${encodeURIComponent(trailerTicket)}`
       : media?.trailerUrl;
 
+  const isStreamTrailer = Boolean(trailerMode && media?.trailerUrl?.startsWith('/api/stream/'));
+  const effectiveTicketLoading = Boolean(
+    !offlineBlobUrl &&
+      (isStreamTrailer ? trailerTicketLoading : ticketLoading || fallbackTicketLoading)
+  );
+
   const streamUrl = !media
     ? ''
-    : ticketLoading && !offlineBlobUrl
+    : effectiveTicketLoading
       ? ''
       : trailerMode && resolvedTrailerUrl
         ? resolvedTrailerUrl
@@ -3045,7 +3122,7 @@ export function VideoPlayerModal({
     active: shouldUseNativeExoPlayer,
     bridge: nativeBridge,
     streamUrl,
-    ticketLoading,
+    ticketLoading: effectiveTicketLoading,
     isPlaying,
     isServerSeekedStream: activeStreamStartSec > 0 || needsTranscodeStream,
     title: media?.title || media?.filename || 'PlayOn',
@@ -3200,7 +3277,7 @@ export function VideoPlayerModal({
 
   // Playback health watchdog: detect unplayable source or stalled video with missing picture/frames/audio
   useEffect(() => {
-    if (!media || !streamUrl || shouldUseNativeExoPlayer || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || trailerMode || offlineBlobUrl || playbackError || effectiveTicketLoading) return;
     const isVideo = media.mediaKind !== 'audio';
     const isHlsStream = streamUrl.includes('/hls/index.m3u8');
     const skipFrameChecks = clientCaps.isAppleWebKit || clientCaps.isAndroidOrFireTv || isHlsStream;
@@ -3234,11 +3311,11 @@ export function VideoPlayerModal({
     }, waitMs);
 
     return () => window.clearTimeout(checkTimer);
-  }, [media?.id, media?.mediaKind, quality, safeMode, transcodeStartSec, fallbackStep, shouldUseNativeExoPlayer, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
+  }, [media?.id, media?.mediaKind, quality, safeMode, transcodeStartSec, fallbackStep, shouldUseNativeExoPlayer, trailerMode, offlineBlobUrl, playbackError, effectiveTicketLoading, streamUrl, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
 
   // Continuous mid-playback stall & frozen-frame rescue (stays active even after fallbackStep >= 2)
   useEffect(() => {
-    if (!media || !streamUrl || shouldUseNativeExoPlayer || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || trailerMode || offlineBlobUrl || playbackError || effectiveTicketLoading) return;
     const isVideo = media.mediaKind !== 'audio';
     const isHlsStream = streamUrl.includes('/hls/index.m3u8');
     const skipFrameChecks = clientCaps.isAppleWebKit || clientCaps.isAndroidOrFireTv || isHlsStream;
@@ -3343,11 +3420,11 @@ export function VideoPlayerModal({
     }, 2000);
 
     return () => window.clearInterval(monitorTimer);
-  }, [media?.id, media?.mediaKind, streamUrl, shouldUseNativeExoPlayer, trailerMode, offlineBlobUrl, playbackError, ticketLoading, fallbackStep, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
+  }, [media?.id, media?.mediaKind, streamUrl, shouldUseNativeExoPlayer, trailerMode, offlineBlobUrl, playbackError, effectiveTicketLoading, fallbackStep, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
 
   // Startup stall watchdog: never trap the user on an endless black screen if the stream fails to start
   useEffect(() => {
-    if (!media || !streamUrl || shouldUseNativeExoPlayer || ticketLoading || playbackError || trailerMode || offlineBlobUrl) {
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || effectiveTicketLoading || playbackError || trailerMode || offlineBlobUrl) {
       return;
     }
     const isVideo = media.mediaKind !== 'audio';
@@ -3385,7 +3462,7 @@ export function VideoPlayerModal({
     mediaElementKey,
     streamUrl,
     shouldUseNativeExoPlayer,
-    ticketLoading,
+    effectiveTicketLoading,
     playbackError,
     trailerMode,
     offlineBlobUrl,
@@ -3439,12 +3516,13 @@ export function VideoPlayerModal({
   };
 
   useEffect(() => {
-    if (!media || !streamUrl || shouldUseNativeExoPlayer || !useMseHlsTransport || ticketLoading || playbackError) return;
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || !useMseHlsTransport || effectiveTicketLoading || playbackError) return;
     const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
     if (!videoEl) return;
     return mountMseHlsPlayer({
       videoEl,
       src: streamUrl,
+      authToken,
       controllerRef: hlsControllerRef,
       onManifestReady: () => hlsCallbacksRef.current.onManifestReady(videoEl),
       onFatalError: () => hlsCallbacksRef.current.onFatalError(),
@@ -3453,20 +3531,21 @@ export function VideoPlayerModal({
     media?.id,
     mediaElementKey,
     streamUrl,
+    authToken,
     shouldUseNativeExoPlayer,
     useMseHlsTransport,
-    ticketLoading,
+    effectiveTicketLoading,
     playbackError,
   ]);
 
   useEffect(() => {
-    if (!media || !streamUrl || shouldUseNativeExoPlayer || useMseHlsTransport || ticketLoading || playbackError) return;
+    if (!media || !streamUrl || shouldUseNativeExoPlayer || useMseHlsTransport || effectiveTicketLoading || playbackError) return;
     const el = mediaElRef.current;
     if (!el) return;
     if (!userPausedRef.current && !isClosedOrUnmountedRef.current && (!watchParty || watchParty.status === 'playing')) {
       attemptPlay(el);
     }
-  }, [media?.id, streamUrl, shouldUseNativeExoPlayer, useMseHlsTransport, ticketLoading, playbackError, attemptPlay, watchParty?.status]);
+  }, [media?.id, streamUrl, shouldUseNativeExoPlayer, useMseHlsTransport, effectiveTicketLoading, playbackError, attemptPlay, watchParty?.status]);
 
   const handlePlaybackEnded = useCallback(() => {
     const pos = resolveRecoveryPositionSec({
@@ -3688,7 +3767,7 @@ export function VideoPlayerModal({
       nativeExoStartKeyRef.current = '';
       return;
     }
-    if (!media || !streamUrl || ticketLoading) return;
+    if (!media || !streamUrl || effectiveTicketLoading) return;
     const attemptKey = `${media.id}:${streamUrl}`;
     if (nativeExoStartKeyRef.current === attemptKey) return;
     nativeExoStartKeyRef.current = attemptKey;
@@ -3767,7 +3846,7 @@ export function VideoPlayerModal({
   }, [
     media,
     streamUrl,
-    ticketLoading,
+    effectiveTicketLoading,
     shouldUseNativeExoPlayer,
     useNativeExoHls,
     nativeExoHlsFailed,
@@ -4647,6 +4726,13 @@ export function VideoPlayerModal({
                 mediaElRef.current = node;
               }}
               src={streamUrl || undefined}
+              crossOrigin={
+                !offlineBlobUrl &&
+                typeof window !== 'undefined' &&
+                window.location.hostname === 'appassets.androidplatform.net'
+                  ? 'use-credentials'
+                  : undefined
+              }
               data-transcode-start={activeStreamStartSec}
               autoPlay
               muted={muted}
@@ -4821,8 +4907,8 @@ export function VideoPlayerModal({
             }}
             src={shouldUseNativeExoPlayer || useMseHlsTransport ? undefined : streamUrl || undefined}
             crossOrigin={
-              !trailerMode &&
               !offlineBlobUrl &&
+              (!trailerMode || Boolean(media?.trailerUrl?.startsWith('/api/stream/'))) &&
               typeof window !== 'undefined' &&
               window.location.hostname === 'appassets.androidplatform.net'
                 ? 'use-credentials'
@@ -5200,9 +5286,9 @@ export function VideoPlayerModal({
           </>
         ) : (
           <>
-            {(ticketLoading || showBufferingIndicator) && !playbackError && (
+            {(effectiveTicketLoading || showBufferingIndicator) && !playbackError && (
               <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">
-                {ticketLoading ? 'Ouverture du flux...' : 'Chargement du flux progressif...'}
+                {effectiveTicketLoading ? 'Ouverture du flux...' : 'Chargement du flux progressif...'}
               </div>
             )}
 

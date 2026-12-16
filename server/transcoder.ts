@@ -1588,6 +1588,18 @@ export function stopHlsSessionsForMedia(mediaId: string): void {
   }
 }
 
+export function rewriteHlsPlaylistSegments(
+  rawPlaylist: string,
+  mediaId: string,
+  sessionKey: string,
+  queryParamsForSegments = ''
+): string {
+  const suffix = queryParamsForSegments ? `?${queryParamsForSegments}` : '';
+  return rawPlaylist.replace(/^(seg_\d+\.ts)\r?$/gm, (_line, segmentName: string) => {
+    return `/api/stream/${encodeURIComponent(mediaId)}/hls/${encodeURIComponent(sessionKey)}/${segmentName}${suffix}`;
+  });
+}
+
 export async function startOrServeHlsPlaylist(
   mediaId: string,
   opts: TranscodeStreamOptions,
@@ -1837,10 +1849,12 @@ export async function startOrServeHlsPlaylist(
   if (clientClosed) {
     return;
   }
-  const suffix = queryParamsForSegments ? `?${queryParamsForSegments}` : '';
-  const rewritten = rawPlaylist.replace(/^(seg_\d+\.ts)$/gm, (line) => {
-    return `/api/stream/${encodeURIComponent(mediaId)}/hls/${encodeURIComponent(sessionKey)}/${line}${suffix}`;
-  });
+  const rewritten = rewriteHlsPlaylistSegments(
+    rawPlaylist,
+    mediaId,
+    sessionKey,
+    queryParamsForSegments
+  );
 
   res.status(200);
   res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');

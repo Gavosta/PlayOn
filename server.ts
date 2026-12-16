@@ -56,6 +56,7 @@ import {
   filterMusicPlaylistsByOwner,
   isMusicPlaylistOwnedBy,
 } from './server/musicPlaylists.ts';
+import { applyNativeWebViewCors } from './server/nativeCors.ts';
 import { getContentFollowKey } from './src/utils/contentFollow.ts';
 import {
   buildCastReceiverHtml,
@@ -4685,23 +4686,8 @@ async function startServer() {
     next();
   });
 
-  const nativeWebOrigin = 'https://appassets.androidplatform.net';
   app.use((req, res, next) => {
-    if (req.headers.origin !== nativeWebOrigin) {
-      next();
-      return;
-    }
-    res.setHeader('Access-Control-Allow-Origin', nativeWebOrigin);
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      'Authorization, Content-Type, Range, X-Requested-With, X-PlayOn-Version, X-Media-Title, X-Media-Filename, X-Media-Category, X-Media-Visibility, X-Media-Description, X-Media-Series, X-Media-Year, X-Cover-Filename, X-Backdrop-Filename, X-Trailer-Filename'
-    );
-    res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Length, Content-Range');
-    res.setHeader('Vary', 'Origin');
-    if (req.method === 'OPTIONS') {
-      res.sendStatus(204);
+    if (applyNativeWebViewCors(req, res) === 'preflight') {
       return;
     }
     next();

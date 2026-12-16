@@ -17,6 +17,7 @@ export interface MseHlsController {
 export interface MseHlsMountOptions {
   videoEl: HTMLVideoElement;
   src: string;
+  authToken?: string | null;
   controllerRef?: { current: MseHlsController | null };
   onManifestReady?: () => void;
   onFatalError?: (detail: string) => void;
@@ -37,6 +38,7 @@ function isConstrainedPlaybackDevice(): boolean {
 export function mountMseHlsPlayer({
   videoEl,
   src,
+  authToken,
   controllerRef,
   onManifestReady,
   onFatalError,
@@ -49,6 +51,9 @@ export function mountMseHlsPlayer({
     lowLatencyMode: false,
     xhrSetup: (xhr: XMLHttpRequest) => {
       xhr.withCredentials = true;
+      if (authToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+      }
     },
     backBufferLength: lowMemDevice ? 12 : 24,
     maxBufferLength: lowMemDevice ? 40 : 60,

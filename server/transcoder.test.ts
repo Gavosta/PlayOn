@@ -5,6 +5,7 @@ import {
   buildAudioOnlyMp3OutputArgs,
   buildVideoOutputAudioArgs,
   parseFfprobeOutput,
+  rewriteHlsPlaylistSegments,
 } from './transcoder.ts';
 
 test('reads embedded audio tags for the local music library without external lookup', () => {
@@ -87,4 +88,33 @@ test('re-encodes and resamples secondary audio tracks and HLS TS audio instead o
   assert.equal(hlsPrimaryArgs[hlsPrimaryArgs.indexOf('-c:a') + 1], 'aac');
   assert.equal(hlsPrimaryArgs[hlsPrimaryArgs.indexOf('-ac') + 1], '2');
   assert.ok(hlsPrimaryArgs.includes('aresample=async=1:first_pts=0'));
+});
+
+test('rewrites HLS segment URLs with tickets even when Windows ffmpeg emits CRLF playlists', () => {
+  const crlfPlaylist = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXTINF:2.000000,',
+    'seg_00000.ts',
+    '#EXTINF:2.000000,',
+    'seg_00001.ts',
+    '',
+  ].join('\r\n');
+
+  const rewritten = rewriteHlsPlaylistSegments(
+    crlfPlaylist,
+    'movie-123',
+    'abcdef1234567890',
+    'ticket=tok-xyz'
+  );
+
+  assert.ok(
+    rewritten.includes('/api/stream/movie-123/hls/abcdef1234567890/seg_00000.ts?ticket=tok-xyz'),
+    'First segment must include stream path and ticket'
+  );
+  assert.ok(
+    rewritten.includes('/api/stream/movie-123/hls/abcdef1234567890/seg_00001.ts?ticket=tok-xyz'),
+    'Second segment must include stream path and ticket'
+  );
+  assert.doesNotMatch(rewritten, /^seg_0000\d\.ts\r?$/m);
 });

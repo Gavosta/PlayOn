@@ -589,6 +589,7 @@ export default function App() {
   catalogRef.current = catalog;
   const playingMediaIdRef = useRef<string | null>(null);
   playingMediaIdRef.current = playingMedia?.id || null;
+  const playingTicketReqSeqRef = useRef(0);
   const tvPlayingMediaIdRef = useRef<string | null>(null);
   const previousAppModeRef = useRef<AppLaunchMode>(appMode);
 
@@ -1002,11 +1003,11 @@ export default function App() {
 
     try {
       const [meRes, netRes, privRes, authRes, verRes] = await Promise.all([
-        fetch('/api/auth/me', { headers, cache: 'no-store' }),
-        fetch('/api/network', { headers, cache: 'no-store' }),
-        fetch('/api/privacy', { cache: 'no-store' }),
-        fetch('/api/auth/status', { headers, cache: 'no-store' }),
-        fetch('/api/catalog/version', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/auth/me', { headers, credentials: 'include', cache: 'no-store' }),
+        fetch('/api/network', { headers, credentials: 'include', cache: 'no-store' }),
+        fetch('/api/privacy', { credentials: 'include', cache: 'no-store' }),
+        fetch('/api/auth/status', { headers, credentials: 'include', cache: 'no-store' }),
+        fetch('/api/catalog/version', { credentials: 'include', cache: 'no-store' }).catch(() => null),
       ]);
 
       const [verJson, meJson, netJson, privJson, authJson] = await Promise.all([
@@ -1638,6 +1639,7 @@ export default function App() {
       const device = getClientDeviceMeta();
       const res = await fetch(`/api/media/${encodeURIComponent(mediaId)}/stream-ticket`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           Authorization: `Bearer ${token}`,
           'x-device-id': device.deviceId,
@@ -1665,6 +1667,8 @@ export default function App() {
     const opts =
       typeof trailerOrOpts === 'boolean' ? { trailer: trailerOrOpts } : trailerOrOpts;
     const hasToken = Boolean(authTokenRef.current);
+    const reqSeq = ++playingTicketReqSeqRef.current;
+    playingMediaIdRef.current = item.id;
     setPermissionNotice('');
     setPlayTrailerInitial(Boolean(opts.trailer));
     setPlayStartFromBeginning(Boolean(opts.startFromBeginning));
@@ -1672,6 +1676,9 @@ export default function App() {
     setPlayingTicket(null);
     setPlayingTicketLoading(hasToken);
     const ticket = await fetchStreamTicket(item.id);
+    if (playingTicketReqSeqRef.current !== reqSeq || playingMediaIdRef.current !== item.id) {
+      return;
+    }
     setPlayingTicket(ticket);
     setPlayingTicketLoading(false);
   }, [fetchStreamTicket]);
@@ -2092,6 +2099,7 @@ export default function App() {
     try {
       const res = await fetch('/api/auth/verify', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin }),
       });

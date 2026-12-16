@@ -197,6 +197,7 @@ export function AuthGatePanel({
 
       const res = await fetch(endpoint, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           mode === 'login'
