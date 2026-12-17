@@ -236,29 +236,70 @@ function getScopedPlayerPrefsStorageKey(
   return `${PLAYER_PREFS_KEY_PREFIX}${safeAccount}__${safeProfile}`;
 }
 
-export function isPlaybackAtCredits(positionSec: number, durationSec: number): boolean {
+export const EPISODE_CREDITS_THRESHOLD_SEC = 240;
+export const FILM_CREDITS_THRESHOLD_SEC = 660;
+
+export type CreditsMediaContext = Pick<
+  MediaItem,
+  'category' | 'mediaKind' | 'seasonNumber' | 'episodeNumber'
+>;
+
+export function isFilmCreditsTarget(
+  media?: Partial<CreditsMediaContext> | null
+): boolean {
+  if (!media) return false;
+  if (media.mediaKind === 'audio') return false;
+  if (
+    media.category === 'Séries' ||
+    media.category === 'Musique' ||
+    media.category === 'Podcast'
+  ) {
+    return false;
+  }
+  if (media.seasonNumber !== undefined || media.episodeNumber !== undefined) {
+    return false;
+  }
+  return (
+    media.category === 'Film' ||
+    media.category === 'Animation' ||
+    media.category === 'Documentaire'
+  );
+}
+
+export function isPlaybackAtCredits(
+  positionSec: number,
+  durationSec: number,
+  media?: Partial<CreditsMediaContext> | null
+): boolean {
   if (!Number.isFinite(durationSec) || durationSec <= 0) return false;
   if (!Number.isFinite(positionSec) || positionSec <= 0) return false;
   const ratio = positionSec / durationSec;
   const remaining = durationSec - positionSec;
+  if (isFilmCreditsTarget(media) && durationSec >= 1320) {
+    return (
+      (remaining <= FILM_CREDITS_THRESHOLD_SEC && ratio >= 0.5) ||
+      remaining <= EPISODE_CREDITS_THRESHOLD_SEC
+    );
+  }
   if (durationSec >= 480) {
-    return remaining <= 240;
+    return remaining <= EPISODE_CREDITS_THRESHOLD_SEC;
   }
   if (durationSec >= 300) {
-    return (remaining <= 240 && ratio >= 0.3) || ratio >= 0.92;
+    return (remaining <= EPISODE_CREDITS_THRESHOLD_SEC && ratio >= 0.3) || ratio >= 0.92;
   }
   return ratio >= 0.92 || remaining <= 15;
 }
 
 export function isWatchEntryCompleted(
   entry?: WatchProgressEntry | null,
-  fallbackDurationSec = 0
+  fallbackDurationSec = 0,
+  media?: Partial<CreditsMediaContext> | null
 ): boolean {
   if (!entry) return false;
   if (entry.watched === true) return true;
   if (entry.watched === false) return false;
   const dur = fallbackDurationSec > 0 ? fallbackDurationSec : entry.durationSec || 0;
-  return isPlaybackAtCredits(entry.positionSec || 0, dur);
+  return isPlaybackAtCredits(entry.positionSec || 0, dur, media || entry);
 }
 
 const seriesLookupKeyCache = new Map<string, string>();
@@ -761,15 +802,16 @@ export function saveWatchProgress(
   const safeProfile = (profileId || 'default').trim() || 'default';
   const safePos = Math.max(0, Math.floor(seconds));
   const safeDur = Math.max(0, Math.floor(durationSec || 0));
-  const reachedCredits = isPlaybackAtCredits(safePos, safeDur);
   const resolvedUpdatedAt =
     typeof updatedAtOverride === 'number' && Number.isFinite(updatedAtOverride) && updatedAtOverride > 0
       ? Math.floor(updatedAtOverride)
       : Date.now();
+  let reachedCredits = isPlaybackAtCredits(safePos, safeDur, mediaSnapshot);
 
   try {
     const map = getProgressMap(safeProfile, safeAccount);
     const prev = map[mediaId];
+    reachedCredits = isPlaybackAtCredits(safePos, safeDur, mediaSnapshot || prev);
     const resolvedWatched =
       typeof watchedOverride === 'boolean'
         ? watchedOverride

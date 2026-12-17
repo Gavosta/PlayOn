@@ -395,6 +395,41 @@ describe('Fire TV playback strategy', () => {
     assert.equal(qs.get('bdepth'), '8bit');
     assert.equal(qs.get('t'), '42');
     assert.equal(qs.get('hevc'), null);
+
+    const qsFrenchTrack = buildTvCompatibleStreamParams({
+      ticket: 'abc',
+      quality: 'original',
+      safeMode: false,
+      fallbackLevel: 0,
+      transcodeStartSec: 0,
+      retryNonce: 0,
+      audioTrackIndex: 1,
+      caps: {
+        supportsHevc8: false,
+        supportsHevc10: false,
+        supportsAc3: false,
+        supportsEac3: false,
+      },
+    });
+    assert.equal(qsFrenchTrack.get('atrack'), '1');
+
+    const qsForcedZeroTrack = buildTvCompatibleStreamParams({
+      ticket: 'abc',
+      quality: 'original',
+      safeMode: false,
+      fallbackLevel: 0,
+      transcodeStartSec: 0,
+      retryNonce: 0,
+      audioTrackIndex: 0,
+      forceAudioTrackParam: true,
+      caps: {
+        supportsHevc8: false,
+        supportsHevc10: false,
+        supportsAc3: false,
+        supportsEac3: false,
+      },
+    });
+    assert.equal(qsForcedZeroTrack.get('atrack'), '0');
   });
 
   it('detects premature EOF around 30s on long media unless user is stopping', () => {

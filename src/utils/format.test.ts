@@ -284,24 +284,39 @@ test('normalizeExternalImageUrl and isSafeLocalCoverFallback guard against direc
   assert.equal(isSafeLocalCoverFallback('https://m.media-amazon.com/images/a.jpg'), false);
 });
 
-test('episodes and films are marked watched when 4 minutes remain until the end', async () => {
+test('episodes are marked watched at 4 minutes remaining and films at 11 minutes remaining', async () => {
   const { isPlaybackAtCredits, isWatchEntryCompleted } = await import('./format');
 
-  // 22-minute episode (1320s): false at 5 min remaining, true at 4 min remaining
-  assert.equal(isPlaybackAtCredits(1020, 1320), false);
-  assert.equal(isPlaybackAtCredits(1080, 1320), true);
+  const episodeCtx = { category: 'Séries' as const, mediaKind: 'video' as const, seasonNumber: 1, episodeNumber: 1 };
+  const filmCtx = { category: 'Film' as const, mediaKind: 'video' as const };
+  const docCtx = { category: 'Documentaire' as const, mediaKind: 'video' as const };
 
-  // 45-minute episode (2700s): false at 5 min remaining, true at 4 min remaining
-  assert.equal(isPlaybackAtCredits(2400, 2700), false);
-  assert.equal(isPlaybackAtCredits(2460, 2700), true);
+  // 22-minute episode (1320s): false at 11 min and 5 min remaining, true at 4 min remaining
+  assert.equal(isPlaybackAtCredits(660, 1320, episodeCtx), false);
+  assert.equal(isPlaybackAtCredits(1020, 1320, episodeCtx), false);
+  assert.equal(isPlaybackAtCredits(1080, 1320, episodeCtx), true);
 
-  // 1h40 film (6000s): false at 5 min remaining, true at 4 min remaining
+  // 45-minute episode (2700s): false at 11 min and 5 min remaining, true at 4 min remaining
+  assert.equal(isPlaybackAtCredits(2040, 2700, episodeCtx), false);
+  assert.equal(isPlaybackAtCredits(2400, 2700, episodeCtx), false);
+  assert.equal(isPlaybackAtCredits(2460, 2700, episodeCtx), true);
+
+  // 1h40 film (6000s): false at 12 min remaining, true at 11 min remaining and 4 min remaining
+  assert.equal(isPlaybackAtCredits(5280, 6000, filmCtx), false);
+  assert.equal(isPlaybackAtCredits(5340, 6000, filmCtx), true);
+  assert.equal(isPlaybackAtCredits(5760, 6000, filmCtx), true);
+
+  // Standalone 50-minute documentary film (3000s): true at 11 min remaining
+  assert.equal(isPlaybackAtCredits(2339, 3000, docCtx), false);
+  assert.equal(isPlaybackAtCredits(2340, 3000, docCtx), true);
+
+  // Default fallback without media metadata preserves 4-minute threshold
   assert.equal(isPlaybackAtCredits(5700, 6000), false);
   assert.equal(isPlaybackAtCredits(5760, 6000), true);
 
   // 6-minute short episode (360s): true at 4 min remaining (120s = 33%)
-  assert.equal(isPlaybackAtCredits(60, 360), false);
-  assert.equal(isPlaybackAtCredits(120, 360), true);
+  assert.equal(isPlaybackAtCredits(60, 360, episodeCtx), false);
+  assert.equal(isPlaybackAtCredits(120, 360, episodeCtx), true);
 
   // 4m30s short clip (270s): does not falsely mark watched at 30s
   assert.equal(isPlaybackAtCredits(30, 270), false);
@@ -318,30 +333,44 @@ test('episodes and films are marked watched when 4 minutes remain until the end'
   });
 
   try {
+    const epAt11MinLeft = saveWatchProgress(
+      'ep-45m-early',
+      2040,
+      false,
+      2700,
+      'default',
+      episodeCtx,
+      'test-4min'
+    );
+    assert.equal(epAt11MinLeft?.watched, undefined);
+    assert.equal(isWatchEntryCompleted(epAt11MinLeft, 2700, episodeCtx), false);
+    assert.equal(getSavedProgress('ep-45m-early', 'default', 'test-4min'), 2040);
+
     const epAt4MinLeft = saveWatchProgress(
       'ep-45m',
       2460,
       false,
       2700,
       'default',
-      undefined,
+      episodeCtx,
       'test-4min'
     );
     assert.equal(epAt4MinLeft?.watched, true);
-    assert.equal(isWatchEntryCompleted(epAt4MinLeft, 2700), true);
+    assert.equal(isWatchEntryCompleted(epAt4MinLeft, 2700, episodeCtx), true);
     assert.equal(getSavedProgress('ep-45m', 'default', 'test-4min'), 0);
 
-    const filmAt4MinLeft = saveWatchProgress(
+    const filmAt11MinLeft = saveWatchProgress(
       'film-100m',
-      5760,
+      5340,
       false,
       6000,
       'default',
-      undefined,
+      filmCtx,
       'test-4min'
     );
-    assert.equal(filmAt4MinLeft?.watched, true);
-    assert.equal(isWatchEntryCompleted(filmAt4MinLeft, 6000), true);
+    assert.equal(filmAt11MinLeft?.watched, true);
+    assert.equal(isWatchEntryCompleted(filmAt11MinLeft, 6000, filmCtx), true);
+    assert.equal(getSavedProgress('film-100m', 'default', 'test-4min'), 0);
   } finally {
     if (originalStorage) {
       Object.defineProperty(globalThis, 'localStorage', originalStorage);
@@ -349,6 +378,39 @@ test('episodes and films are marked watched when 4 minutes remain until the end'
       Reflect.deleteProperty(globalThis, 'localStorage');
     }
   }
+});
+
+test('audio track label and menu builders normalize French/English metadata tracks cleanly', async () => {
+  const {
+    buildAudioTrackMenuOptions,
+    formatAudioTrackButtonLabel,
+    normalizeAudioLangCode,
+  } = await import('./format');
+
+  assert.equal(normalizeAudioLangCode('fre', undefined), 'fr');
+  assert.equal(normalizeAudioLangCode('eng', undefined), 'en');
+  assert.equal(normalizeAudioLangCode('und', 'TrueFrench VFF 5.1'), 'fr');
+
+  const dualTracks = [
+    { streamIndex: 1, audioIndex: 0, language: 'fre', title: 'Français VFF', codec: 'ac3', channelLayout: '5.1', channels: 6, label: 'Français' },
+    { streamIndex: 2, audioIndex: 1, language: 'eng', title: 'English DTS-HD', codec: 'dts', channelLayout: '5.1', channels: 6, label: 'Anglais' },
+  ];
+  assert.equal(formatAudioTrackButtonLabel(dualTracks[0], dualTracks), 'Français');
+  assert.equal(formatAudioTrackButtonLabel(dualTracks[1], dualTracks), 'Anglais');
+
+  const dualOptions = buildAudioTrackMenuOptions(dualTracks);
+  assert.equal(dualOptions.length, 2);
+  assert.equal(dualOptions[0].primary, 'Français');
+  assert.equal(dualOptions[0].available, true);
+  assert.equal(dualOptions[1].primary, 'Anglais');
+  assert.equal(dualOptions[1].available, true);
+
+  const frenchOnly = [dualTracks[0]];
+  const singleOptions = buildAudioTrackMenuOptions(frenchOnly);
+  assert.equal(singleOptions.length, 2);
+  assert.equal(singleOptions[0].available, true);
+  assert.equal(singleOptions[1].primary, 'Anglais');
+  assert.equal(singleOptions[1].available, false);
 });
 
 test('formatSeasonEpisodeOnly renders only season and episode without series title', async () => {

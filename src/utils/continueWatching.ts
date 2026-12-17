@@ -30,7 +30,7 @@ function isEpisodeCompleted(
 ): boolean {
   const entry = progressMap[item.id];
   const dur = item.durationSec || entry?.durationSec || 0;
-  return isWatchEntryCompleted(entry, dur);
+  return isWatchEntryCompleted(entry, dur, item);
 }
 
 function hasWatchActivity(entry?: WatchProgressEntry): boolean {
@@ -82,7 +82,7 @@ export function buildContinueWatchingItems(
       const entry = progressMap[item.id];
       if (!entry || entry.positionSec < 2) continue;
       const dur = item.durationSec || entry.durationSec || 0;
-      if (isWatchEntryCompleted(entry, dur)) continue;
+      if (isWatchEntryCompleted(entry, dur, item)) continue;
       const progressPercent =
         dur > 0 ? Math.min(99, Math.max(4, Math.round((entry.positionSec / dur) * 100))) : 15;
       results.push({
@@ -101,7 +101,7 @@ export function buildContinueWatchingItems(
       const entry = progressMap[item.id];
       if (!entry || entry.positionSec < 2) continue;
       const dur = item.durationSec || entry.durationSec || 0;
-      if (isWatchEntryCompleted(entry, dur)) continue;
+      if (isWatchEntryCompleted(entry, dur, item)) continue;
       const progressPercent =
         dur > 0 ? Math.min(99, Math.max(4, Math.round((entry.positionSec / dur) * 100))) : 15;
       results.push({
