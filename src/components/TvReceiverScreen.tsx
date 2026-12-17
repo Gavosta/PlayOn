@@ -6,12 +6,10 @@ import {
   BellRing,
   Bookmark,
   Check,
-  ChevronDown,
   ChevronRight,
   Copy,
   Eye,
   Film,
-  Languages,
   Layers,
   Maximize2,
   Minimize2,
@@ -54,10 +52,8 @@ import type {
   WatchProgressEntry,
 } from '../types/media';
 import {
-  buildAudioTrackMenuOptions,
   buildSeriesWatchLookup,
   buildWatchCollectionLookup,
-  formatAudioTrackButtonLabel,
   formatDuration,
   formatPlayerSubtitle,
   formatPlayerTime,
@@ -75,7 +71,6 @@ import {
   isSeriesItemWatchedFromLookup,
   isSeriesSeasonWatchedFromLookup,
   isWatchEntryCompleted,
-  normalizeAudioLangCode,
   normalizeSeriesLookupKey,
   resolvePreferredAudioTrackIndex,
   saveWatchProgress,
@@ -420,9 +415,7 @@ export function TvReceiverScreen({
   const [qualityOpen, setQualityOpen] = useState(false);
   const [probedAudioTracks, setProbedAudioTracks] = useState<AudioTrackInfo[]>([]);
   const [audioTrackIndex, setAudioTrackIndex] = useState(0);
-  const [audioTrackMenuOpen, setAudioTrackMenuOpen] = useState(false);
   const userChangedAudioRef = useRef(false);
-  const tvAudioMenuRef = useRef<HTMLDivElement | null>(null);
   const [tvFillWidth, setTvFillWidth] = useState<boolean>(() => {
     try {
       return localStorage.getItem('playon_tv_video_fit') === 'cover';
@@ -696,7 +689,6 @@ export function TvReceiverScreen({
     setQuality(initialVideoQuality);
     setQualityOpen(false);
     setAudioTrackIndex(initialTrackIdx);
-    setAudioTrackMenuOpen(false);
     setProbedAudioTracks([]);
     setScrubTime(null);
     isTvStoppingRef.current = false;
@@ -1528,7 +1520,7 @@ export function TvReceiverScreen({
       }
       return;
     }
-    if (!isPlaying || qualityOpen || audioTrackMenuOpen || Boolean(playbackError) || needsPlaybackGesture || autoplayMutedNotice) {
+    if (!isPlaying || qualityOpen || Boolean(playbackError) || needsPlaybackGesture || autoplayMutedNotice) {
       if (tvControlsTimerRef.current !== null) {
         window.clearTimeout(tvControlsTimerRef.current);
         tvControlsTimerRef.current = null;
@@ -1544,7 +1536,6 @@ export function TvReceiverScreen({
       }
     };
   }, [
-    audioTrackMenuOpen,
     autoplayMutedNotice,
     isPlaying,
     localMedia?.id,
@@ -1553,27 +1544,6 @@ export function TvReceiverScreen({
     qualityOpen,
     revealTvControls,
   ]);
-
-  useEffect(() => {
-    if (!audioTrackMenuOpen) return;
-    const onPointerDown = (ev: PointerEvent) => {
-      const root = tvAudioMenuRef.current;
-      if (root && !root.contains(ev.target as Node)) {
-        setAudioTrackMenuOpen(false);
-      }
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        setAudioTrackMenuOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [audioTrackMenuOpen]);
 
   // Fire TV / Android TV remote & keyboard playback shortcuts
   useEffect(() => {
@@ -1739,11 +1709,7 @@ export function TvReceiverScreen({
                 }
               }
             } else if (action === 'back') {
-              if (audioTrackMenuOpen) {
-                setAudioTrackMenuOpen(false);
-              } else {
-                handleStopTvPlayback();
-              }
+              handleStopTvPlayback();
             } else if (action === 'seekBack') {
               tvSeekHelperRef.current(tvTimeHelpersRef.current.getActualCurrentTime() - 15);
             } else if (action === 'seekForward') {
@@ -1770,7 +1736,7 @@ export function TvReceiverScreen({
                 }
               }
             } else if (action === 'left' || action === 'right') {
-              if (audioTrackMenuOpen || (activeEl && activeEl !== document.body && activeEl.tagName !== 'VIDEO')) {
+              if (activeEl && activeEl !== document.body && activeEl.tagName !== 'VIDEO') {
                 const moved = moveTvFocusDirection(action, { isRepeat: repeat });
                 if (!moved && !isSlider) {
                   tvSeekHelperRef.current(
@@ -1829,7 +1795,7 @@ export function TvReceiverScreen({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [attemptTvPlayback, audioTrackMenuOpen, handleStopTvPlayback, revealTvControls]);
+  }, [attemptTvPlayback, handleStopTvPlayback, revealTvControls]);
 
   // Stall recovery watchdog on Fire TV: rescue stuck/frozen streams while preserving current timestamp
   useEffect(() => {
@@ -2477,80 +2443,9 @@ export function TvReceiverScreen({
       tvControlsVisible ||
       !isPlaying ||
       qualityOpen ||
-      audioTrackMenuOpen ||
       Boolean(playbackError) ||
       needsPlaybackGesture ||
       autoplayMutedNotice;
-
-    const availableTvAudioTracks = localMedia.audioTracks?.length
-      ? localMedia.audioTracks
-      : probedAudioTracks;
-    const defaultTvAudioTrackIndex = getDefaultAudioTrackIndex(availableTvAudioTracks);
-    const tvAudioMenuOptions = buildAudioTrackMenuOptions(availableTvAudioTracks);
-    const selectedTvAudioTrack =
-      availableTvAudioTracks.find((t) => t.audioIndex === audioTrackIndex) ||
-      availableTvAudioTracks[0];
-    const activeTvAudioLabel = formatAudioTrackButtonLabel(
-      selectedTvAudioTrack,
-      availableTvAudioTracks
-    );
-
-    const handleTvAudioTrackChange = (nextTrackIndex: number) => {
-      setAudioTrackMenuOpen(false);
-      if (nextTrackIndex === audioTrackIndex) return;
-      const pos = getActualCurrentTime();
-      internalReloadingRef.current = true;
-      userChangedAudioRef.current = true;
-      revealTvControls();
-      setPlaybackError('');
-      setFallbackLevel(0);
-      setStreamRetryCount(0);
-      setRetryNonce((n) => n + 1);
-      setAudioTrackIndex(nextTrackIndex);
-
-      const prefsPatch: Partial<UserPlayerPreferences> = {
-        audioTrackByMediaId: { [localMedia.id]: nextTrackIndex },
-      };
-      const seriesKey = normalizeSeriesLookupKey(localMedia.seriesName);
-      if (seriesKey) {
-        prefsPatch.audioTrackBySeries = { [seriesKey]: nextTrackIndex };
-      }
-      const chosenTrack = availableTvAudioTracks.find((t) => t.audioIndex === nextTrackIndex);
-      const langCode = chosenTrack
-        ? normalizeAudioLangCode(chosenTrack.language, chosenTrack.title || chosenTrack.label)
-        : undefined;
-      if (langCode) {
-        prefsPatch.preferredAudioLanguage = langCode;
-      }
-      onUpdatePlayerPreferences?.(prefsPatch);
-
-      const needsTrackIsolation =
-        localMedia.mediaKind !== 'audio' &&
-        availableTvAudioTracks.length > 1 &&
-        (nextTrackIndex > 0 ||
-          nextTrackIndex !== defaultTvAudioTrackIndex ||
-          !tvCodecCaps.isAppleWebKit);
-      const stayTranscoded =
-        safeMode ||
-        activeQuality !== 'original' ||
-        needsTrackIsolation ||
-        nextTrackIndex > 0 ||
-        isLikelyTvAutoTranscoded(
-          {
-            ...localMedia,
-            audioTracks: availableTvAudioTracks,
-          },
-          tvCodecCaps
-        );
-      if (!stayTranscoded) {
-        pendingNativeSeekRef.current = pos;
-        setTranscodeStartSec(0);
-      } else {
-        pendingNativeSeekRef.current = null;
-        setTranscodeStartSec(Math.floor(pos));
-      }
-      setCurrentTime(pos);
-    };
 
     return (
       <div
@@ -2997,100 +2892,10 @@ export function TvReceiverScreen({
               </button>
             )}
 
-            {localMedia.mediaKind !== 'audio' && availableTvAudioTracks.length >= 1 && (
-              <div ref={tvAudioMenuRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    revealTvControls();
-                    setQualityOpen(false);
-                    setAudioTrackMenuOpen((v) => !v);
-                  }}
-                  aria-expanded={audioTrackMenuOpen}
-                  aria-haspopup="listbox"
-                  aria-label={`Piste audio : ${activeTvAudioLabel}`}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none backdrop-blur-md ${
-                    audioTrackMenuOpen ||
-                    (availableTvAudioTracks.length > 1 && audioTrackIndex !== defaultTvAudioTrackIndex)
-                      ? 'playon-btn-primary'
-                      : 'bg-[#171C28]/90 border border-white/10 text-[#F4F5F7]'
-                  }`}
-                >
-                  <Languages className="w-3.5 h-3.5 shrink-0" />
-                  <span>{activeTvAudioLabel}</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 shrink-0 transition-transform ${
-                      audioTrackMenuOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {audioTrackMenuOpen && (
-                  <div
-                    role="listbox"
-                    aria-label="Sélection de la piste audio"
-                    className="absolute right-0 top-full mt-2 z-40 min-w-[230px] max-w-[min(90vw,300px)] p-2 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/15 shadow-2xl space-y-1"
-                  >
-                    <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#9AA3B2]">
-                      Piste audio
-                    </p>
-                    {tvAudioMenuOptions.map((opt) => {
-                      const active =
-                        opt.available &&
-                        typeof opt.audioIndex === 'number' &&
-                        audioTrackIndex === opt.audioIndex;
-                      return (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          role="option"
-                          aria-selected={active}
-                          aria-disabled={!opt.available}
-                          disabled={!opt.available}
-                          onClick={() => {
-                            if (!opt.available || typeof opt.audioIndex !== 'number') return;
-                            handleTvAudioTrackChange(opt.audioIndex);
-                          }}
-                          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
-                            !opt.available
-                              ? 'opacity-45 cursor-not-allowed text-[#9AA3B2] border border-transparent'
-                              : active
-                                ? 'cursor-pointer bg-[#FB923C]/20 border border-[#FB923C]/50 text-[#F4F5F7] font-semibold'
-                                : 'cursor-pointer text-[#D1D5DB] border border-transparent hover:bg-white/10 hover:text-[#F4F5F7]'
-                          }`}
-                        >
-                          <span className="min-w-0">
-                            <span
-                              className={`block truncate ${
-                                !opt.available ? 'line-through decoration-[#9AA3B2]/80' : ''
-                              }`}
-                            >
-                              {opt.primary}
-                            </span>
-                            {opt.detail && (
-                              <span
-                                className={`block text-[10px] text-[#9AA3B2] truncate ${
-                                  !opt.available ? 'line-through decoration-[#9AA3B2]/60' : ''
-                                }`}
-                              >
-                                {opt.detail}
-                              </span>
-                            )}
-                          </span>
-                          {active && <Check className="w-3.5 h-3.5 shrink-0 text-[#FB923C]" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
             <button
               type="button"
               onClick={() => {
                 revealTvControls();
-                setAudioTrackMenuOpen(false);
                 setQualityOpen((v) => !v);
               }}
               className={`inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none backdrop-blur-md ${
