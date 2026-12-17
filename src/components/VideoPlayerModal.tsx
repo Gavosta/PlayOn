@@ -106,6 +106,11 @@ import {
   mountMseHlsPlayer,
   type MseHlsController,
 } from '../utils/hlsPlayer';
+import {
+  needsDirectMediaSourceAssign,
+  resolveFloatingModeOnMediaSwitch,
+  shouldPreserveMiniOnPipLeave,
+} from '../utils/floatingPlayerTransition';
 
 type MiniCorner = 'nw' | 'ne' | 'sw' | 'se';
 interface MiniRect {
@@ -497,9 +502,14 @@ export function VideoPlayerModal({
   const [isOsPipActive, setIsOsPipActive] = useState(false);
   const isMiniModeRef = useRef(false);
   isMiniModeRef.current = isMiniMode;
+  const isExternalPipActiveRef = useRef(false);
+  isExternalPipActiveRef.current = isExternalPipActive;
   const isOsPipActiveRef = useRef(false);
   isOsPipActiveRef.current = isOsPipActive;
   const wasMiniBeforeOsPipRef = useRef(false);
+  const preserveMiniOnPipExitUntilRef = useRef(0);
+  const activeMediaIdRef = useRef<string | null>(media?.id ?? null);
+  activeMediaIdRef.current = media?.id ?? null;
   const [miniControlsVisible, setMiniControlsVisible] = useState(true);
   const miniHideTimerRef = useRef<number | null>(null);
   const miniStageRef = useRef<HTMLDivElement | null>(null);
@@ -543,6 +553,15 @@ export function VideoPlayerModal({
 
     const restorePlayerFromPictureInPicture = () => {
       setIsExternalPipActive(false);
+      if (
+        shouldPreserveMiniOnPipLeave(
+          isMiniModeRef.current,
+          Date.now(),
+          preserveMiniOnPipExitUntilRef.current
+        )
+      ) {
+        return;
+      }
       setIsMiniMode(false);
       revealControlsRef.current();
     };
@@ -556,7 +575,13 @@ export function VideoPlayerModal({
       setIsExternalPipActive(active);
       if (active) {
         setIsMiniMode(true);
-      } else {
+      } else if (
+        !shouldPreserveMiniOnPipLeave(
+          isMiniModeRef.current,
+          Date.now(),
+          preserveMiniOnPipExitUntilRef.current
+        )
+      ) {
         setIsMiniMode(false);
         revealControlsRef.current();
       }
@@ -1527,16 +1552,18 @@ export function VideoPlayerModal({
     };
   }, [media?.id]);
 
-  const teardownMediaElement = useCallback(() => {
+  const teardownMediaElement = useCallback((preserveFloatingElement = false) => {
     playAttemptTokenRef.current += 1;
     userPausedRef.current = true;
     const el = mediaElRef.current;
     if (el) {
       try {
         el.pause();
-        el.removeAttribute('src');
-        el.srcObject = null;
-        el.load();
+        if (!preserveFloatingElement) {
+          el.removeAttribute('src');
+          el.srcObject = null;
+          el.load();
+        }
       } catch {
         // Ignore teardown error
       }
@@ -1561,7 +1588,7 @@ export function VideoPlayerModal({
       recordLastKnownPlayback(media, posSec, durSec, ended);
       persistPausedProgressForMedia(media, posSec, durSec, ended);
     }
-    teardownMediaElement();
+    teardownMediaElement(false);
     if (isNativeAndroidWebView) {
       try {
         (window as Window & { PlayOnNative?: PlayOnNativeBridgeInfo }).PlayOnNative?.stopExoPlayer?.();
@@ -1602,7 +1629,7 @@ export function VideoPlayerModal({
   // Guaranteed media teardown on unmount or when media prop clears externally (e.g. Back button fallback)
   useEffect(() => {
     if (!media) {
-      teardownMediaElement();
+      teardownMediaElement(false);
       setIsExternalPipActive(false);
       setIsMiniMode(false);
       return;
@@ -1612,7 +1639,11 @@ export function VideoPlayerModal({
     return () => {
       isClosedOrUnmountedRef.current = true;
       hasExitedAndFlushedRef.current = true;
-      teardownMediaElement();
+      const switchingWhileFloating = Boolean(
+        activeMediaIdRef.current &&
+          (isMiniModeRef.current || isExternalPipActiveRef.current)
+      );
+      teardownMediaElement(switchingWhileFloating);
       if (isNativeAndroidWebView) {
         try {
           (window as Window & { PlayOnNative?: PlayOnNativeBridgeInfo }).PlayOnNative?.stopExoPlayer?.();
@@ -1909,6 +1940,12 @@ export function VideoPlayerModal({
     setBitDepthMode(initialBitDepth);
     setVolume(initialVol);
     setMuted(initialMuted);
+    volumeRef.current = initialVol;
+    mutedRef.current = initialMuted;
+    if (mediaElRef.current) {
+      mediaElRef.current.muted = initialMuted;
+      mediaElRef.current.volume = initialMuted ? 0 : (initialVol > 0 ? initialVol : 1);
+    }
     setSafeMode(startInFireTvCompatibleMode);
     setMseHlsFailed(false);
     setAppleHlsFailed(false);
@@ -1925,8 +1962,43 @@ export function VideoPlayerModal({
     setNeedsPlaybackGesture(false);
     setDrawerTab('none');
     setControlsVisible(true);
-    setIsExternalPipActive(false);
-    setIsMiniMode(false);
+    const activeVideoEl =
+      mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    const webkitPipVideo = activeVideoEl as (HTMLVideoElement & {
+      webkitPresentationMode?: string;
+      webkitSetPresentationMode?: (mode: 'inline' | 'picture-in-picture' | 'fullscreen') => void;
+    }) | null;
+    const isDomPictureInPictureActive = Boolean(
+      activeVideoEl &&
+        typeof document !== 'undefined' &&
+        (document.pictureInPictureElement === activeVideoEl ||
+          webkitPipVideo?.webkitPresentationMode === 'picture-in-picture')
+    );
+    const floatingSwitch = resolveFloatingModeOnMediaSwitch({
+      wasMiniMode: isMiniModeRef.current,
+      wasExternalPipActive: isExternalPipActiveRef.current,
+      isDomPictureInPictureActive,
+      isAudioMedia: Boolean(media && media.mediaKind === 'audio' && !initialTrailerMode),
+    });
+    if (floatingSwitch.keepMiniMode) {
+      preserveMiniOnPipExitUntilRef.current = Date.now() + 1400;
+    }
+    if (floatingSwitch.shouldExitExternalPip) {
+      if (typeof document !== 'undefined' && document.pictureInPictureElement) {
+        void document.exitPictureInPicture().catch(() => {});
+      }
+      if (webkitPipVideo?.webkitPresentationMode === 'picture-in-picture') {
+        try {
+          webkitPipVideo.webkitSetPresentationMode?.('inline');
+        } catch {
+          // Ignore
+        }
+      }
+    }
+    isMiniModeRef.current = floatingSwitch.keepMiniMode;
+    isExternalPipActiveRef.current = floatingSwitch.keepExternalPipActive;
+    setIsMiniMode(floatingSwitch.keepMiniMode);
+    setIsExternalPipActive(floatingSwitch.keepExternalPipActive);
     setProbedDurationSec(0);
     setProbedAudioTracks([]);
     setProbedBitDepth(undefined);
@@ -2978,6 +3050,7 @@ export function VideoPlayerModal({
     isNativeAndroidWebView &&
       nativeBridge?.playWithExoPlayer &&
       !nativeExoPlayerFailed &&
+      !(isMiniMode && !isOsPipActive) &&
       media?.mediaKind !== 'audio' &&
       !trailerMode &&
       !offlineBlobUrl
@@ -3533,6 +3606,10 @@ export function VideoPlayerModal({
     if (!media || !streamUrl || shouldUseNativeExoPlayer || !useMseHlsTransport || effectiveTicketLoading || playbackError) return;
     const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
     if (!videoEl) return;
+    const existingSrcAttr = videoEl.getAttribute('src');
+    if (existingSrcAttr && !existingSrcAttr.startsWith('blob:')) {
+      videoEl.removeAttribute('src');
+    }
     return mountMseHlsPlayer({
       videoEl,
       src: streamUrl,
@@ -3556,6 +3633,10 @@ export function VideoPlayerModal({
     if (!media || !streamUrl || shouldUseNativeExoPlayer || useMseHlsTransport || effectiveTicketLoading || playbackError) return;
     const el = mediaElRef.current;
     if (!el) return;
+    if (needsDirectMediaSourceAssign(el.getAttribute('src'), streamUrl)) {
+      el.setAttribute('src', streamUrl);
+      el.load();
+    }
     if (!userPausedRef.current && !isClosedOrUnmountedRef.current && (!watchParty || watchParty.status === 'playing')) {
       attemptPlay(el);
     }
@@ -4764,7 +4845,7 @@ export function VideoPlayerModal({
               </div>
             )}
             <audio
-              key={mediaElementKey}
+              key="playon-audio-element"
               ref={(node) => {
                 mediaElRef.current = node;
               }}
@@ -4944,7 +5025,7 @@ export function VideoPlayerModal({
         ) : (
           <>
           <video
-            key={mediaElementKey}
+            key={shouldUseNativeExoPlayer ? 'playon-video-exo' : 'playon-video-web'}
             ref={(node) => {
               mediaElRef.current = node;
             }}
@@ -5285,9 +5366,9 @@ export function VideoPlayerModal({
               </div>
             </div>
 
-            {showBufferingIndicator && !playbackError && (
+            {(effectiveTicketLoading || showBufferingIndicator) && !playbackError && (
               <div className="pointer-events-none absolute top-10 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-md bg-black/80 border border-white/15 text-[10px] text-[#F4F5F7] whitespace-nowrap">
-                Chargement...
+                {effectiveTicketLoading ? 'Ouverture...' : 'Chargement...'}
               </div>
             )}
 
