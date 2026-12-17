@@ -118,3 +118,37 @@ test('rewrites HLS segment URLs with tickets even when Windows ffmpeg emits CRLF
   );
   assert.doesNotMatch(rewritten, /^seg_0000\d\.ts\r?$/m);
 });
+
+test('parseFfprobeOutput records disposition.default on audio tracks', () => {
+  const probed = parseFfprobeOutput(
+    JSON.stringify({
+      format: { duration: '6000' },
+      streams: [
+        { index: 0, codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080 },
+        {
+          index: 1,
+          codec_type: 'audio',
+          codec_name: 'eac3',
+          channels: 6,
+          tags: { language: 'eng', title: 'VO' },
+          disposition: { default: 0 },
+        },
+        {
+          index: 2,
+          codec_type: 'audio',
+          codec_name: 'eac3',
+          channels: 6,
+          tags: { language: 'fra', title: 'VF' },
+          disposition: { default: 1 },
+        },
+      ],
+    }),
+    'MKV'
+  );
+
+  assert.equal(probed?.audioTracks.length, 2);
+  assert.equal(probed?.audioTracks[0]?.isDefault, false);
+  assert.equal(probed?.audioTracks[1]?.isDefault, true);
+  assert.equal(probed?.audioTracks[1]?.language, 'FRA');
+});
+

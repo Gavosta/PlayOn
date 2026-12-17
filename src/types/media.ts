@@ -63,6 +63,7 @@ export interface AudioTrackInfo {
   title?: string;
   label: string;
   bitrateKbps?: number;
+  isDefault?: boolean;
 }
 
 export interface TranscodeCapabilities {

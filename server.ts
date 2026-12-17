@@ -9583,10 +9583,16 @@ async function startServer() {
       return;
     }
 
+    const missingTrackDefaultMetadata =
+      item.mediaKind !== 'audio' &&
+      Array.isArray(item.audioTracks) &&
+      item.audioTracks.length > 1 &&
+      item.audioTracks.every((t) => t.isDefault === undefined);
+
     if (
       item.durationSec > 0 &&
       (item.videoCodec || item.audioCodec) &&
-      ((Array.isArray(item.audioTracks) && item.audioTracks.length > 0) ||
+      ((Array.isArray(item.audioTracks) && item.audioTracks.length > 0 && !missingTrackDefaultMetadata) ||
         item.mediaKind === 'audio') &&
       (item.bitDepth !== undefined || item.mediaKind === 'audio')
     ) {
@@ -9778,13 +9784,19 @@ async function startServer() {
         ? rawBitDepth
         : settings.transcode.preferredBitDepth || 'auto';
 
-    const parsedTrack =
-      typeof req.query.atrack === 'string' && Number.isFinite(Number(req.query.atrack))
-        ? Math.max(0, Math.floor(Number(req.query.atrack)))
-        : 0;
+    const hasExplicitAtrackParam =
+      typeof req.query.atrack === 'string' && Number.isFinite(Number(req.query.atrack));
+    const parsedTrack = hasExplicitAtrackParam
+      ? Math.max(0, Math.floor(Number(req.query.atrack)))
+      : 0;
     const audioTrackCount = item.audioTracks?.length || 0;
     const audioTrackIndex =
       audioTrackCount > 0 ? Math.min(parsedTrack, audioTrackCount - 1) : parsedTrack;
+    const defaultTrackIdx =
+      item.audioTracks?.find((t) => t.isDefault)?.audioIndex ?? 0;
+    const needsExplicitTrackMapping =
+      audioTrackCount > 1 &&
+      (audioTrackIndex !== defaultTrackIdx || hasExplicitAtrackParam);
 
     const startSec =
       typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
@@ -9799,7 +9811,9 @@ async function startServer() {
       supportsAv1: req.query.av1 === '1',
     };
 
-    const selectedAudioTrack = item.audioTracks?.[audioTrackIndex];
+    const selectedAudioTrack =
+      item.audioTracks?.find((t) => t.audioIndex === audioTrackIndex) ||
+      item.audioTracks?.[audioTrackIndex];
     const sourceAudioChannels = selectedAudioTrack?.channels || undefined;
 
     const directQualityAllowsSource =
@@ -9813,6 +9827,7 @@ async function startServer() {
       (!forceClientTranscode &&
         req.query.direct === '1' &&
         directQualityAllowsSource &&
+        !needsExplicitTrackMapping &&
         audioTrackIndex === 0 &&
         requestedAudioLayout === 'auto' &&
         requestedBitDepth === 'auto' &&
@@ -9839,6 +9854,7 @@ async function startServer() {
         requestedAudioCodec !== 'auto' ||
         requestedBitDepth !== 'auto' ||
         requestedAudioLayout !== 'auto' ||
+        needsExplicitTrackMapping ||
         audioTrackIndex > 0 ||
         autoTranscodeNeeded);
 
@@ -9935,12 +9951,18 @@ async function startServer() {
       typeof req.query.atrack === 'string' && Number.isFinite(Number(req.query.atrack))
         ? Math.max(0, Math.floor(Number(req.query.atrack)))
         : 0;
+    const missingDefaultFlags =
+      item.mediaKind !== 'audio' &&
+      Array.isArray(item.audioTracks) &&
+      item.audioTracks.length > 1 &&
+      item.audioTracks.every((t) => t.isDefault === undefined);
     if (
       (!item.videoCodec && !item.audioCodec) ||
       !item.durationSec ||
       (item.mediaKind !== 'audio' && item.bitDepth === undefined) ||
       (item.mediaKind !== 'audio' &&
         (item.audioTracks === undefined ||
+          missingDefaultFlags ||
           (item.audioTracks.length === 0 && requestedTrack > 0)))
     ) {
       const probed = probeMediaFile(filePath);

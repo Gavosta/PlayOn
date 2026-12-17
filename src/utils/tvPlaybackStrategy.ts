@@ -218,12 +218,16 @@ export function buildTvCompatibleStreamParams(opts: {
   transcodeStartSec: number;
   retryNonce: number;
   audioTrackIndex?: number;
+  forceAudioTrackParam?: boolean;
   caps: Pick<TvClientCaps, 'supportsHevc8' | 'supportsHevc10' | 'supportsAc3' | 'supportsEac3'>;
 }): URLSearchParams {
   const params = new URLSearchParams();
   if (opts.ticket) params.set('ticket', opts.ticket);
   if (opts.quality !== 'original') params.set('quality', opts.quality);
-  if (typeof opts.audioTrackIndex === 'number' && opts.audioTrackIndex > 0) {
+  if (
+    typeof opts.audioTrackIndex === 'number' &&
+    (opts.audioTrackIndex > 0 || (opts.forceAudioTrackParam && opts.audioTrackIndex >= 0))
+  ) {
     params.set('atrack', String(Math.floor(opts.audioTrackIndex)));
   }
   params.set('lite', '1');

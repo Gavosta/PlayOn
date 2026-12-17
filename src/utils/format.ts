@@ -1257,14 +1257,21 @@ export function normalizeAudioLangCode(lang?: string, label?: string): string | 
   if (fromLang) return fromLang;
 
   const cleanedLang = (lang || '').trim().toLowerCase();
-  if (cleanedLang && cleanedLang !== 'und' && cleanedLang !== 'unk' && cleanedLang !== 'unknown') {
+  if (
+    cleanedLang &&
+    cleanedLang !== 'und' &&
+    cleanedLang !== 'unk' &&
+    cleanedLang !== 'unknown' &&
+    cleanedLang !== 'mul' &&
+    cleanedLang !== 'mis' &&
+    cleanedLang !== 'zxx'
+  ) {
     return cleanedLang.slice(0, 8);
   }
 
   if (label) {
     const fromLabel = matchExplicitAudioLangCode(label);
     if (fromLabel) return fromLabel;
-    if (/\b(vo|vostfr|original)\b/i.test(label)) return 'en';
   }
   return undefined;
 }
@@ -1279,6 +1286,16 @@ export function getAudioLanguageDisplayName(
     return AUDIO_LANG_DISPLAY_NAMES[code];
   }
   return code.toUpperCase();
+}
+
+export function getDefaultAudioTrackIndex(tracks: AudioTrackInfo[] = []): number {
+  if (!Array.isArray(tracks) || tracks.length === 0) return 0;
+  const defaultTrack = tracks.find(
+    (t) => t.isDefault && (t.channels === undefined || t.channels > 0)
+  );
+  if (defaultTrack) return defaultTrack.audioIndex;
+  const firstPlayable = tracks.find((t) => t.channels === undefined || t.channels > 0);
+  return firstPlayable ? firstPlayable.audioIndex : tracks[0].audioIndex;
 }
 
 export function formatAudioTrackButtonLabel(
@@ -1349,35 +1366,98 @@ export function formatAudioTrackOptionText(
   };
 }
 
+export interface AudioTrackMenuOption {
+  key: string;
+  audioIndex?: number;
+  track?: AudioTrackInfo;
+  langCode?: string;
+  primary: string;
+  detail?: string;
+  available: boolean;
+}
+
+const CORE_MENU_LANGUAGES: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'fr', label: 'Français' },
+  { code: 'en', label: 'Anglais' },
+];
+
+export function buildAudioTrackMenuOptions(
+  tracks: AudioTrackInfo[] = []
+): AudioTrackMenuOption[] {
+  const options: AudioTrackMenuOption[] = [];
+  const availableLangCodes = new Set<string>();
+
+  for (const track of tracks) {
+    const playable = track.channels === undefined || track.channels > 0;
+    const langCode = normalizeAudioLangCode(track.language, track.title || track.label);
+    const { primary, detail } = formatAudioTrackOptionText(track, tracks);
+    if (playable && langCode) {
+      availableLangCodes.add(langCode);
+    }
+    options.push({
+      key: `track-${track.audioIndex}`,
+      audioIndex: track.audioIndex,
+      track,
+      langCode,
+      primary,
+      detail: playable ? detail : 'Non disponible (métadonnées)',
+      available: playable,
+    });
+  }
+
+  for (const coreLang of CORE_MENU_LANGUAGES) {
+    if (!availableLangCodes.has(coreLang.code)) {
+      options.push({
+        key: `missing-${coreLang.code}`,
+        langCode: coreLang.code,
+        primary: coreLang.label,
+        detail: 'Non disponible (métadonnées)',
+        available: false,
+      });
+    }
+  }
+
+  return options;
+}
+
 export function resolvePreferredAudioTrackIndex(
   media: MediaItem | null | undefined,
   tracks: AudioTrackInfo[],
   prefs: UserPlayerPreferences | null | undefined
 ): number {
-  if (!media || !Array.isArray(tracks) || tracks.length <= 1 || !prefs) return 0;
+  if (!media || !Array.isArray(tracks) || tracks.length === 0) return 0;
+  const isPlayable = (t: AudioTrackInfo | undefined): t is AudioTrackInfo =>
+    Boolean(t && (t.channels === undefined || t.channels > 0));
   const hasIndex = (idx?: number) =>
-    typeof idx === 'number' && tracks.some((t) => t.audioIndex === idx);
+    typeof idx === 'number' && tracks.some((t) => t.audioIndex === idx && isPlayable(t));
 
-  const byMedia = prefs.audioTrackByMediaId?.[media.id];
-  if (hasIndex(byMedia)) return byMedia!;
+  if (prefs) {
+    const byMedia = prefs.audioTrackByMediaId?.[media.id];
+    if (hasIndex(byMedia)) return byMedia!;
 
-  const seriesKey = normalizeSeriesLookupKey(media.seriesName);
-  if (seriesKey) {
-    const bySeries = prefs.audioTrackBySeries?.[seriesKey];
-    if (hasIndex(bySeries)) return bySeries!;
-  }
+    const seriesKey = normalizeSeriesLookupKey(media.seriesName);
+    if (seriesKey) {
+      const bySeries = prefs.audioTrackBySeries?.[seriesKey];
+      if (hasIndex(bySeries)) return bySeries!;
+    }
 
-  if (prefs.preferredAudioLanguage) {
-    const targetLang = normalizeAudioLangCode(prefs.preferredAudioLanguage, prefs.preferredAudioLanguage);
-    if (targetLang) {
-      const matched = tracks.find(
-        (t) => normalizeAudioLangCode(t.language, t.title || t.label) === targetLang
+    if (prefs.preferredAudioLanguage) {
+      const targetLang = normalizeAudioLangCode(
+        prefs.preferredAudioLanguage,
+        prefs.preferredAudioLanguage
       );
-      if (matched) return matched.audioIndex;
+      if (targetLang) {
+        const matched = tracks.find(
+          (t) =>
+            isPlayable(t) &&
+            normalizeAudioLangCode(t.language, t.title || t.label) === targetLang
+        );
+        if (matched) return matched.audioIndex;
+      }
     }
   }
 
-  return 0;
+  return getDefaultAudioTrackIndex(tracks);
 }
 
 

@@ -355,7 +355,7 @@ export function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo
         channel_layout?: string;
         bit_rate?: string;
         tags?: Record<string, string | undefined>;
-        disposition?: { attached_pic?: number };
+        disposition?: { attached_pic?: number; default?: number };
       }>;
     };
 
@@ -444,6 +444,7 @@ export function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo
         title: title || undefined,
         label: parts.join(' · '),
         bitrateKbps: trackBitrate,
+        isDefault: track.disposition?.default === 1,
       };
     });
 

@@ -405,3 +405,83 @@ test('formatPlayerSubtitle renders season and episode for series and omits categ
     ''
   );
 });
+
+test('audio track resolution honors container default and does not mislabel untagged VO as Anglais', async () => {
+  const {
+    buildAudioTrackMenuOptions,
+    formatAudioTrackButtonLabel,
+    normalizeAudioLangCode,
+    resolvePreferredAudioTrackIndex,
+  } = await import('./format');
+
+  assert.equal(normalizeAudioLangCode('und', 'VO'), undefined);
+  assert.equal(normalizeAudioLangCode(undefined, 'Piste 1 · VO · E-AC3 5.1'), undefined);
+  assert.equal(normalizeAudioLangCode('ENG', 'VO'), 'en');
+  assert.equal(normalizeAudioLangCode('FRA', 'VF'), 'fr');
+
+  const dualTracksWithFrenchDefault = [
+    {
+      audioIndex: 0,
+      streamIndex: 1,
+      codec: 'E-AC3',
+      channels: 6,
+      channelLayout: '5.1',
+      language: 'ENG',
+      title: 'VO',
+      label: 'Piste 1 · ENG · VO · E-AC3 5.1',
+      isDefault: false,
+    },
+    {
+      audioIndex: 1,
+      streamIndex: 2,
+      codec: 'E-AC3',
+      channels: 6,
+      channelLayout: '5.1',
+      language: 'FRA',
+      title: 'VF',
+      label: 'Piste 2 · FRA · VF · E-AC3 5.1',
+      isDefault: true,
+    },
+  ];
+  const sampleMovie = { ...mediaItem('film-multi', 'Film', 'Film Multi'), seriesName: undefined };
+
+  assert.equal(
+    resolvePreferredAudioTrackIndex(sampleMovie, dualTracksWithFrenchDefault, null),
+    1
+  );
+  assert.equal(
+    resolvePreferredAudioTrackIndex(sampleMovie, dualTracksWithFrenchDefault, {
+      preferredAudioLanguage: 'en',
+      updatedAt: 1,
+    }),
+    0
+  );
+  assert.equal(
+    formatAudioTrackButtonLabel(dualTracksWithFrenchDefault[1], dualTracksWithFrenchDefault),
+    'Français'
+  );
+
+  const frenchOnlyMenu = buildAudioTrackMenuOptions([dualTracksWithFrenchDefault[1]]);
+  assert.equal(frenchOnlyMenu.length, 2);
+  assert.equal(frenchOnlyMenu[0].primary, 'Français');
+  assert.equal(frenchOnlyMenu[0].available, true);
+  assert.equal(frenchOnlyMenu[1].primary, 'Anglais');
+  assert.equal(frenchOnlyMenu[1].available, false);
+
+  const untaggedVoTrack = [
+    {
+      audioIndex: 0,
+      streamIndex: 1,
+      codec: 'E-AC3',
+      channels: 6,
+      channelLayout: '5.1',
+      title: 'VO',
+      label: 'Piste 1 · VO · E-AC3 5.1',
+    },
+  ];
+  assert.equal(formatAudioTrackButtonLabel(untaggedVoTrack[0], untaggedVoTrack), 'VO');
+  const untaggedMenu = buildAudioTrackMenuOptions(untaggedVoTrack);
+  assert.equal(untaggedMenu.find((o) => o.key === 'missing-fr')?.available, false);
+  assert.equal(untaggedMenu.find((o) => o.key === 'missing-en')?.available, false);
+});
+
