@@ -4940,7 +4940,11 @@ export function TvReceiverScreen({
                       {isFeaturedShelf && (
                         <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/20 blur-3xl" />
                       )}
-                      <div className="relative w-full text-left rounded-xl block">
+                      <button
+                        type="button"
+                        onClick={() => setTvSelectedShelf(shelf)}
+                        className="relative w-full text-left rounded-xl group/header focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none block cursor-pointer"
+                      >
                         <div className="flex items-center justify-between gap-2">
                           <span className="min-w-0">
                             <span className="flex items-center gap-2">
@@ -4948,7 +4952,7 @@ export function TvReceiverScreen({
                                 <Sparkles className="h-4 w-4 shrink-0 text-[#FDBA74]" />
                               )}
                               <span
-                                className={`truncate font-bold tracking-tight text-[#F4F5F7] ${
+                                className={`truncate font-bold tracking-tight text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors ${
                                   isFeaturedShelf ? 'text-lg sm:text-2xl' : 'text-[17px] sm:text-xl'
                                 }`}
                               >
@@ -4961,12 +4965,20 @@ export function TvReceiverScreen({
                               )}
                             </span>
                           </span>
+                          <span className="inline-flex items-center gap-1 shrink-0 text-xs font-medium text-[#9AA3B2] group-hover/header:text-[#FB923C] transition-colors">
+                            {isFeaturedShelf && <span>Tout afficher</span>}
+                            <ChevronRight className="w-5 h-5 text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors shrink-0" />
+                          </span>
                         </div>
-                      </div>
+                      </button>
 
                       <div className="relative">
                         <ProgressiveShelfRow
-                          items={shelf.entries.slice(0, isFeaturedShelf ? RECENT_SHELF_LIMIT : 140)}
+                          items={
+                            shelf.filterKind === 'recent-films'
+                              ? shelf.entries
+                              : shelf.entries.slice(0, isFeaturedShelf ? RECENT_SHELF_LIMIT : 140)
+                          }
                           label={shelf.title}
                           getPreloadUrl={(entry) =>
                             getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')

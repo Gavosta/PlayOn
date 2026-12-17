@@ -1613,16 +1613,23 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   )}
                 </span>
               </span>
-              <ChevronRight className="w-5 h-5 text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors shrink-0" />
+              <span className="inline-flex items-center gap-1 shrink-0 text-xs font-medium text-[#9AA3B2] group-hover/header:text-[#FB923C] transition-colors">
+                {isFeaturedShelf && <span className="hidden sm:inline">Tout afficher</span>}
+                <ChevronRight className="w-5 h-5 text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors shrink-0" />
+              </span>
             </div>
           </button>
 
           <div className="relative">
           <ProgressiveShelfRow
-            items={shelf.entries.slice(
-              0,
-              isFeaturedShelf ? RECENT_SHELF_LIMIT : MAX_SHELF_CARDS
-            )}
+            items={
+              shelf.filterKind === 'recent-films'
+                ? shelf.entries
+                : shelf.entries.slice(
+                    0,
+                    isFeaturedShelf ? RECENT_SHELF_LIMIT : MAX_SHELF_CARDS
+                  )
+            }
             label={shelf.title}
             getPreloadUrl={(entry) =>
               getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb')

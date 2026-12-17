@@ -3156,8 +3156,12 @@ export function buildLibraryShelves(
     if (b.addedAtMs !== a.addedAtMs) return b.addedAtMs - a.addedAtMs;
     return FR_BASE_COLLATOR.compare(a.item.title, b.item.title);
   });
+  const currentYearFilmCount = recentFilmEntries.filter(
+    (entry) => entry.sortYear >= currentYear
+  ).length;
+  const recentFilmDisplayLimit = Math.max(RECENT_SHELF_LIMIT, currentYearFilmCount);
   const cappedRecentFilms: LibraryShelfEntry[] = recentFilmEntries
-    .slice(0, RECENT_SHELF_LIMIT)
+    .slice(0, recentFilmDisplayLimit)
     .map(({ sortYear: _sortYear, isVerifiedYear: _isVerifiedYear, ...entry }) => entry);
   if (cappedRecentFilms.length > 0) {
     topRecentShelves.push({

@@ -2491,8 +2491,16 @@ export default function App() {
           if (getPrimaryShelfGenre(item) !== selectedShelf.genre) return false;
         }
       }
-      if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
-        return false;
+      if (selectedYear !== 'Toutes') {
+        const effectiveFilterYear =
+          item.year && item.year > 1900
+            ? String(item.year)
+            : /^\d{4}/.test(item.releaseDate?.trim() || '')
+              ? item.releaseDate!.trim().slice(0, 4)
+              : '';
+        if (effectiveFilterYear !== selectedYear) {
+          return false;
+        }
       }
       if (selectedActorLower) {
         const list = actorsLower ?? getMediaActors(item).map((a) => a.toLowerCase());
@@ -2667,9 +2675,14 @@ export default function App() {
   ]);
 
   useEffect(() => {
+    if (selectedShelf?.filterKind === 'recent-films') {
+      setFilteredVisibleLimit(Math.max(FILTERED_GRID_PAGE_SIZE, filteredDisplayGroups.length));
+      return;
+    }
     setFilteredVisibleLimit(FILTERED_GRID_PAGE_SIZE);
   }, [
     deferredSearchQuery,
+    filteredDisplayGroups.length,
     selectedCategory,
     selectedShelf,
     selectedYear,

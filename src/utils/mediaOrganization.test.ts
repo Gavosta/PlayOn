@@ -993,6 +993,38 @@ test('Nouveautés Films keeps explicit/verified 2026 films ahead of unverified m
   );
 });
 
+test('Nouveautés Films retains all current-year films beyond RECENT_SHELF_LIMIT when showing all', () => {
+  const refNowMs = Date.UTC(2026, 11, 17);
+  const currentYearFilms = Array.from({ length: 115 }, (_, index) =>
+    mediaItem(
+      `film-2026-${index}`,
+      'Film',
+      new Date(Date.UTC(2026, 10, 1 + (index % 28), 12, index)).toISOString(),
+      {
+        title: `Film Actuel ${index}`,
+        year: 2026,
+        yearVerified: true,
+      }
+    )
+  );
+  const olderFilm = mediaItem('film-2025-older', 'Film', '2025-12-01T10:00:00.000Z', {
+    title: 'Ancien Film 2025',
+    year: 2025,
+    yearVerified: true,
+  });
+
+  const shelves = buildLibraryShelves([...currentYearFilms, olderFilm], {}, refNowMs);
+  const recentFilms = shelves.find((s) => s.filterKind === 'recent-films');
+
+  assert.ok(recentFilms);
+  assert.equal(recentFilms.entries.length, 115);
+  assert.equal(recentFilms.itemIds?.length, 115);
+  assert.equal(
+    recentFilms.entries.every((e) => e.item.year === 2026),
+    true
+  );
+});
+
 test('buildLibraryShelves seasonalExclusions hides items only from targeted theme shelf and preserves catalog shelves', () => {
   const holidayNowMs = Date.UTC(2026, 11, 20);
   const christmasFilm1 = mediaItem('xmas-1', 'Film', '2026-12-01T10:00:00.000Z', {
