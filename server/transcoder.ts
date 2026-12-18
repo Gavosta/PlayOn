@@ -421,12 +421,42 @@ export function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo
       }
     }
 
+    const readStreamTag = (
+      tags: Record<string, string | undefined> | undefined,
+      ...keys: string[]
+    ): string => {
+      if (!tags) return '';
+      const entries = Object.entries(tags);
+      for (const key of keys) {
+        const lowerKey = key.toLowerCase();
+        const found = entries.find(([k]) => k.toLowerCase() === lowerKey);
+        const value = found?.[1]?.trim();
+        if (value) return value;
+      }
+      return '';
+    };
+
     const audioTracks: AudioTrackInfo[] = aStreams.map((track, audioIdx) => {
       const codecLabel = normalizeCodecDisplay(track.codec_name) || 'AUDIO';
       const channels = Number(track.channels || 2);
       const layoutLabel = formatChannelsLabel(channels, track.channel_layout);
-      const lang = track.tags?.language ? track.tags.language.toUpperCase() : '';
-      const title = (track.tags?.title || '').trim();
+      const rawLang = readStreamTag(
+        track.tags,
+        'language',
+        'language-ietf',
+        'language_ietf',
+        'lang'
+      );
+      const lang = rawLang ? rawLang.toUpperCase() : '';
+      const rawTitle = readStreamTag(track.tags, 'title', 'name');
+      const rawHandler = readStreamTag(track.tags, 'handler_name');
+      const handlerIsGeneric =
+        !rawHandler ||
+        /^(soundhandler|audiohandler|iso media|gpac|lavf|videohandler|subtitlehandler|stereo|surround|main|aac|ac3|eac3|dts|audio)$/i.test(
+          rawHandler.trim()
+        ) ||
+        rawHandler.toLowerCase().includes('iso media file produced');
+      const title = rawTitle || (!handlerIsGeneric ? rawHandler : '');
       const trackBitrate = track.bit_rate ? Math.round(Number(track.bit_rate) / 1000) : undefined;
       const parts = [
         `Piste ${audioIdx + 1}`,
@@ -1331,6 +1361,8 @@ export function streamTranscodedMedia(
       '0:V:0?',
       '-map',
       `0:a:${audioIdx}?`,
+      '-disposition:a:0',
+      'default',
       ...videoArgs,
       ...audioArgs,
       '-avoid_negative_ts',
@@ -1721,7 +1753,10 @@ export async function startOrServeHlsPlaylist(
     }
     inputArgs.push('-i', opts.filePath, '-sn', '-dn');
 
-    const mapArgs = opts.mediaKind === 'audio' ? ['-map', `0:a:${audioIdx}?`] : ['-map', '0:V:0?', '-map', `0:a:${audioIdx}?`];
+    const mapArgs =
+      opts.mediaKind === 'audio'
+        ? ['-map', `0:a:${audioIdx}?`, '-disposition:a:0', 'default']
+        : ['-map', '0:V:0?', '-map', `0:a:${audioIdx}?`, '-disposition:a:0', 'default'];
     const keyframeArgs =
       opts.mediaKind !== 'audio' && !canCopyForTs
         ? ['-force_key_frames', 'expr:gte(t,n_forced*2)']

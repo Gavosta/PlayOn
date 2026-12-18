@@ -65,12 +65,12 @@ import {
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
   getClientTabSyncId,
-  getDefaultAudioTrackIndex,
   getFastCoverUrl,
   getSavedProgress,
   isPlaybackAtCredits,
   normalizeAudioLangCode,
   normalizeSeriesLookupKey,
+  resolveNativeAudioTrackIndex,
   resolvePreferredAudioTrackIndex,
   saveWatchProgress,
 } from '../utils/format';
@@ -2055,13 +2055,9 @@ export function VideoPlayerModal({
       durSec: initialDur,
       ended: false,
     };
-    const defaultInitialTrackIdx = getDefaultAudioTrackIndex(initialAudioTracks);
     const needsInitialTrackIsolation =
       media.mediaKind !== 'audio' &&
-      initialAudioTracks.length > 1 &&
-      (initialTrackIdx > 0 ||
-        initialTrackIdx !== defaultInitialTrackIdx ||
-        !clientCaps.isAppleWebKit);
+      initialAudioTracks.length > 1;
     const needsLiveTranscode =
       startInFireTvCompatibleMode ||
       initialVideoQuality !== 'original' ||
@@ -3058,14 +3054,9 @@ export function VideoPlayerModal({
 
   const activeAudioTracksForStream =
     media?.audioTracks?.length ? media.audioTracks : probedAudioTracks;
-  const defaultAudioTrackIdxForStream = getDefaultAudioTrackIndex(activeAudioTracksForStream);
   const needsExplicitAudioTrackIsolation =
     Boolean(media && media.mediaKind !== 'audio') &&
-    activeAudioTracksForStream.length > 1 &&
-    (audioTrackIndex > 0 ||
-      audioTrackIndex !== defaultAudioTrackIdxForStream ||
-      shouldUseNativeExoPlayer ||
-      !clientCaps.isAppleWebKit);
+    activeAudioTracksForStream.length > 1;
 
   const isLiveTranscodeRequested =
     Boolean(media) &&
@@ -4148,12 +4139,15 @@ export function VideoPlayerModal({
     el.volume = mutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
     const nativeAudioTracks = (
       el as HTMLMediaElement & {
-        audioTracks?: ArrayLike<{ enabled: boolean }>;
+        audioTracks?: ArrayLike<{ enabled: boolean; language?: string; label?: string }>;
       }
     ).audioTracks;
     if (nativeAudioTracks && nativeAudioTracks.length > 1) {
-      const targetNativeIdx =
-        audioTrackIndex >= 0 && audioTrackIndex < nativeAudioTracks.length ? audioTrackIndex : 0;
+      const targetNativeIdx = resolveNativeAudioTrackIndex(
+        activeAudioTracksForStream,
+        audioTrackIndex,
+        nativeAudioTracks
+      );
       for (let i = 0; i < nativeAudioTracks.length; i += 1) {
         try {
           nativeAudioTracks[i].enabled = i === targetNativeIdx;
@@ -4347,6 +4341,7 @@ export function VideoPlayerModal({
 
     if (
       nextQuality === 'original' &&
+      !needsExplicitAudioTrackIsolation &&
       audioTrackIndex === 0 &&
       audioLayout === 'auto' &&
       bitDepthMode === 'auto' &&
@@ -4439,14 +4434,9 @@ export function VideoPlayerModal({
       onUpdatePlayerPreferences?.(prefsPatch, true);
     }
     const tracksForDirectCheck = media.audioTracks?.length ? media.audioTracks : probedAudioTracks;
-    const defaultIdxForDirectCheck = getDefaultAudioTrackIndex(tracksForDirectCheck);
     const requiresTrackIsolation =
       media.mediaKind !== 'audio' &&
-      tracksForDirectCheck.length > 1 &&
-      (nextTrack > 0 ||
-        nextTrack !== defaultIdxForDirectCheck ||
-        shouldUseNativeExoPlayer ||
-        !clientCaps.isAppleWebKit);
+      tracksForDirectCheck.length > 1;
     const staysDirectPlay =
       !safeMode &&
       fallbackStep === 0 &&

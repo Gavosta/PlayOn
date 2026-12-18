@@ -9786,14 +9786,18 @@ async function startServer() {
 
     const hasExplicitAtrackParam =
       typeof req.query.atrack === 'string' && Number.isFinite(Number(req.query.atrack));
-    const parsedTrack = hasExplicitAtrackParam
-      ? Math.max(0, Math.floor(Number(req.query.atrack)))
-      : 0;
-    const audioTrackCount = item.audioTracks?.length || 0;
-    const audioTrackIndex =
-      audioTrackCount > 0 ? Math.min(parsedTrack, audioTrackCount - 1) : parsedTrack;
     const defaultTrackIdx =
       item.audioTracks?.find((t) => t.isDefault)?.audioIndex ?? 0;
+    const parsedTrack = hasExplicitAtrackParam
+      ? Math.max(0, Math.floor(Number(req.query.atrack)))
+      : defaultTrackIdx;
+    const audioTrackCount = item.audioTracks?.length || 0;
+    const matchingRequestedTrack = item.audioTracks?.find((t) => t.audioIndex === parsedTrack);
+    const audioTrackIndex = matchingRequestedTrack
+      ? matchingRequestedTrack.audioIndex
+      : audioTrackCount > 0
+        ? Math.min(parsedTrack, audioTrackCount - 1)
+        : parsedTrack;
     const needsExplicitTrackMapping =
       audioTrackCount > 1 &&
       (audioTrackIndex !== defaultTrackIdx || hasExplicitAtrackParam);

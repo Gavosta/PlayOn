@@ -547,3 +547,81 @@ test('audio track resolution honors container default and does not mislabel unta
   assert.equal(untaggedMenu.find((o) => o.key === 'missing-en')?.available, false);
 });
 
+test('audio track language resolution handles conflicting tags, swapped series track orders, and native track matching', async () => {
+  const {
+    formatAudioTrackButtonLabel,
+    normalizeAudioLangCode,
+    resolveNativeAudioTrackIndex,
+    resolvePreferredAudioTrackIndex,
+  } = await import('./format');
+
+  // Stale container tag `ENG` with explicit French title must resolve to French
+  assert.equal(normalizeAudioLangCode('ENG', 'Français VFF'), 'fr');
+  assert.equal(normalizeAudioLangCode('ENG', 'VF'), 'fr');
+  assert.equal(normalizeAudioLangCode('FRA', 'English'), 'en');
+  assert.equal(normalizeAudioLangCode('en_US', 'Audio'), 'en');
+  // Subtitles/commentary wording must not override explicit language tag
+  assert.equal(normalizeAudioLangCode('ENG', 'VO (French subs)'), 'en');
+
+  const swappedEpisodeTracks = [
+    {
+      audioIndex: 0,
+      streamIndex: 1,
+      codec: 'AAC',
+      channels: 2,
+      channelLayout: '2.0 Duo',
+      language: 'ENG',
+      title: 'English',
+      label: 'Piste 1 · ENG · English · AAC 2.0 Duo',
+      isDefault: false,
+    },
+    {
+      audioIndex: 1,
+      streamIndex: 2,
+      codec: 'AAC',
+      channels: 2,
+      channelLayout: '2.0 Duo',
+      language: 'FRA',
+      title: 'Français',
+      label: 'Piste 2 · FRA · Français · AAC 2.0 Duo',
+      isDefault: true,
+    },
+  ];
+  const ep2 = {
+    ...mediaItem('ep-2', 'Séries', 'Épisode 2'),
+    seriesName: 'Test Show',
+  };
+  // Previous episode had EN at index 1; ep2 has EN at index 0 -> must pick index 0 (EN), not 1 (FR)
+  assert.equal(
+    resolvePreferredAudioTrackIndex(ep2, swappedEpisodeTracks, {
+      preferredAudioLanguage: 'en',
+      audioTrackBySeries: { 'test show': 1 },
+      updatedAt: 1,
+    }),
+    0
+  );
+  // Mis-tagged French track displays Français instead of Anglais
+  const misTaggedTracks = [
+    {
+      audioIndex: 0,
+      streamIndex: 1,
+      codec: 'AC3',
+      channels: 6,
+      channelLayout: '5.1',
+      language: 'ENG',
+      title: 'VFF',
+      label: 'Piste 1 · ENG · VFF · AC3 5.1',
+      isDefault: true,
+    },
+  ];
+  assert.equal(formatAudioTrackButtonLabel(misTaggedTracks[0], misTaggedTracks), 'Français');
+
+  // Native <video>.audioTracks in reversed order must match by language code
+  assert.equal(
+    resolveNativeAudioTrackIndex(swappedEpisodeTracks, 0, [
+      { language: 'fr-CA', label: 'Français' },
+      { language: 'en-US', label: 'English' },
+    ]),
+    1
+  );
+});

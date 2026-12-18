@@ -152,3 +152,36 @@ test('parseFfprobeOutput records disposition.default on audio tracks', () => {
   assert.equal(probed?.audioTracks[1]?.language, 'FRA');
 });
 
+test('parseFfprobeOutput reads uppercase tags, language-ietf, and non-generic handler_name', () => {
+  const probed = parseFfprobeOutput(
+    JSON.stringify({
+      format: { duration: '2400' },
+      streams: [
+        { index: 0, codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080 },
+        {
+          index: 1,
+          codec_type: 'audio',
+          codec_name: 'aac',
+          channels: 2,
+          tags: { 'LANGUAGE-IETF': 'en-US', handler_name: 'English' },
+          disposition: { default: 0 },
+        },
+        {
+          index: 2,
+          codec_type: 'audio',
+          codec_name: 'aac',
+          channels: 2,
+          tags: { LANGUAGE: 'fra', handler_name: 'SoundHandler', TITLE: 'VFF' },
+          disposition: { default: 1 },
+        },
+      ],
+    }),
+    'MP4'
+  );
+
+  assert.equal(probed?.audioTracks.length, 2);
+  assert.equal(probed?.audioTracks[0]?.language, 'EN-US');
+  assert.equal(probed?.audioTracks[0]?.title, 'English');
+  assert.equal(probed?.audioTracks[1]?.language, 'FRA');
+  assert.equal(probed?.audioTracks[1]?.title, 'VFF');
+});

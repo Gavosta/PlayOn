@@ -62,7 +62,6 @@ import {
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
   getClientTabSyncId,
-  getDefaultAudioTrackIndex,
   getFastCoverUrl,
   getSavedProgress,
   isMediaInCollectionLookup,
@@ -74,6 +73,7 @@ import {
   isWatchEntryCompleted,
   normalizeAudioLangCode,
   normalizeSeriesLookupKey,
+  resolveNativeAudioTrackIndex,
   resolvePreferredAudioTrackIndex,
   saveWatchProgress,
 } from '../utils/format';
@@ -715,13 +715,9 @@ export function TvReceiverScreen({
 
     const initialStart = Math.max(0, pendingStartPosRef.current ?? 0);
     pendingStartPosRef.current = null;
-    const defaultInitialTrackIdx = getDefaultAudioTrackIndex(initialAudioTracks);
     const needsInitialTrackIsolation =
       activeMedia.mediaKind !== 'audio' &&
-      initialAudioTracks.length > 1 &&
-      (initialTrackIdx > 0 ||
-        initialTrackIdx !== defaultInitialTrackIdx ||
-        !tvCodecCaps.isAppleWebKit);
+      initialAudioTracks.length > 1;
     const autoTranscoded =
       tvCodecCaps.isFireTvDevice ||
       initialVideoQuality !== 'original' ||
@@ -2277,13 +2273,9 @@ export function TvReceiverScreen({
     const activeTvTracksForStream = localMedia.audioTracks?.length
       ? localMedia.audioTracks
       : probedAudioTracks;
-    const defaultTvTrackIdx = getDefaultAudioTrackIndex(activeTvTracksForStream);
     const needsExplicitTvTrackIsolation =
       localMedia.mediaKind !== 'audio' &&
-      activeTvTracksForStream.length > 1 &&
-      (audioTrackIndex > 0 ||
-        audioTrackIndex !== defaultTvTrackIdx ||
-        !tvCodecCaps.isAppleWebKit);
+      activeTvTracksForStream.length > 1;
 
     const params = buildTvCompatibleStreamParams({
       ticket: streamTicket,
@@ -2377,13 +2369,9 @@ export function TvReceiverScreen({
       const tracks = localMedia.audioTracks?.length
         ? localMedia.audioTracks
         : probedAudioTracks;
-      const defaultIdx = getDefaultAudioTrackIndex(tracks);
       const needsTrackIsolation =
         localMedia.mediaKind !== 'audio' &&
-        tracks.length > 1 &&
-        (nextTrackIdx > 0 ||
-          nextTrackIdx !== defaultIdx ||
-          !tvCodecCaps.isAppleWebKit);
+        tracks.length > 1;
       const stayTranscoded =
         safeMode ||
         quality !== 'original' ||
@@ -2629,14 +2617,15 @@ export function TvReceiverScreen({
               }
               const nativeAudioTracks = (
                 el as HTMLMediaElement & {
-                  audioTracks?: ArrayLike<{ enabled: boolean }>;
+                  audioTracks?: ArrayLike<{ enabled: boolean; language?: string; label?: string }>;
                 }
               ).audioTracks;
               if (nativeAudioTracks && nativeAudioTracks.length > 1) {
-                const targetNativeIdx =
-                  audioTrackIndex >= 0 && audioTrackIndex < nativeAudioTracks.length
-                    ? audioTrackIndex
-                    : 0;
+                const targetNativeIdx = resolveNativeAudioTrackIndex(
+                  availableTvAudioTracks,
+                  audioTrackIndex,
+                  nativeAudioTracks
+                );
                 for (let i = 0; i < nativeAudioTracks.length; i += 1) {
                   try {
                     nativeAudioTracks[i].enabled = i === targetNativeIdx;
@@ -3040,6 +3029,7 @@ export function TvReceiverScreen({
                     const stayTranscoded =
                       safeMode ||
                       opt.id !== 'original' ||
+                      (localMedia.mediaKind !== 'audio' && availableTvAudioTracks.length > 1) ||
                       audioTrackIndex > 0 ||
                       isLikelyTvAutoTranscoded(localMedia, tvCodecCaps);
                     if (!stayTranscoded) {
@@ -3090,6 +3080,7 @@ export function TvReceiverScreen({
                     const willTranscode =
                       nextSafe ||
                       activeQuality !== 'original' ||
+                      (localMedia.mediaKind !== 'audio' && availableTvAudioTracks.length > 1) ||
                       audioTrackIndex > 0 ||
                       isLikelyTvAutoTranscoded(localMedia, tvCodecCaps);
                     if (!willTranscode) {
