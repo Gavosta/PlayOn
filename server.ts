@@ -3554,6 +3554,17 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   res.setHeader('Content-Type', contentType);
   res.setHeader('Content-Disposition', 'inline');
   res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+  const isDlnaRequest =
+    req.query.dlna === '1' ||
+    Boolean(req.headers['getcontentfeatures.dlna.org'] || req.headers['transfermode.dlna.org']);
+  if (isDlnaRequest) {
+    res.setHeader('transferMode.dlna.org', 'Streaming');
+    res.setHeader(
+      'contentFeatures.dlna.org',
+      'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000'
+    );
+    res.setHeader('realTimeInfo.dlna.org', 'DLNA.ORG_TLAG=*');
+  }
 
   if (req.method === 'HEAD') {
     res.status(200);
@@ -9912,8 +9923,16 @@ async function startServer() {
         typeof item.width === 'number' &&
         typeof item.height === 'number' &&
         Math.max(item.width, item.height) <= getVideoQualityPreset(requestedQuality).maxWidth);
+    const isDlnaDirect =
+      req.query.dlna === '1' &&
+      !isOfflineDownload &&
+      !forceClientTranscode &&
+      !forceSafeCpu &&
+      req.query.quality === undefined &&
+      !hasExplicitAtrackParam;
     const forceDirect =
       isOfflineDownload ||
+      isDlnaDirect ||
       (!forceClientTranscode &&
         req.query.direct === '1' &&
         directQualityAllowsSource &&
@@ -11362,6 +11381,8 @@ async function startServer() {
         `/api/stream/${encodeURIComponent(mediaId)}`,
         serverUrl
       );
+      streamUrl.searchParams.set('dlna', '1');
+      streamUrl.searchParams.set('direct', '1');
       const streamTicket = user ? createMediaStreamTicket(mediaId, user.id) : '';
       if (streamTicket) {
         streamUrl.searchParams.set('ticket', streamTicket);

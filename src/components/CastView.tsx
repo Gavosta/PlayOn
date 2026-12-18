@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Film,
+  FolderOpen,
   Pause,
   Play,
   RefreshCw,
@@ -16,6 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import { CastSeekBar } from './CastSeekBar';
+import {
+  setDlnaPlayerExpanded,
+  startDlnaCastSession,
+  updateDlnaCastSession,
+  useDlnaCastStore,
+} from '../utils/dlnaCastStore';
 import type {
   CastSessionState,
   MediaItem,
@@ -110,23 +117,17 @@ export function CastView({
   const [playonScreens, setPlayonScreens] = useState<CastSessionState[]>([]);
   const [screensLoading, setScreensLoading] = useState(false);
   const [selectedDlnaId, setSelectedDlnaId] = useState('');
-  const [selectedMediaId, setSelectedMediaId] = useState('');
+  const [dlnaMediaSearch, setDlnaMediaSearch] = useState('');
+  const [dlnaEntryKey, setDlnaEntryKey] = useState('');
+  const [dlnaSelectedSeason, setDlnaSelectedSeason] = useState<number | null>(null);
+  const [dlnaSelectedEpisodeId, setDlnaSelectedEpisodeId] = useState('');
   const [dlnaLoading, setDlnaLoading] = useState(false);
   const [dlnaBusy, setDlnaBusy] = useState(false);
   const [manualTvIp, setManualTvIp] = useState('');
   const [probingTvIp, setProbingTvIp] = useState(false);
   const [dlnaError, setDlnaError] = useState('');
   const [dlnaMessage, setDlnaMessage] = useState('');
-  const [activeDlnaCast, setActiveDlnaCast] = useState<{
-    deviceId: string;
-    deviceName: string;
-    protocol: 'dlna' | 'lg-webos';
-    mediaId: string;
-    title: string;
-    status: 'playing' | 'paused' | 'idle' | 'transitioning';
-    positionSec: number;
-    durationSec: number;
-  } | null>(null);
+  const { session: activeDlnaCast } = useDlnaCastStore();
   const [partyCastTarget, setPartyCastTarget] = useState<PartyCastTarget | null>(null);
   const previousPartyMediaIdRef = useRef<string | null>(null);
   const lastPartyCastStateRef = useRef<{
@@ -339,7 +340,30 @@ export function CastView({
     () => catalog.filter((item) => item.mediaKind === 'video'),
     [catalog]
   );
-  const selectedMedia = videoCatalog.find((item) => item.id === selectedMediaId) || null;
+  const filteredDlnaEntries = useMemo(
+    () => filterPartyCatalogEntries(catalogEntries, dlnaMediaSearch),
+    [catalogEntries, dlnaMediaSearch]
+  );
+  const selectedDlnaEntry = useMemo(
+    () => catalogEntries.find((entry) => entry.key === dlnaEntryKey) || null,
+    [catalogEntries, dlnaEntryKey]
+  );
+  const selectedDlnaSeasonEpisodes = useMemo(() => {
+    if (!selectedDlnaEntry || selectedDlnaEntry.kind !== 'series' || dlnaSelectedSeason === null) {
+      return [];
+    }
+    return selectedDlnaEntry.episodes.filter((ep) => (ep.seasonNumber || 1) === dlnaSelectedSeason);
+  }, [dlnaSelectedSeason, selectedDlnaEntry]);
+  const selectedMedia = useMemo<MediaItem | null>(() => {
+    if (!selectedDlnaEntry) return null;
+    if (selectedDlnaEntry.kind === 'single') return selectedDlnaEntry.item;
+    if (dlnaSelectedSeason === null) return null;
+    return (
+      selectedDlnaSeasonEpisodes.find((ep) => ep.id === dlnaSelectedEpisodeId) ||
+      selectedDlnaSeasonEpisodes[0] ||
+      null
+    );
+  }, [dlnaSelectedEpisodeId, dlnaSelectedSeason, selectedDlnaEntry, selectedDlnaSeasonEpisodes]);
   const selectedDlnaDevice = useMemo(
     () => dlnaDevices.find((device) => device.id === selectedDlnaId) || null,
     [dlnaDevices, selectedDlnaId]
@@ -354,19 +378,92 @@ export function CastView({
     [network?.lanUrls, selectedDlnaDevice?.host]
   );
 
+  const findEntryForMediaId = useCallback(
+    (mediaId: string): { entry: PartyCatalogEntry; season: number | null; episodeId: string } | null => {
+      for (const entry of catalogEntries) {
+        if (entry.kind === 'single' && entry.item.id === mediaId) {
+          return { entry, season: null, episodeId: entry.item.id };
+        }
+        if (entry.kind === 'series') {
+          const ep = entry.episodes.find((item) => item.id === mediaId);
+          if (ep) {
+            return { entry, season: ep.seasonNumber || 1, episodeId: ep.id };
+          }
+        }
+      }
+      return null;
+    },
+    [catalogEntries]
+  );
+
+  const handleSelectDlnaEntry = (entry: PartyCatalogEntry) => {
+    setDlnaError('');
+    setDlnaEntryKey(entry.key);
+    if (entry.kind === 'series') {
+      if (entry.seasons.length === 1) {
+        const onlySeason = entry.seasons[0] ?? 1;
+        setDlnaSelectedSeason(onlySeason);
+        const seasonEps = entry.episodes.filter((ep) => (ep.seasonNumber || 1) === onlySeason);
+        const inProgress = seasonEps.find((ep) => {
+          const prog = progressMap?.[ep.id];
+          return prog && prog.positionSec > 2 && !isWatchEntryCompleted(prog, ep.durationSec);
+        });
+        setDlnaSelectedEpisodeId((inProgress || seasonEps[0] || entry.episodes[0])?.id || '');
+      } else {
+        // Default to the season containing an in-progress episode if any
+        const inProgressEp = entry.episodes.find((ep) => {
+          const prog = progressMap?.[ep.id];
+          return prog && prog.positionSec > 2 && !isWatchEntryCompleted(prog, ep.durationSec);
+        });
+        if (inProgressEp) {
+          setDlnaSelectedSeason(inProgressEp.seasonNumber || 1);
+          setDlnaSelectedEpisodeId(inProgressEp.id);
+        } else {
+          setDlnaSelectedSeason(null);
+          setDlnaSelectedEpisodeId('');
+        }
+      }
+    } else {
+      setDlnaSelectedSeason(null);
+      setDlnaSelectedEpisodeId(entry.item.id);
+    }
+  };
+
+  const handleSelectDlnaSeason = (seasonNum: number) => {
+    setDlnaError('');
+    setDlnaSelectedSeason(seasonNum);
+    if (selectedDlnaEntry?.kind === 'series') {
+      const seasonEps = selectedDlnaEntry.episodes.filter(
+        (ep) => (ep.seasonNumber || 1) === seasonNum
+      );
+      const inProgress = seasonEps.find((ep) => {
+        const prog = progressMap?.[ep.id];
+        return prog && prog.positionSec > 2 && !isWatchEntryCompleted(prog, ep.durationSec);
+      });
+      setDlnaSelectedEpisodeId((inProgress || seasonEps[0])?.id || '');
+    }
+  };
+
+  useEffect(() => {
+    if (dlnaEntryKey && !catalogEntries.some((entry) => entry.key === dlnaEntryKey)) {
+      setDlnaEntryKey('');
+      setDlnaSelectedSeason(null);
+      setDlnaSelectedEpisodeId('');
+    }
+  }, [catalogEntries, dlnaEntryKey]);
+
   useEffect(() => {
     const partyMediaId = watchParty?.mediaId || null;
     if (partyMediaId && partyMediaId !== previousPartyMediaIdRef.current) {
-      setSelectedMediaId(partyMediaId);
+      const match = findEntryForMediaId(partyMediaId);
+      if (match) {
+        setDlnaEntryKey(match.entry.key);
+        setDlnaSelectedSeason(match.season);
+        setDlnaSelectedEpisodeId(match.episodeId);
+      }
     }
     previousPartyMediaIdRef.current = partyMediaId;
-  }, [watchParty?.mediaId]);
-
-  useEffect(() => {
-    if (!videoCatalog.some((item) => item.id === selectedMediaId)) {
-      setSelectedMediaId(videoCatalog[0]?.id || '');
-    }
-  }, [selectedMediaId, videoCatalog]);
+  }, [findEntryForMediaId, watchParty?.mediaId]);
 
   const authHeaders = useCallback(
     (json = false): Record<string, string> => ({
@@ -517,52 +614,6 @@ export function CastView({
     [progressMap]
   );
 
-  useEffect(() => {
-    if (!activeDlnaCast || activeDlnaCast.protocol === 'lg-webos') return;
-    let active = true;
-    const poll = async () => {
-      try {
-        const res = await fetch(
-          `/api/cast/dlna/status/${encodeURIComponent(activeDlnaCast.deviceId)}`,
-          {
-            headers: authHeaders(),
-            credentials: 'include',
-            cache: 'no-store',
-          }
-        );
-        if (!res.ok || !active) return;
-        const data = (await res.json()) as {
-          status?: 'playing' | 'paused' | 'idle' | 'transitioning';
-          positionSec?: number;
-          durationSec?: number;
-        };
-        if (!active) return;
-        setActiveDlnaCast((prev) => {
-          if (!prev || prev.deviceId !== activeDlnaCast.deviceId) return prev;
-          return {
-            ...prev,
-            status: data.status || prev.status,
-            positionSec:
-              typeof data.positionSec === 'number' && data.positionSec >= 0
-                ? data.positionSec
-                : prev.positionSec,
-            durationSec:
-              typeof data.durationSec === 'number' && data.durationSec > 0
-                ? data.durationSec
-                : prev.durationSec,
-          };
-        });
-      } catch {
-        // Ignore transient poll error
-      }
-    };
-    const timer = window.setInterval(() => void poll(), 3000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [activeDlnaCast?.deviceId, activeDlnaCast?.protocol, authHeaders]);
-
   const castMediaToDlna = useCallback(
     async (media: MediaItem, deviceId: string) => {
       const targetDevice = dlnaDevices.find((device) => device.id === deviceId);
@@ -594,15 +645,32 @@ export function CastView({
       };
       if (!response.ok) throw new Error(data.error || 'Le téléviseur n’a pas lancé la lecture.');
 
-      setActiveDlnaCast({
+      const epLabel = formatSeriesEpisodeLabel(media);
+      const coverUrl = getPartyItemCoverUrl(media);
+      const notice = party
+        ? `Lecture du salon « ${party.roomName} » envoyée à ${targetDevice?.name || 'votre téléviseur'}.`
+        : startPositionSec > 0 && data.seekApplied === false
+          ? `Utilisez la barre de lecture ci-dessus pour reprendre à ${formatPlayerTime(startPositionSec)}.`
+          : undefined;
+
+      startDlnaCastSession({
         deviceId,
         deviceName: targetDevice?.name || 'Téléviseur DLNA',
         protocol: targetDevice?.protocol || 'dlna',
         mediaId: media.id,
-        title: media.seriesName ? `${media.seriesName} · ${media.title}` : media.title,
+        title: media.seriesName ? media.seriesName : media.title,
+        subtitle: media.seriesName
+          ? epLabel
+            ? `${epLabel} · ${media.title}`
+            : media.title
+          : media.durationSec > 0
+            ? formatDuration(media.durationSec)
+            : undefined,
+        coverUrl: coverUrl || undefined,
         status: party?.status || 'playing',
         positionSec: typeof data.positionSec === 'number' ? data.positionSec : startPositionSec,
         durationSec: media.durationSec || 0,
+        notice,
       });
 
       if (party) {
@@ -619,15 +687,9 @@ export function CastView({
       } else {
         setPartyCastTarget(null);
         lastPartyCastStateRef.current = null;
-        if (startPositionSec > 0 && data.seekApplied === false) {
-          setDlnaMessage(
-            `Lecture envoyée à ${targetDevice?.name || 'votre téléviseur'}. Utilisez la barre de lecture ci-dessous pour reprendre à ${formatPlayerTime(startPositionSec)}.`
-          );
-        } else {
-          setDlnaMessage(
-            `Lecture envoyée à ${targetDevice?.name || 'votre téléviseur'}.`
-          );
-        }
+        setDlnaMessage(
+          `Lecture envoyée à ${targetDevice?.name || 'votre téléviseur'}.`
+        );
       }
       setDlnaError('');
     },
@@ -667,9 +729,15 @@ export function CastView({
       void sendDlnaCommand(
         target.deviceId,
         watchParty.status === 'playing' ? 'play' : 'pause'
-      ).catch((err) => {
-        setDlnaError(err instanceof Error ? err.message : 'La télécommande DLNA a échoué.');
-      });
+      )
+        .then(() =>
+          updateDlnaCastSession((prev) =>
+            prev.deviceId === target.deviceId ? { ...prev, status: watchParty.status } : prev
+          )
+        )
+        .catch((err) => {
+          setDlnaError(err instanceof Error ? err.message : 'La télécommande DLNA a échoué.');
+        });
       return;
     }
 
@@ -683,9 +751,17 @@ export function CastView({
         positionSec: watchParty.positionSec,
         updatedAt: watchParty.updatedAt,
       };
-      void sendDlnaCommand(target.deviceId, 'seek', watchParty.positionSec).catch((err) => {
-        setDlnaError(err instanceof Error ? err.message : 'La synchronisation du film a échoué.');
-      });
+      void sendDlnaCommand(target.deviceId, 'seek', watchParty.positionSec)
+        .then(() =>
+          updateDlnaCastSession((prev) =>
+            prev.deviceId === target.deviceId
+              ? { ...prev, positionSec: watchParty.positionSec }
+              : prev
+          )
+        )
+        .catch((err) => {
+          setDlnaError(err instanceof Error ? err.message : 'La synchronisation du film a échoué.');
+        });
       return;
     }
 
@@ -1472,8 +1548,8 @@ export function CastView({
               </form>
             </div>
             {dlnaDevices.length > 0 && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs text-[#9AA3B2]">
+              <div className="space-y-4">
+                <label className="block space-y-1 text-xs text-[#9AA3B2]">
                   Téléviseur
                   <select
                     name="cast-dlna-device"
@@ -1490,21 +1566,265 @@ export function CastView({
                     ))}
                   </select>
                 </label>
-                <label className="space-y-1 text-xs text-[#9AA3B2]">
-                  Film à projeter
-                  <select
-                    name="cast-dlna-media"
-                    value={selectedMediaId}
-                    onChange={(event) => setSelectedMediaId(event.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7]"
-                  >
-                    {videoCatalog.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.seriesName ? `${item.seriesName} — ` : ''}{item.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="dlna-media-search"
+                      className="text-xs font-medium text-[#F4F5F7]"
+                    >
+                      Film ou série à projeter
+                    </label>
+                    <span className="text-[11px] font-mono tabular-nums text-[#9AA3B2]">
+                      {filteredDlnaEntries.length} résultat{filteredDlnaEntries.length > 1 ? 's' : ''}
+                    </span>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="dlna-media-search"
+                      type="search"
+                      value={dlnaMediaSearch}
+                      onChange={(e) => setDlnaMediaSearch(e.target.value)}
+                      placeholder="Rechercher un film ou un dossier série…"
+                      className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C] min-h-[44px]"
+                    />
+                    {dlnaMediaSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setDlnaMediaSearch('')}
+                        aria-label="Effacer la recherche"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-64 overflow-y-auto playon-scroll border border-white/[0.08] rounded-xl divide-y divide-white/[0.06] bg-[#090B10]/80">
+                    {filteredDlnaEntries.length === 0 ? (
+                      <p className="px-4 py-6 text-center text-xs text-[#9AA3B2]">
+                        {dlnaMediaSearch
+                          ? `Aucun film ou série ne correspond à « ${dlnaMediaSearch} ».`
+                          : 'Aucun film ou série disponible sur le serveur.'}
+                      </p>
+                    ) : (
+                      filteredDlnaEntries.map((entry) => {
+                        const active = selectedDlnaEntry?.key === entry.key;
+                        const isSeries = entry.kind === 'series';
+                        const Icon = isSeries ? FolderOpen : Film;
+                        return (
+                          <button
+                            key={entry.key}
+                            type="button"
+                            onClick={() => handleSelectDlnaEntry(entry)}
+                            className={`w-full px-3 py-2 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                              active ? 'bg-[#FB923C]/15' : 'hover:bg-[#171C28]/80'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="relative flex aspect-[2/3] w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gradient-to-br from-[#1B2232] to-[#0D1119] text-[#9AA3B2] border border-white/[0.06]">
+                                <Icon
+                                  className={`w-4 h-4 ${
+                                    active ? 'text-[#FB923C]' : 'text-[#9AA3B2]'
+                                  }`}
+                                />
+                                {entry.coverUrl && (
+                                  <img
+                                    src={entry.coverUrl}
+                                    alt=""
+                                    loading="lazy"
+                                    decoding="async"
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) => {
+                                      e.currentTarget.style.display = 'none';
+                                    }}
+                                    className="absolute inset-0 h-full w-full object-cover"
+                                  />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p
+                                  className={`text-xs font-medium truncate ${
+                                    active ? 'text-[#FDBA74]' : 'text-[#F4F5F7]'
+                                  }`}
+                                >
+                                  {entry.title}
+                                </p>
+                                <p className="text-[11px] text-[#9AA3B2] truncate flex items-center gap-1.5">
+                                  {isSeries && (
+                                    <FolderOpen className="w-3 h-3 text-[#FB923C] shrink-0" />
+                                  )}
+                                  <span className="truncate">{entry.subtitle}</span>
+                                </p>
+                              </div>
+                            </div>
+                            {active && <Check className="w-4 h-4 text-[#FB923C] shrink-0" />}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {selectedDlnaEntry?.kind === 'series' && (
+                  <div className="p-3.5 rounded-xl bg-[#090B10] border border-[#FB923C]/35 space-y-3">
+                    <div className="flex items-center gap-3">
+                      <div className="relative flex aspect-[2/3] w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gradient-to-br from-[#1B2232] to-[#0D1119] text-[#FB923C]">
+                        <FolderOpen className="w-4 h-4" />
+                        {selectedDlnaEntry.coverUrl && (
+                          <img
+                            src={selectedDlnaEntry.coverUrl}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="absolute inset-0 h-full w-full object-cover"
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#F4F5F7] truncate">
+                          {selectedDlnaEntry.title}
+                        </p>
+                        <p className="text-[11px] text-[#9AA3B2]">
+                          {selectedDlnaEntry.subtitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-medium text-[#D1D5DB]">1. Choisir la saison</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedDlnaEntry.seasons.map((seasonNum) => {
+                          const isSeasonActive = dlnaSelectedSeason === seasonNum;
+                          return (
+                            <button
+                              key={seasonNum}
+                              type="button"
+                              onClick={() => handleSelectDlnaSeason(seasonNum)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer min-h-[36px] ${
+                                isSeasonActive
+                                  ? 'playon-btn-primary'
+                                  : 'bg-[#11151E] border border-white/15 text-[#D1D5DB] hover:border-[#FB923C]/60'
+                              }`}
+                            >
+                              Saison {seasonNum}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {dlnaSelectedSeason !== null && (
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium text-[#D1D5DB]">
+                          2. Choisir l’épisode (Saison {dlnaSelectedSeason})
+                        </p>
+                        <div className="max-h-52 overflow-y-auto playon-scroll border border-white/[0.08] rounded-xl divide-y divide-white/[0.06] bg-[#11151E]/80">
+                          {selectedDlnaSeasonEpisodes.map((ep) => {
+                            const isEpActive = selectedMedia?.id === ep.id;
+                            const epCover = getPartyItemCoverUrl(ep, selectedDlnaEntry.coverUrl);
+                            const resumeSec = getResumePositionSec(ep);
+                            return (
+                              <button
+                                key={ep.id}
+                                type="button"
+                                onClick={() => setDlnaSelectedEpisodeId(ep.id)}
+                                className={`w-full px-3 py-2 flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer ${
+                                  isEpActive ? 'bg-[#FB923C]/15' : 'hover:bg-[#171C28]/80'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="relative flex aspect-[2/3] w-9 shrink-0 items-center justify-center overflow-hidden rounded bg-[#090B10] text-[#9AA3B2]">
+                                    <Tv className="w-3.5 h-3.5" />
+                                    {epCover && (
+                                      <img
+                                        src={epCover}
+                                        alt=""
+                                        loading="lazy"
+                                        decoding="async"
+                                        referrerPolicy="no-referrer"
+                                        onError={(e) => {
+                                          e.currentTarget.style.display = 'none';
+                                        }}
+                                        className="absolute inset-0 h-full w-full object-cover"
+                                      />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p
+                                      className={`text-xs font-medium truncate ${
+                                        isEpActive ? 'text-[#FDBA74]' : 'text-[#F4F5F7]'
+                                      }`}
+                                    >
+                                      {ep.episodeNumber
+                                        ? `Ép. ${String(ep.episodeNumber).padStart(2, '0')} · `
+                                        : ''}
+                                      {ep.title}
+                                    </p>
+                                    <p className="text-[11px] text-[#9AA3B2] truncate">
+                                      {ep.durationSec > 0 ? formatDuration(ep.durationSec) : 'Épisode'}
+                                      {resumeSec > 0 ? (
+                                        <span className="text-[#FDBA74] font-mono tabular-nums">
+                                          {' · '}Reprise {formatPlayerTime(resumeSec)}
+                                        </span>
+                                      ) : null}
+                                    </p>
+                                  </div>
+                                </div>
+                                {isEpActive && <Check className="w-4 h-4 text-[#FB923C] shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {selectedMedia && (
+                  <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#090B10]/90 border border-white/[0.08]">
+                    <div className="relative aspect-[2/3] w-9 shrink-0 rounded-md overflow-hidden bg-[#171C28] flex items-center justify-center text-[#FB923C]">
+                      {selectedMedia.seriesName ? <Tv className="w-4 h-4" /> : <Film className="w-4 h-4" />}
+                      {getPartyItemCoverUrl(selectedMedia, selectedDlnaEntry?.coverUrl || '') && (
+                        <img
+                          src={getPartyItemCoverUrl(selectedMedia, selectedDlnaEntry?.coverUrl || '')}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                          className="absolute inset-0 w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-[#F4F5F7] truncate">
+                        {selectedMedia.seriesName ? `${selectedMedia.seriesName} · ` : ''}
+                        {formatSeriesEpisodeLabel(selectedMedia)
+                          ? `${formatSeriesEpisodeLabel(selectedMedia)} — `
+                          : ''}
+                        {selectedMedia.title}
+                      </p>
+                      <p className="text-[11px] text-[#9AA3B2] truncate">
+                        {selectedMedia.durationSec > 0 ? formatDuration(selectedMedia.durationSec) : 'Prêt à projeter'}
+                        {getResumePositionSec(selectedMedia) > 0 && (
+                          <span className="text-[#FDBA74] font-mono tabular-nums">
+                            {' · '}Reprise à {formatPlayerTime(getResumePositionSec(selectedMedia))}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   disabled={dlnaBusy || !selectedDlnaId || !selectedMedia}
@@ -1517,113 +1837,46 @@ export function CastView({
                         setDlnaError(
                           err instanceof Error
                             ? err.message
-                            : 'Impossible de lancer le film sur le téléviseur.'
+                            : 'Impossible de lancer la lecture sur le téléviseur.'
                         );
                       })
                       .finally(() => setDlnaBusy(false));
                   }}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer disabled:opacity-50 sm:col-span-2"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer disabled:opacity-50 min-h-[46px]"
                 >
                   <Play className="w-4 h-4" />
                   <span>
                     {dlnaBusy
                       ? 'Connexion au téléviseur…'
-                      : watchParty?.mediaId === selectedMediaId
-                        ? 'Projeter le film du Watch Party'
-                        : 'Lancer le film sur le téléviseur'}
+                      : !selectedMedia
+                        ? selectedDlnaEntry?.kind === 'series'
+                          ? 'Choisissez une saison et un épisode'
+                          : 'Sélectionnez un film ou une série'
+                        : watchParty?.mediaId === selectedMedia.id
+                          ? 'Projeter le média du Watch Party'
+                          : selectedMedia.seriesName
+                            ? 'Lancer l’épisode sur le téléviseur'
+                            : 'Lancer le film sur le téléviseur'}
                   </span>
                 </button>
               </div>
             )}
             {activeDlnaCast && (
-              <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/35 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-[#FDBA74] truncate">
-                      {activeDlnaCast.protocol === 'lg-webos' ? 'LG webOS' : 'DLNA'} · {activeDlnaCast.deviceName}
-                    </p>
-                    <p className="text-sm font-medium text-[#F4F5F7] truncate">
-                      {activeDlnaCast.title}
-                    </p>
-                  </div>
-                  <span className="text-xs font-mono tabular-nums text-[#9AA3B2] shrink-0">
-                    {activeDlnaCast.status === 'playing'
-                      ? 'Lecture'
-                      : activeDlnaCast.status === 'paused'
-                        ? 'En pause'
-                        : 'Prêt'}
-                  </span>
+              <button
+                type="button"
+                onClick={() => setDlnaPlayerExpanded(true)}
+                className="w-full p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/35 flex items-center justify-between gap-3 text-left hover:border-[#FB923C]/65 transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-[#FDBA74] truncate">
+                    Diffusion en cours · {activeDlnaCast.deviceName}
+                  </p>
+                  <p className="text-xs text-[#F4F5F7] truncate">{activeDlnaCast.title}</p>
                 </div>
-                {activeDlnaCast.protocol !== 'lg-webos' && activeDlnaCast.durationSec > 0 && (
-                  <CastSeekBar
-                    positionSec={activeDlnaCast.positionSec ?? 0}
-                    durationSec={activeDlnaCast.durationSec}
-                    ariaLabel="Barre de lecture DLNA sur le téléviseur"
-                    onSeek={(nextPos) => {
-                      setDlnaError('');
-                      void sendDlnaCommand(activeDlnaCast.deviceId, 'seek', nextPos)
-                        .then(() =>
-                          setActiveDlnaCast((prev) =>
-                            prev ? { ...prev, positionSec: nextPos } : null
-                          )
-                        )
-                        .catch((err) =>
-                          setDlnaError(err instanceof Error ? err.message : 'Erreur de saut DLNA.')
-                        );
-                    }}
-                  />
-                )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextAction = activeDlnaCast.status === 'playing' ? 'pause' : 'play';
-                      setDlnaError('');
-                      void sendDlnaCommand(activeDlnaCast.deviceId, nextAction)
-                        .then(() =>
-                          setActiveDlnaCast((prev) =>
-                            prev
-                              ? { ...prev, status: nextAction === 'pause' ? 'paused' : 'playing' }
-                              : null
-                          )
-                        )
-                        .catch((err) =>
-                          setDlnaError(err instanceof Error ? err.message : 'Commande DLNA refusée.')
-                        );
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer min-h-[38px]"
-                  >
-                    {activeDlnaCast.status === 'playing' ? (
-                      <>
-                        <Pause className="w-3.5 h-3.5" />
-                        <span>Pause</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3.5 h-3.5" />
-                        <span>Lecture</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDlnaError('');
-                      void sendDlnaCommand(activeDlnaCast.deviceId, 'stop')
-                        .then(() => {
-                          setActiveDlnaCast(null);
-                        })
-                        .catch((err) =>
-                          setDlnaError(err instanceof Error ? err.message : 'Arrêt DLNA refusé.')
-                        );
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#171C28] text-xs text-[#EF4444] hover:bg-white/10 cursor-pointer min-h-[38px]"
-                  >
-                    <Square className="w-3.5 h-3.5" />
-                    <span>Arrêter</span>
-                  </button>
-                </div>
-              </div>
+                <span className="text-xs font-medium text-[#FB923C] shrink-0">
+                  Ouvrir le lecteur
+                </span>
+              </button>
             )}
             {(dlnaError || dlnaMessage) && (
               <p className={`text-xs ${dlnaError ? 'text-[#EF4444]' : 'text-[#FDBA74]'}`}>

@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net, { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -1027,6 +1029,121 @@ function buildDidlMetadata(title: string, mediaUrl: string, mimeType: string, in
   );
 }
 
+const rendererLocks = new Map<string, Promise<unknown>>();
+const activeRendererCommands = new Set<string>();
+
+async function withRendererLock<T>(deviceId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = rendererLocks.get(deviceId) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => current, () => current);
+  rendererLocks.set(deviceId, tail);
+  activeRendererCommands.add(deviceId);
+  try {
+    await prev.catch(() => {});
+    return await fn();
+  } finally {
+    release();
+    if (rendererLocks.get(deviceId) === tail) {
+      rendererLocks.delete(deviceId);
+      activeRendererCommands.delete(deviceId);
+    }
+  }
+}
+
+function formatDlnaNetworkError(err: unknown, host: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const code = (err as { code?: string; cause?: { code?: string } } | null)?.code ||
+    (err as { cause?: { code?: string } } | null)?.cause?.code || '';
+  if (code === 'ECONNREFUSED' || /ECONNREFUSED/i.test(raw)) {
+    return `Impossible de joindre le téléviseur (${host}). Vérifiez qu’il est allumé et sur le même réseau Wi-Fi.`;
+  }
+  if (code === 'ETIMEDOUT' || /timeout|timed out|aborted/i.test(raw)) {
+    return `Le téléviseur (${host}) n’a pas répondu à temps.`;
+  }
+  if (
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === 'ECONNABORTED' ||
+    /socket hang up|ECONNRESET|fetch failed|other side closed/i.test(raw)
+  ) {
+    return `La connexion avec le téléviseur (${host}) a été interrompue. Réessayez.`;
+  }
+  return raw || `Erreur de communication avec le téléviseur (${host}).`;
+}
+
+function isTransientSocketError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const code = (err as { code?: string; cause?: { code?: string } } | null)?.code ||
+    (err as { cause?: { code?: string } } | null)?.cause?.code || '';
+  return (
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === 'ECONNABORTED' ||
+    /socket hang up|ECONNRESET|fetch failed|other side closed|UND_ERR_SOCKET/i.test(raw)
+  );
+}
+
+function postSoapRequest(
+  controlUrl: string,
+  headers: Record<string, string>,
+  body: string,
+  timeoutMs = 8000
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(controlUrl);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const payload = Buffer.from(body, 'utf8');
+    const isHttps = parsed.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const req = transport.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (isHttps ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+        // Disable keep-alive pooling so embedded Smart TV UPnP servers never trip on stale sockets.
+        agent: false,
+        headers: {
+          ...headers,
+          'Content-Length': String(payload.length),
+          Connection: 'close',
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
+        });
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode || 0,
+            text: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+        res.on('error', reject);
+      }
+    );
+    req.on('timeout', () => {
+      const timeoutErr = new Error('DLNA request timeout');
+      (timeoutErr as { code?: string }).code = 'ETIMEDOUT';
+      req.destroy(timeoutErr);
+    });
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+}
+
 async function callTransport(
   renderer: DlnaRendererTarget,
   action: string,
@@ -1036,18 +1153,32 @@ async function callTransport(
   const body =
     '<?xml version="1.0" encoding="utf-8"?>' +
     `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:${action} xmlns:u="${serviceType}">${argumentsXml}</u:${action}></s:Body></s:Envelope>`;
-  const response = await fetch(renderer.controlUrl, {
-    method: 'POST',
-    signal: AbortSignal.timeout(8000),
-    headers: {
-      'Content-Type': 'text/xml; charset="utf-8"',
-      SOAPAction: `"${serviceType}#${action}"`,
-      'User-Agent': 'PlayOn/1.1 DLNA',
-    },
-    body,
-  });
-  const responseText = await response.text();
-  if (!response.ok) {
+  const headers = {
+    'Content-Type': 'text/xml; charset="utf-8"',
+    SOAPAction: `"${serviceType}#${action}"`,
+    'User-Agent': 'PlayOn/1.1 DLNA',
+  };
+
+  let response: { status: number; text: string } | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      response = await postSoapRequest(renderer.controlUrl, headers, body, 8000);
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0 && isTransientSocketError(err)) {
+        await sleep(280);
+        continue;
+      }
+      throw new Error(formatDlnaNetworkError(err, renderer.host));
+    }
+  }
+  if (!response) {
+    throw new Error(formatDlnaNetworkError(lastErr, renderer.host));
+  }
+  const responseText = response.text;
+  if (response.status < 200 || response.status >= 300) {
     const code = responseText.match(/<errorCode>(\d+)<\/errorCode>/i)?.[1];
     throw new DlnaSoapError(
       code
@@ -1492,10 +1623,11 @@ export async function castToDlnaRenderer(options: {
     ? options.mimeType
     : 'video/mp4';
 
-  // Many TVs reject SetAVTransportURI with UPnP 701 if a previous stream is still playing or transitioning.
-  try {
-    await callTransport(renderer, 'Stop', '<InstanceID>0</InstanceID>');
-    await waitForTransportReady(renderer, ['STOPPED', 'NO_MEDIA_PRESENT'], 2200);
+  return withRendererLock(renderer.id, async () => {
+    // Many TVs reject SetAVTransportURI with UPnP 701 if a previous stream is still playing or transitioning.
+    try {
+      await callTransport(renderer, 'Stop', '<InstanceID>0</InstanceID>');
+      await waitForTransportReady(renderer, ['STOPPED', 'NO_MEDIA_PRESENT'], 2200);
   } catch {
     // Ignore Stop rejection when renderer is already idle / has no media.
   }
@@ -1589,6 +1721,7 @@ export async function castToDlnaRenderer(options: {
     seekApplied,
     positionSec: seekApplied ? positionSec : 0,
   };
+  });
 }
 
 export async function controlDlnaRenderer(options: {
@@ -1605,43 +1738,45 @@ export async function controlDlnaRenderer(options: {
     );
     return;
   }
-  if (options.action === 'seek') {
-    await waitForTransportReady(renderer, ['PLAYING', 'PAUSED_PLAYBACK', 'STOPPED'], 2500);
+  return withRendererLock(renderer.id, async () => {
+    if (options.action === 'seek') {
+      await waitForTransportReady(renderer, ['PLAYING', 'PAUSED_PLAYBACK', 'STOPPED'], 2500);
+      await callTransportWith701Retry(
+        renderer,
+        'Seek',
+        `<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>${formatUpnpTime(Math.max(0, options.positionSec || 0))}</Target>`,
+        [500, 900, 1500]
+      );
+      return;
+    }
+    if (options.action === 'play') {
+      await callTransportWith701Retry(
+        renderer,
+        'Play',
+        '<InstanceID>0</InstanceID><Speed>1</Speed>',
+        [450, 900, 1400],
+        ['PLAYING']
+      );
+      return;
+    }
+    if (options.action === 'pause') {
+      await callTransportWith701Retry(
+        renderer,
+        'Pause',
+        '<InstanceID>0</InstanceID>',
+        [450, 900],
+        ['PAUSED_PLAYBACK']
+      );
+      return;
+    }
     await callTransportWith701Retry(
       renderer,
-      'Seek',
-      `<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>${formatUpnpTime(Math.max(0, options.positionSec || 0))}</Target>`,
-      [500, 900, 1500]
-    );
-    return;
-  }
-  if (options.action === 'play') {
-    await callTransportWith701Retry(
-      renderer,
-      'Play',
-      '<InstanceID>0</InstanceID><Speed>1</Speed>',
-      [450, 900, 1400],
-      ['PLAYING']
-    );
-    return;
-  }
-  if (options.action === 'pause') {
-    await callTransportWith701Retry(
-      renderer,
-      'Pause',
+      'Stop',
       '<InstanceID>0</InstanceID>',
       [450, 900],
-      ['PAUSED_PLAYBACK']
+      ['STOPPED', 'NO_MEDIA_PRESENT']
     );
-    return;
-  }
-  await callTransportWith701Retry(
-    renderer,
-    'Stop',
-    '<InstanceID>0</InstanceID>',
-    [450, 900],
-    ['STOPPED', 'NO_MEDIA_PRESENT']
-  );
+  });
 }
 
 export async function getDlnaPlaybackStatus(deviceId: string): Promise<{
@@ -1654,24 +1789,32 @@ export async function getDlnaPlaybackStatus(deviceId: string): Promise<{
   if (renderer.protocol === 'lg-webos') {
     return { protocol: 'lg-webos', status: 'playing', positionSec: 0, durationSec: 0 };
   }
-  const [transportState, positionXml] = await Promise.all([
-    getTransportState(renderer),
-    callTransport(renderer, 'GetPositionInfo', '<InstanceID>0</InstanceID>').catch(() => ''),
-  ]);
-  const relTimeRaw = positionXml ? readXmlTag(positionXml, 'RelTime') : '';
-  const durRaw = positionXml ? readXmlTag(positionXml, 'TrackDuration') : '';
-  const status: 'playing' | 'paused' | 'idle' | 'transitioning' =
-    transportState === 'PLAYING'
-      ? 'playing'
-      : transportState === 'PAUSED_PLAYBACK'
-        ? 'paused'
-        : transportState === 'TRANSITIONING'
-          ? 'transitioning'
-          : 'idle';
-  return {
-    protocol: 'dlna',
-    status,
-    positionSec: parseUpnpTime(relTimeRaw),
-    durationSec: parseUpnpTime(durRaw),
-  };
+  if (activeRendererCommands.has(renderer.id)) {
+    return { protocol: 'dlna', status: 'transitioning', positionSec: -1, durationSec: 0 };
+  }
+  return withRendererLock(renderer.id, async () => {
+    // Query sequentially rather than in parallel to avoid overwhelming single-threaded TV UPnP servers.
+    const transportState = await getTransportState(renderer);
+    const positionXml = await callTransport(
+      renderer,
+      'GetPositionInfo',
+      '<InstanceID>0</InstanceID>'
+    ).catch(() => '');
+    const relTimeRaw = positionXml ? readXmlTag(positionXml, 'RelTime') : '';
+    const durRaw = positionXml ? readXmlTag(positionXml, 'TrackDuration') : '';
+    const status: 'playing' | 'paused' | 'idle' | 'transitioning' =
+      transportState === 'PLAYING'
+        ? 'playing'
+        : transportState === 'PAUSED_PLAYBACK'
+          ? 'paused'
+          : transportState === 'TRANSITIONING'
+            ? 'transitioning'
+            : 'idle';
+    return {
+      protocol: 'dlna',
+      status,
+      positionSec: parseUpnpTime(relTimeRaw),
+      durationSec: parseUpnpTime(durRaw),
+    };
+  });
 }

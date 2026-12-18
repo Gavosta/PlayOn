@@ -107,6 +107,11 @@ export default defineConfig(() => {
     build: {
       target: ['es2019', 'chrome79', 'safari13'],
       cssTarget: 'chrome80',
+      cssCodeSplit: false,
+      modulePreload: {
+        resolveDependencies: (_filename, deps) =>
+          deps.filter((dep) => !dep.toLowerCase().endsWith('.css')),
+      },
       rollupOptions: {
         output: {
           manualChunks(id) {

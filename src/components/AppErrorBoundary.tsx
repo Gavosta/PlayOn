@@ -28,17 +28,23 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
   componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error('[PlayOn UI ErrorBoundary]', error, info.componentStack);
     const message = error instanceof Error ? error.message : String(error);
-    if (/Rendered fewer hooks|#310\b|\b310\b/i.test(message)) {
-      void this.recoverStalePwaOnce();
+    if (
+      /Rendered fewer hooks|#310\b|\b310\b|Unable to preload CSS|Failed to fetch dynamically imported module|Importing a module script failed|ChunkLoadError/i.test(
+        message
+      )
+    ) {
+      void this.recoverStalePwaOnce(
+        /Unable to preload CSS|Failed to fetch dynamically imported module|Importing a module script failed|ChunkLoadError/i.test(
+          message
+        )
+          ? 'playon_recovered_preload_at'
+          : 'playon_recovered_react_310'
+      );
     }
   }
 
-  private async recoverStalePwaOnce() {
+  private async clearCachesAndReload() {
     try {
-      const marker = 'playon_recovered_react_310';
-      if (window.sessionStorage.getItem(marker)) return;
-      window.sessionStorage.setItem(marker, '1');
-
       if ('serviceWorker' in navigator) {
         const registrations = await navigator.serviceWorker.getRegistrations();
         await Promise.all(registrations.map((registration) =>
@@ -51,7 +57,23 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
           window.caches.delete(cacheName).catch(() => false)
         ));
       }
-      window.location.reload();
+    } catch {
+      // Proceed to reload even if cache cleanup is unavailable.
+    }
+    window.location.reload();
+  }
+
+  private async recoverStalePwaOnce(marker = 'playon_recovered_react_310') {
+    try {
+      if (marker === 'playon_recovered_preload_at') {
+        const lastAt = Number(window.sessionStorage.getItem(marker) || '0');
+        if (Date.now() - lastAt < 15000) return;
+        window.sessionStorage.setItem(marker, String(Date.now()));
+      } else {
+        if (window.sessionStorage.getItem(marker)) return;
+        window.sessionStorage.setItem(marker, '1');
+      }
+      await this.clearCachesAndReload();
     } catch {
       // Keep the visible retry controls usable if cache cleanup is unavailable.
     }
@@ -77,7 +99,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => void this.clearCachesAndReload()}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />

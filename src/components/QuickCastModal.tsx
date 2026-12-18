@@ -20,8 +20,19 @@ import type {
   NetworkStatus,
   WatchProgressEntry,
 } from '../types/media';
-import { formatPlayerTime, isWatchEntryCompleted } from '../utils/format';
+import {
+  formatDuration,
+  formatPlayerTime,
+  formatSeriesEpisodeLabel,
+  getFastCoverUrl,
+  isWatchEntryCompleted,
+} from '../utils/format';
 import { getPlayOnServerOrigin, resolveAutoLocalServerUrl } from '../utils/clientVersion';
+import {
+  setDlnaPlayerExpanded,
+  startDlnaCastSession,
+  useDlnaCastStore,
+} from '../utils/dlnaCastStore';
 
 export interface DiscoveredDlnaDevice {
   id: string;
@@ -80,16 +91,7 @@ export function QuickCastModal({
   const [busyKey, setBusyKey] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [activeDlnaCast, setActiveDlnaCast] = useState<{
-    deviceId: string;
-    deviceName: string;
-    protocol: 'dlna' | 'lg-webos';
-    mediaId: string;
-    title: string;
-    status: 'playing' | 'paused' | 'idle' | 'transitioning';
-    positionSec: number;
-    durationSec: number;
-  } | null>(null);
+  const { session: activeDlnaCast } = useDlnaCastStore();
 
   const resolveStartPositionSec = useCallback(
     (media: MediaItem | null | undefined): number => {
@@ -109,52 +111,6 @@ export function QuickCastModal({
     }),
     [authToken]
   );
-
-  useEffect(() => {
-    if (!open || !activeDlnaCast || activeDlnaCast.protocol === 'lg-webos') return;
-    let active = true;
-    const poll = async () => {
-      try {
-        const res = await fetch(
-          `/api/cast/dlna/status/${encodeURIComponent(activeDlnaCast.deviceId)}`,
-          {
-            headers: authHeaders(),
-            credentials: 'include',
-            cache: 'no-store',
-          }
-        );
-        if (!res.ok || !active) return;
-        const data = (await res.json()) as {
-          status?: 'playing' | 'paused' | 'idle' | 'transitioning';
-          positionSec?: number;
-          durationSec?: number;
-        };
-        if (!active) return;
-        setActiveDlnaCast((prev) => {
-          if (!prev || prev.deviceId !== activeDlnaCast.deviceId) return prev;
-          return {
-            ...prev,
-            status: data.status || prev.status,
-            positionSec:
-              typeof data.positionSec === 'number' && data.positionSec >= 0
-                ? data.positionSec
-                : prev.positionSec,
-            durationSec:
-              typeof data.durationSec === 'number' && data.durationSec > 0
-                ? data.durationSec
-                : prev.durationSec,
-          };
-        });
-      } catch {
-        // Ignore transient poll error
-      }
-    };
-    const timer = window.setInterval(() => void poll(), 3000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [activeDlnaCast?.deviceId, activeDlnaCast?.protocol, authHeaders, open]);
 
   useEffect(() => {
     if (activeCastCode && !manualCode) {
@@ -303,69 +259,39 @@ export function QuickCastModal({
       if (!response.ok) {
         throw new Error(data.error || 'Le téléviseur n’a pas démarré la lecture.');
       }
-      setActiveDlnaCast({
+      const epLabel = formatSeriesEpisodeLabel(activeMedia);
+      const rawCover = activeMedia.posterUrl || activeMedia.backdropUrl || '';
+      const coverUrl = rawCover ? getFastCoverUrl(rawCover, 'thumb') : '';
+      const nextNotice =
+        startPositionSec > 0 && data.seekApplied === false
+          ? `Utilisez la barre de lecture ci-dessus pour avancer à ${formatPlayerTime(startPositionSec)}.`
+          : undefined;
+      startDlnaCastSession({
         deviceId: device.id,
         deviceName: device.name,
         protocol: device.protocol || 'dlna',
         mediaId: activeMedia.id,
-        title: activeMedia.title,
+        title: activeMedia.seriesName ? activeMedia.seriesName : activeMedia.title,
+        subtitle: activeMedia.seriesName
+          ? epLabel
+            ? `${epLabel} · ${activeMedia.title}`
+            : activeMedia.title
+          : activeMedia.durationSec > 0
+            ? formatDuration(activeMedia.durationSec)
+            : undefined,
+        coverUrl: coverUrl || undefined,
         status: 'playing',
         positionSec: typeof data.positionSec === 'number' ? data.positionSec : startPositionSec,
         durationSec: activeMedia.durationSec || 0,
+        notice: nextNotice,
       });
-      if (startPositionSec > 0 && data.seekApplied === false) {
-        setNotice(
-          `Lecture lancée sur ${device.name}. Utilisez la barre de lecture ci-dessous pour avancer à ${formatPlayerTime(startPositionSec)}.`
-        );
-      } else {
-        setNotice(`Lecture envoyée sur ${device.name}.`);
-      }
+      onClose();
     } catch (err) {
       setError(
         err instanceof Error && err.message ? err.message : 'Échec de l’envoi vers le téléviseur.'
       );
     } finally {
       setBusyKey('');
-    }
-  };
-
-  const handleDlnaCommand = async (
-    action: 'play' | 'pause' | 'stop' | 'seek',
-    positionSec?: number
-  ) => {
-    if (!activeDlnaCast) return;
-    setError('');
-    try {
-      const response = await fetch('/api/cast/dlna/command', {
-        method: 'POST',
-        headers: authHeaders(true),
-        credentials: 'include',
-        body: JSON.stringify({
-          deviceId: activeDlnaCast.deviceId,
-          action,
-          ...(typeof positionSec === 'number' ? { positionSec: Math.max(0, positionSec) } : {}),
-        }),
-      });
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error || 'Commande TV refusée.');
-      }
-      if (action === 'stop') {
-        setActiveDlnaCast(null);
-      } else {
-        setActiveDlnaCast((prev) =>
-          prev
-            ? {
-                ...prev,
-                status: action === 'pause' ? 'paused' : action === 'play' ? 'playing' : prev.status,
-                positionSec:
-                  typeof positionSec === 'number' ? Math.max(0, positionSec) : prev.positionSec,
-              }
-            : null
-        );
-      }
-    } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : 'Commande TV refusée.');
     }
   };
 
@@ -641,56 +567,26 @@ export function QuickCastModal({
             </div>
           )}
 
-          {/* Active DLNA cast controller bar */}
+          {/* Quick link to reopen the global DLNA player popup */}
           {activeDlnaCast && (
-            <div className="p-3.5 rounded-xl bg-[#090B10] border border-[#FB923C]/40 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-[#FDBA74] truncate">
-                    Diffusion {activeDlnaCast.protocol === 'lg-webos' ? 'LG webOS' : 'DLNA'} · {activeDlnaCast.deviceName}
-                  </p>
-                  <p className="text-xs text-[#9AA3B2] truncate">{activeDlnaCast.title}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleDlnaCommand('stop')}
-                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#171C28] border border-white/10 text-xs text-[#EF4444] hover:bg-white/10 cursor-pointer"
-                >
-                  Arrêter
-                </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDlnaPlayerExpanded(true);
+                onClose();
+              }}
+              className="w-full p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/40 flex items-center justify-between gap-3 text-left hover:border-[#FB923C]/70 transition-colors cursor-pointer"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[#FDBA74] truncate">
+                  Diffusion en cours · {activeDlnaCast.deviceName}
+                </p>
+                <p className="text-xs text-[#F4F5F7] truncate">{activeDlnaCast.title}</p>
               </div>
-              {activeDlnaCast.protocol !== 'lg-webos' && activeDlnaCast.durationSec > 0 && (
-                <CastSeekBar
-                  positionSec={activeDlnaCast.positionSec ?? 0}
-                  durationSec={activeDlnaCast.durationSec}
-                  ariaLabel="Barre de lecture DLNA sur le téléviseur"
-                  onSeek={(nextPos) => void handleDlnaCommand('seek', nextPos)}
-                />
-              )}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleDlnaCommand(
-                      activeDlnaCast.status === 'playing' ? 'pause' : 'play'
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer min-h-[38px]"
-                >
-                  {activeDlnaCast.status === 'playing' ? (
-                    <>
-                      <Pause className="w-3.5 h-3.5" />
-                      <span>Pause</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5" />
-                      <span>Lecture</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
+              <span className="text-xs font-medium text-[#FB923C] shrink-0">
+                Ouvrir le lecteur
+              </span>
+            </button>
           )}
 
           {/* Section 1: PlayOn TV Receivers */}

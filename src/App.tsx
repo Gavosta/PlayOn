@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { AnnouncementBanner } from './components/AnnouncementBanner';
 import type { CreateWatchPartyOptions } from './components/CastView';
+import { DlnaPlayerOverlay } from './components/DlnaPlayerOverlay';
 import { PlayOnUpdateIcon, PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
 import { ProfileAvatar } from './components/ProfileAvatar';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -4251,6 +4252,8 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      {clientPermissions.canCastTv && <DlnaPlayerOverlay authToken={authToken} />}
     </div>
   );
   };
