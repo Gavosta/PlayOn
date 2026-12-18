@@ -340,7 +340,6 @@ export type ClientTarget =
   | 'windows'
   | 'android-apk'
   | 'firestick'
-  | 'xbox'
   | 'samsung-tv'
   | 'google-cast'
   | 'docker-server';

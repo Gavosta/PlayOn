@@ -93,13 +93,17 @@ import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
 import { resolveAdjacentMediaItems } from '../utils/playerQueue';
 import {
+  findBufferedGapTarget,
   isAmazonFireTvApp,
   getPlaybackStallRecoveryMs,
   isPrematurePlaybackStop,
   isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
+  shouldAutoResumeUnexpectedPause,
+  shouldClearStallTimer,
   shouldForceSafeVideoTranscode,
+  shouldPermanentlyDisableMseHls,
 } from '../utils/tvPlaybackStrategy';
 import {
   isMseHlsSupported,
@@ -488,6 +492,8 @@ export function VideoPlayerModal({
     ticket: null,
   });
   const prematureEofRetriesRef = useRef(0);
+  const unexpectedPauseRetriesRef = useRef(0);
+  const hlsRescueCountRef = useRef(0);
 
   const clientCaps = useMemo(() => detectClientCodecCaps(), []);
   const isFireTvApp = clientCaps.isFireTvDevice;
@@ -2015,6 +2021,8 @@ export function VideoPlayerModal({
     stallTimestampsRef.current = [];
     lastMonitorTimeRef.current = -1;
     lastAdvancingTimeRef.current = 0;
+    unexpectedPauseRetriesRef.current = 0;
+    hlsRescueCountRef.current = 0;
     freezeWatchRef.current = { lastTime: 0, lastFrames: -1, stuckTicks: 0 };
     seekLockUntilRef.current = 0;
     targetSeekTimeRef.current = null;
@@ -2957,7 +2965,16 @@ export function VideoPlayerModal({
         setAppleHlsFailed(true);
       }
       if (isUsingMseHlsRef.current && kind === 'video') {
-        setMseHlsFailed(true);
+        const shouldDisableHls = shouldPermanentlyDisableMseHls({
+          fromDecoderError,
+          hasMediaStarted: hasMediaStartedRef.current,
+          hlsRescueCount: hlsRescueCountRef.current,
+        });
+        if (shouldDisableHls) {
+          setMseHlsFailed(true);
+        } else {
+          hlsRescueCountRef.current += 1;
+        }
       }
       if (reasonLabel) {
         setStreamNotice(reasonLabel);
@@ -3257,21 +3274,31 @@ export function VideoPlayerModal({
         Date.now() >= seekLockUntilRef.current
       ) {
         const rawTime = Number.isFinite(el.currentTime) ? el.currentTime : 0;
-        if (
-          !el.paused &&
-          el.readyState >= 2 &&
-          (rawTime > lastAdvancingTimeRef.current + 0.04 || el.readyState >= 3)
-        ) {
-          lastAdvancingTimeRef.current = rawTime;
-          hasMediaStartedRef.current = true;
-          if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
-            hasVideoPictureRef.current = true;
-            setHasVideoPicture(true);
+        if (!el.paused && el.readyState >= 2) {
+          if (el.readyState >= 3) {
+            hasMediaStartedRef.current = true;
+            if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+              hasVideoPictureRef.current = true;
+              setHasVideoPicture(true);
+            }
           }
-          bufferingStartedAtRef.current = null;
-          if (isBufferingRef.current) {
-            isBufferingRef.current = false;
-            setIsBuffering(false);
+          if (
+            shouldClearStallTimer({
+              currentTimeSec: rawTime,
+              lastAdvancingTimeSec: lastAdvancingTimeRef.current,
+            })
+          ) {
+            lastAdvancingTimeRef.current = rawTime;
+            hasMediaStartedRef.current = true;
+            if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+              hasVideoPictureRef.current = true;
+              setHasVideoPicture(true);
+            }
+            bufferingStartedAtRef.current = null;
+            if (isBufferingRef.current) {
+              isBufferingRef.current = false;
+              setIsBuffering(false);
+            }
           }
         }
 
@@ -3407,16 +3434,41 @@ export function VideoPlayerModal({
 
       if (timeDeltaSinceTick >= 0.2 && !el.paused) {
         bufferingStartedAtRef.current = null;
+        unexpectedPauseRetriesRef.current = 0;
         if (el.currentTime >= 20) {
           prematureEofRetriesRef.current = 0;
           stallRescueCountRef.current = 0;
           hlsFatalRetriesRef.current = 0;
+          hlsRescueCountRef.current = 0;
         }
         if (isBufferingRef.current) {
           isBufferingRef.current = false;
           setIsBuffering(false);
         }
       } else {
+        const isDocVisible =
+          typeof document === 'undefined' || document.visibilityState === 'visible';
+        const watchPartyPlaying = !watchParty || watchParty.status === 'playing';
+        if (
+          el.paused &&
+          shouldAutoResumeUnexpectedPause({
+            isUserPaused: userPausedRef.current,
+            isInternalReloading: internalReloadingRef.current,
+            isClosedOrUnmounted: isClosedOrUnmountedRef.current,
+            isEnded: el.ended,
+            hasMediaStarted: hasMediaStartedRef.current,
+            watchPartyPlaying,
+            isDocumentVisible: isDocVisible,
+            retryCount: unexpectedPauseRetriesRef.current,
+          })
+        ) {
+          unexpectedPauseRetriesRef.current += 1;
+          if (hlsControllerRef.current) {
+            hlsControllerRef.current.nudge(true);
+          }
+          attemptPlay(el);
+          return;
+        }
         const isFrozenAtPlayback =
           !el.paused &&
           hasMediaStartedRef.current &&
@@ -3430,12 +3482,31 @@ export function VideoPlayerModal({
             ];
           }
           const stalledForMs = now - bufferingStartedAtRef.current;
-          // Soft nudge at ~5.5s & ~12s before tearing down & reloading stream
+          // Soft nudge at ~5.5s & ~12.5s before tearing down & reloading stream
           if (stalledForMs >= 5500 && now - softNudgeAttemptedAtRef.current >= 7000) {
             softNudgeAttemptedAtRef.current = now;
+            const allowDecoderKick = !isHlsStream || stalledForMs >= 11_000;
             if (hlsControllerRef.current) {
-              hlsControllerRef.current.nudge();
+              hlsControllerRef.current.nudge(allowDecoderKick);
             } else {
+              const ranges: Array<{ start: number; end: number }> = [];
+              try {
+                for (let i = 0; i < el.buffered.length; i++) {
+                  ranges.push({ start: el.buffered.start(i), end: el.buffered.end(i) });
+                }
+              } catch {
+                // Ignore transient buffered range errors
+              }
+              const jumpTarget = findBufferedGapTarget(ranges, el.currentTime || 0, {
+                allowDecoderKick,
+              });
+              if (jumpTarget !== null) {
+                try {
+                  el.currentTime = jumpTarget;
+                } catch {
+                  // Ignore non-seekable error
+                }
+              }
               void el.play().catch(() => {});
             }
           }
@@ -3492,7 +3563,7 @@ export function VideoPlayerModal({
     }, 2000);
 
     return () => window.clearInterval(monitorTimer);
-  }, [media?.id, media?.mediaKind, streamUrl, shouldUseNativeExoPlayer, trailerMode, offlineBlobUrl, playbackError, effectiveTicketLoading, fallbackStep, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, triggerQualityFallback]);
+  }, [media?.id, media?.mediaKind, streamUrl, shouldUseNativeExoPlayer, trailerMode, offlineBlobUrl, playbackError, effectiveTicketLoading, fallbackStep, clientCaps.isAppleWebKit, clientCaps.isAndroidOrFireTv, attemptPlay, watchParty?.status, triggerQualityFallback]);
 
   // Startup stall watchdog: never trap the user on an endless black screen if the stream fails to start
   useEffect(() => {
@@ -3575,7 +3646,13 @@ export function VideoPlayerModal({
         setAudioLayout('stereo');
         setBitDepthMode('8bit');
         setFallbackStep((f) => Math.max(f, 1));
-      } else if (!hasMediaStartedRef.current || hlsFatalRetriesRef.current >= 2) {
+      } else if (
+        shouldPermanentlyDisableMseHls({
+          fromDecoderError: false,
+          hasMediaStarted: hasMediaStartedRef.current,
+          hlsRescueCount: hlsFatalRetriesRef.current,
+        })
+      ) {
         setMseHlsFailed(true);
         setSafeMode(true);
         setAudioLayout('stereo');
@@ -4211,20 +4288,34 @@ export function VideoPlayerModal({
       return;
     }
     const rawTime = Number.isFinite(el.currentTime) ? el.currentTime : 0;
-    if (!el.paused && el.readyState >= 2 && (rawTime > lastAdvancingTimeRef.current + 0.04 || el.readyState >= 3)) {
-      lastAdvancingTimeRef.current = rawTime;
-      hasMediaStartedRef.current = true;
-      if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
-        hasVideoPictureRef.current = true;
-        setHasVideoPicture(true);
+    if (!el.paused && el.readyState >= 2) {
+      if (el.readyState >= 3) {
+        hasMediaStartedRef.current = true;
+        if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+          hasVideoPictureRef.current = true;
+          setHasVideoPicture(true);
+        }
       }
-      if (!isPlaying && !userPausedRef.current) {
-        setIsPlaying(true);
-      }
-      bufferingStartedAtRef.current = null;
-      if (isBufferingRef.current) {
-        isBufferingRef.current = false;
-        setIsBuffering(false);
+      if (
+        shouldClearStallTimer({
+          currentTimeSec: rawTime,
+          lastAdvancingTimeSec: lastAdvancingTimeRef.current,
+        })
+      ) {
+        lastAdvancingTimeRef.current = rawTime;
+        hasMediaStartedRef.current = true;
+        if (el instanceof HTMLVideoElement && el.videoWidth > 0 && !hasVideoPictureRef.current) {
+          hasVideoPictureRef.current = true;
+          setHasVideoPicture(true);
+        }
+        if (!isPlaying && !userPausedRef.current) {
+          setIsPlaying(true);
+        }
+        bufferingStartedAtRef.current = null;
+        if (isBufferingRef.current) {
+          isBufferingRef.current = false;
+          setIsBuffering(false);
+        }
       }
     }
     const actualPos = getActualCurrentTime();
@@ -4385,6 +4476,7 @@ export function VideoPlayerModal({
     setPlaybackError('');
     setIsBuffering(true);
     hlsFatalRetriesRef.current = 0;
+    hlsRescueCountRef.current = 0;
     stallRescueCountRef.current = 0;
     prematureEofRetriesRef.current = 0;
     setMseHlsFailed(false);

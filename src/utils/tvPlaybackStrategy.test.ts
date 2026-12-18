@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildTvCompatibleStreamParams,
+  findBufferedGapTarget,
   getPlaybackStallRecoveryMs,
   isAmazonFireTvApp,
   isAppleWebKitUserAgent,
@@ -11,8 +12,11 @@ import {
   isTouchTabletOrMobileClient,
   resolveRecoveryPositionSec,
   selectTvStreamTransport,
+  shouldAutoResumeUnexpectedPause,
+  shouldClearStallTimer,
   shouldDisableHlsWorker,
   shouldForceSafeVideoTranscode,
+  shouldPermanentlyDisableMseHls,
   shouldUseNativeHlsTransport,
 } from './tvPlaybackStrategy.ts';
 
@@ -477,6 +481,140 @@ describe('Fire TV playback strategy', () => {
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
         'playon.example'
       ),
+      false
+    );
+  });
+
+  it('does not clear stall timer unless playback time actually advances', () => {
+    assert.equal(
+      shouldClearStallTimer({ currentTimeSec: 120.0, lastAdvancingTimeSec: 120.0 }),
+      false
+    );
+    assert.equal(
+      shouldClearStallTimer({ currentTimeSec: 120.02, lastAdvancingTimeSec: 120.0 }),
+      false
+    );
+    assert.equal(
+      shouldClearStallTimer({ currentTimeSec: 120.2, lastAdvancingTimeSec: 120.0 }),
+      true
+    );
+    assert.equal(
+      shouldClearStallTimer({ currentTimeSec: Number.NaN, lastAdvancingTimeSec: 10 }),
+      false
+    );
+  });
+
+  it('finds buffer gaps up to 4.5s and kicks frozen decoders inside buffered ranges', () => {
+    const gapTarget = findBufferedGapTarget([{ start: 0, end: 10 }, { start: 13.4, end: 40 }], 10.0);
+    assert.ok(gapTarget !== null && Math.abs(gapTarget - 13.45) < 1e-6);
+    assert.equal(
+      findBufferedGapTarget([{ start: 0, end: 10 }, { start: 20, end: 40 }], 10.0),
+      null
+    );
+    assert.equal(
+      findBufferedGapTarget([{ start: 0, end: 60 }], 25.0, { allowDecoderKick: false }),
+      null
+    );
+    assert.equal(
+      findBufferedGapTarget([{ start: 0, end: 60 }], 25.0, { allowDecoderKick: true }),
+      25.15
+    );
+  });
+
+  it('keeps MSE HLS active on a single transient mid-playback stall', () => {
+    assert.equal(
+      shouldPermanentlyDisableMseHls({
+        fromDecoderError: false,
+        hasMediaStarted: true,
+        hlsRescueCount: 0,
+      }),
+      false
+    );
+    assert.equal(
+      shouldPermanentlyDisableMseHls({
+        fromDecoderError: false,
+        hasMediaStarted: true,
+        hlsRescueCount: 1,
+      }),
+      false
+    );
+    assert.equal(
+      shouldPermanentlyDisableMseHls({
+        fromDecoderError: false,
+        hasMediaStarted: true,
+        hlsRescueCount: 2,
+      }),
+      true
+    );
+    assert.equal(
+      shouldPermanentlyDisableMseHls({
+        fromDecoderError: false,
+        hasMediaStarted: false,
+        hlsRescueCount: 0,
+      }),
+      true
+    );
+    assert.equal(
+      shouldPermanentlyDisableMseHls({
+        fromDecoderError: true,
+        hasMediaStarted: true,
+        hlsRescueCount: 0,
+      }),
+      true
+    );
+  });
+
+  it('auto-resumes unexpected visible pauses without fighting user pauses or hidden tabs', () => {
+    assert.equal(
+      shouldAutoResumeUnexpectedPause({
+        isUserPaused: false,
+        isInternalReloading: false,
+        isClosedOrUnmounted: false,
+        isEnded: false,
+        hasMediaStarted: true,
+        watchPartyPlaying: true,
+        isDocumentVisible: true,
+        retryCount: 0,
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoResumeUnexpectedPause({
+        isUserPaused: true,
+        isInternalReloading: false,
+        isClosedOrUnmounted: false,
+        isEnded: false,
+        hasMediaStarted: true,
+        watchPartyPlaying: true,
+        isDocumentVisible: true,
+        retryCount: 0,
+      }),
+      false
+    );
+    assert.equal(
+      shouldAutoResumeUnexpectedPause({
+        isUserPaused: false,
+        isInternalReloading: false,
+        isClosedOrUnmounted: false,
+        isEnded: false,
+        hasMediaStarted: true,
+        watchPartyPlaying: true,
+        isDocumentVisible: false,
+        retryCount: 0,
+      }),
+      false
+    );
+    assert.equal(
+      shouldAutoResumeUnexpectedPause({
+        isUserPaused: false,
+        isInternalReloading: false,
+        isClosedOrUnmounted: false,
+        isEnded: false,
+        hasMediaStarted: true,
+        watchPartyPlaying: true,
+        isDocumentVisible: true,
+        retryCount: 3,
+      }),
       false
     );
   });

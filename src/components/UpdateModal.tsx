@@ -191,17 +191,8 @@ export function UpdateModal({
   const hasUpdate = installedClientVersion ? clientAppHasUpdate : serverHasUpdate;
   const assets = updateStatus?.assets || [];
 
-  const isXboxDevice = /PlayOnXbox|\bXbox\b/i.test(ua);
-
   const pickPlatformAsset = (assetList: UpdateAssetInfo[] = assets): UpdateAssetInfo | null => {
     if (assetList.length === 0) return null;
-    if (isXboxDevice) {
-      return (
-        assetList.find((a) => /xbox-series\.msix$/i.test(a.name)) ||
-        assetList.find((a) => /\.msix$/i.test(a.name)) ||
-        null
-      );
-    }
     if (isNativeApkBridge || isAndroidDevice) {
       if (isTvDevice) {
         return (

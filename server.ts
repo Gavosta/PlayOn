@@ -10225,6 +10225,8 @@ async function startServer() {
 
   // Live HLS Streaming endpoints (Apple Safari / iOS / iPadOS / macOS WebKit)
   app.get('/api/stream/:id/hls/index.m3u8', async (req, res) => {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
     const target = resolveAuthorizedStreamTarget(req, res);
     if (!target) return;
     const { id, settings, caller, item, filePath } = target;
@@ -12403,11 +12405,9 @@ async function startServer() {
         if (/player-setup/i.test(name)) return brandBonus + 2;
         if (/android-mobile\.apk$/i.test(name)) return brandBonus + 3;
         if (/firestick-tv\.apk$/i.test(name)) return brandBonus + 4;
-        if (/xbox-series\.msix$/i.test(name)) return brandBonus + 5;
-        if (/\.exe$/i.test(name)) return brandBonus + 6;
-        if (/\.apk$/i.test(name)) return brandBonus + 7;
-        if (/\.msix$/i.test(name)) return brandBonus + 8;
-        return brandBonus + 9;
+        if (/\.exe$/i.test(name)) return brandBonus + 5;
+        if (/\.apk$/i.test(name)) return brandBonus + 6;
+        return brandBonus + 7;
       };
       const sourceAssets = filteredAssets.length > 0 ? filteredAssets : rawAssets;
       const assets = sourceAssets.sort((a, b) => rankAsset(a.name) - rankAsset(b.name));
@@ -13121,7 +13121,6 @@ async function startServer() {
       'windows',
       'android-apk',
       'firestick',
-      'xbox',
       'samsung-tv',
       'google-cast',
       'docker-server',
@@ -13286,97 +13285,6 @@ async function startServer() {
     ['/android.apk', '/PlayOn-Android-Mobile.apk', '/api/downloads/android.apk'],
     (req, res) => {
       void serveDirectApkAsset('android', req, res);
-    }
-  );
-
-  async function serveDirectXboxMsixAsset(req: express.Request, res: express.Response) {
-    const defaultFilename = 'PlayOn-Xbox-Series.msix';
-    const localCandidates = [
-      path.resolve(APP_ROOT, 'out-xbox', 'PlayOn-Xbox-Series.msix'),
-      path.resolve(APP_ROOT, 'public', 'PlayOn-Xbox-Series.msix'),
-      path.resolve(APP_ROOT, 'public', 'xbox.msix'),
-    ];
-
-    for (const candidatePath of localCandidates) {
-      try {
-        if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
-          res.setHeader('Content-Type', 'application/msix');
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('Cache-Control', 'no-store');
-          res.setHeader('Content-Disposition', `attachment; filename="${defaultFilename}"`);
-          res.sendFile(candidatePath);
-          return;
-        }
-      } catch {
-        // Ignore unreadable local MSIX candidate
-      }
-    }
-
-    const pickAsset = (assetList: UpdateAssetInfo[]) =>
-      assetList.find((a) => /xbox-series\.msix$/i.test(a.name)) ||
-      assetList.find((a) => /\.msix$/i.test(a.name)) ||
-      null;
-
-    let status = await fetchLatestUpdateStatus(false);
-    let asset = pickAsset(status.assets);
-    if (!asset) {
-      status = await fetchLatestUpdateStatus(true);
-      asset = pickAsset(status.assets);
-    }
-
-    if (!asset || !asset.downloadUrl) {
-      res.redirect(
-        302,
-        status.githubReleaseUrl || 'https://github.com/Gavosta/PlayOn/releases/latest'
-      );
-      return;
-    }
-
-    try {
-      req.setTimeout?.(0);
-      res.setTimeout?.(0);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 300_000);
-      req.on('close', () => {
-        if (!res.writableEnded) controller.abort();
-      });
-      const dlRes = await fetch(asset.downloadUrl, {
-        signal: controller.signal,
-        redirect: 'follow',
-        headers: { 'User-Agent': `PlayOn/${RELEASE_VERSION}` },
-      });
-      clearTimeout(timer);
-      if (!dlRes.ok || !dlRes.body) {
-        res.redirect(302, asset.downloadUrl);
-        return;
-      }
-      const len = dlRes.headers.get('content-length');
-      res.setHeader('Content-Type', 'application/msix');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${asset.name.replace(/["\r\n]/g, '') || defaultFilename}"`
-      );
-      if (len) res.setHeader('Content-Length', len);
-      await pipeline(
-        Readable.fromWeb(dlRes.body as unknown as import('node:stream/web').ReadableStream),
-        res
-      );
-    } catch {
-      if (!res.headersSent) {
-        res.redirect(302, asset.downloadUrl);
-      }
-    }
-  }
-
-  app.get('/xbox', (_req, res) => {
-    res.redirect(302, '/xbox.msix');
-  });
-  app.get(
-    ['/xbox.msix', '/PlayOn-Xbox-Series.msix', '/api/downloads/xbox.msix'],
-    (req, res) => {
-      void serveDirectXboxMsixAsset(req, res);
     }
   );
 

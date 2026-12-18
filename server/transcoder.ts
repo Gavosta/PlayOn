@@ -1406,7 +1406,7 @@ export function streamTranscodedMedia(
 
     let videoStdoutPaused = false;
     const flushHeadersAndWrite = (chunksToSend: Buffer[]) => {
-      if (closed || switchedToCpuFallback) return;
+      if (closed || switchedToCpuFallback || res.destroyed || res.writableEnded) return;
       if (!headersSent) {
         headersSent = true;
         res.status(200);
@@ -1421,12 +1421,15 @@ export function streamTranscodedMedia(
         res.flushHeaders?.();
       }
       for (const buf of chunksToSend) {
+        if (closed || switchedToCpuFallback || res.destroyed || res.writableEnded) break;
         if (!res.write(buf) && !videoStdoutPaused) {
           videoStdoutPaused = true;
           proc.stdout?.pause();
           res.once('drain', () => {
             videoStdoutPaused = false;
-            if (!closed && !switchedToCpuFallback) proc.stdout?.resume();
+            if (!closed && !switchedToCpuFallback && !res.destroyed && !res.writableEnded) {
+              proc.stdout?.resume();
+            }
           });
         }
       }

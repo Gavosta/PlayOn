@@ -61,7 +61,6 @@ const SOURCE_TARGETS: ClientTarget[] = [
   'windows',
   'android-apk',
   'firestick',
-  'xbox',
 ];
 
 fs.mkdirSync(RELEASES_DIR, { recursive: true });
@@ -204,21 +203,6 @@ for (const target of SOURCE_TARGETS) {
       );
       if (fs.existsSync(xmlBanner)) fs.unlinkSync(xmlBanner);
     }
-
-    if (target === 'xbox') {
-      const xboxAssetsDir = path.join(targetExtractRoot, 'PlayOnXbox', 'Assets');
-      fs.mkdirSync(xboxAssetsDir, { recursive: true });
-      if (fs.existsSync(appIconSrc)) {
-        fs.copyFileSync(appIconSrc, path.join(xboxAssetsDir, 'Square44x44Logo.png'));
-        fs.copyFileSync(appIconSrc, path.join(xboxAssetsDir, 'Square150x150Logo.png'));
-        fs.copyFileSync(appIconSrc, path.join(xboxAssetsDir, 'StoreLogo.png'));
-      }
-      const wideSrc = fs.existsSync(tvBannerSrc) ? tvBannerSrc : appIconSrc;
-      if (fs.existsSync(wideSrc)) {
-        fs.copyFileSync(wideSrc, path.join(xboxAssetsDir, 'Wide310x150Logo.png'));
-        fs.copyFileSync(wideSrc, path.join(xboxAssetsDir, 'SplashScreen.png'));
-      }
-    }
   }
 }
 
@@ -279,7 +263,6 @@ ${changelogSection}
 - **Smartphone & Tablette Android** : \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\`
 - **Bundle interface Android OTA** : \`playon-web-bundle.zip\` (proposé uniquement lorsque le serveur connecté est à la même version)
 - **Amazon Fire TV Stick / Android TV / Google TV** : \`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`
-- **Xbox Series S / Series X (Dev Mode + Manette)** : \`PlayOn-v${RELEASE_VERSION}-Xbox-Series.msix\`
 
 ---
 

@@ -271,33 +271,5 @@ describe('Android native video playback package', () => {
   });
 });
 
-describe('Xbox Series S/X UWP MSIX package', () => {
-  it('generates Windows.Xbox AppxManifest, Chromium WebView2 MainPage, and Dev Portal install script', () => {
-    const built = buildPackageDetails({
-      target: 'xbox',
-      serverUrl: 'https://tv.playon.example',
-      lanUrl: 'http://192.168.1.25:3000',
-      externalUrl: 'https://tv.playon.example',
-      serverName: 'PlayOn',
-    });
-
-    const manifest = built.entries.find((e) => e.name.endsWith('/Package.appxmanifest'))?.content;
-    const csproj = built.entries.find((e) => e.name.endsWith('/PlayOnXbox.csproj'))?.content;
-    const mainPageCs = built.entries.find((e) => e.name.endsWith('/MainPage.xaml.cs'))?.content;
-    const installPs1 = built.entries.find((e) => e.name.endsWith('/Install-Xbox-DevMode.ps1'))?.content;
-
-    assert.ok(manifest);
-    assert.ok(csproj);
-    assert.ok(mainPageCs);
-    assert.ok(installPs1);
-    assert.match(manifest, /Name="Windows\.Xbox"/);
-    assert.match(manifest, /Name="privateNetworkClientServer"/);
-    assert.match(csproj, /Include="Microsoft\.UI\.Xaml"/);
-    assert.match(mainPageCs, /PlayOnXbox\//);
-    assert.match(mainPageCs, /__playonCloseActivePlayer/);
-    assert.match(installPs1, /11443\/api\/app\/packagemanager\/package/);
-  });
-});
-
 
 

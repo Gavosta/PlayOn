@@ -252,3 +252,91 @@ export function buildTvCompatibleStreamParams(opts: {
   }
   return params;
 }
+
+/**
+ * Only clear an active stall timer when playback time genuinely advances.
+ * Keeping readyState >= 3 as a reset condition suppresses the watchdog when a
+ * browser decoder freezes mid-stream with buffered frames still present.
+ */
+export function shouldClearStallTimer(opts: {
+  currentTimeSec: number;
+  lastAdvancingTimeSec: number;
+  advanceThresholdSec?: number;
+}): boolean {
+  if (!Number.isFinite(opts.currentTimeSec) || !Number.isFinite(opts.lastAdvancingTimeSec)) {
+    return false;
+  }
+  const threshold = opts.advanceThresholdSec ?? 0.04;
+  return opts.currentTimeSec > opts.lastAdvancingTimeSec + threshold;
+}
+
+/**
+ * Finds a tiny forward seek target to skip a PTS/DTS buffer gap (<= maxGapSec)
+ * or gently unstick a frozen decoder sitting inside a buffered range.
+ */
+export function findBufferedGapTarget(
+  ranges: ReadonlyArray<{ start: number; end: number }>,
+  currentTimeSec: number,
+  opts?: { allowDecoderKick?: boolean; maxGapSec?: number }
+): number | null {
+  const pos = Number.isFinite(currentTimeSec) && currentTimeSec > 0 ? currentTimeSec : 0;
+  const maxGapSec = opts?.maxGapSec ?? 4.5;
+
+  for (const range of ranges) {
+    if (!Number.isFinite(range.start) || !Number.isFinite(range.end)) continue;
+    if (range.start > pos && range.start - pos <= maxGapSec && range.end > range.start + 0.2) {
+      return range.start + 0.05;
+    }
+  }
+
+  if (opts?.allowDecoderKick) {
+    for (const range of ranges) {
+      if (!Number.isFinite(range.start) || !Number.isFinite(range.end)) continue;
+      if (pos >= range.start && pos < range.end - 0.5) {
+        return Math.min(range.end - 0.25, pos + 0.15);
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Avoids permanently downgrading active MSE HLS playback to fragile progressive
+ * fMP4 streaming on a single transient mid-playback stall.
+ */
+export function shouldPermanentlyDisableMseHls(opts: {
+  fromDecoderError: boolean;
+  hasMediaStarted: boolean;
+  hlsRescueCount: number;
+}): boolean {
+  if (opts.fromDecoderError) return true;
+  if (!opts.hasMediaStarted) return true;
+  return opts.hlsRescueCount >= 2;
+}
+
+/**
+ * Determines whether a paused `<video>` element should be auto-resumed because
+ * the pause did not originate from user intent, Watch Party, or EOF.
+ */
+export function shouldAutoResumeUnexpectedPause(opts: {
+  isUserPaused: boolean;
+  isInternalReloading: boolean;
+  isClosedOrUnmounted: boolean;
+  isEnded: boolean;
+  hasMediaStarted: boolean;
+  watchPartyPlaying: boolean;
+  isDocumentVisible: boolean;
+  retryCount: number;
+  maxRetries?: number;
+}): boolean {
+  if (opts.isUserPaused || opts.isInternalReloading || opts.isClosedOrUnmounted || opts.isEnded) {
+    return false;
+  }
+  if (!opts.hasMediaStarted || !opts.watchPartyPlaying || !opts.isDocumentVisible) {
+    return false;
+  }
+  const maxRetries = opts.maxRetries ?? 3;
+  return opts.retryCount < maxRetries;
+}
+

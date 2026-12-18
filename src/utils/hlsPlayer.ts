@@ -1,5 +1,5 @@
 import Hls from 'hls.js';
-import { shouldDisableHlsWorker } from './tvPlaybackStrategy';
+import { findBufferedGapTarget, shouldDisableHlsWorker } from './tvPlaybackStrategy';
 
 export function isMseHlsSupported(): boolean {
   if (typeof window === 'undefined') return false;
@@ -11,7 +11,7 @@ export function isMseHlsSupported(): boolean {
 }
 
 export interface MseHlsController {
-  nudge: () => void;
+  nudge: (allowDecoderKick?: boolean) => void;
 }
 
 export interface MseHlsMountOptions {
@@ -105,22 +105,31 @@ export function mountMseHlsPlayer({
     }
   };
 
-  const nudge = () => {
+  const readBufferedRanges = () => {
+    const ranges: Array<{ start: number; end: number }> = [];
+    try {
+      for (let i = 0; i < videoEl.buffered.length; i++) {
+        ranges.push({ start: videoEl.buffered.start(i), end: videoEl.buffered.end(i) });
+      }
+    } catch {
+      // Ignore transient buffered range errors
+    }
+    return ranges;
+  };
+
+  const nudge = (allowDecoderKick = false) => {
     if (destroyed) return;
     const now = Date.now();
     if (now - lastSoftNudgeAt < 2500) return;
     lastSoftNudgeAt = now;
     try {
-      hls.startLoad();
       const pos = videoEl.currentTime || 0;
-      for (let i = 0; i < videoEl.buffered.length; i++) {
-        const bStart = videoEl.buffered.start(i);
-        const bEnd = videoEl.buffered.end(i);
-        // Jump slightly over tiny PTS/DTS gap if buffered range starts just ahead of currentTime
-        if (bStart > pos && bStart - pos <= 2.2 && bEnd > bStart + 0.25) {
-          videoEl.currentTime = bStart + 0.05;
-          break;
-        }
+      hls.startLoad(pos > 0 ? pos : -1);
+      const jumpTarget = findBufferedGapTarget(readBufferedRanges(), pos, {
+        allowDecoderKick,
+      });
+      if (jumpTarget !== null) {
+        videoEl.currentTime = jumpTarget;
       }
       if (videoEl.paused) {
         void videoEl.play().catch(() => {});
@@ -184,18 +193,20 @@ export function mountMseHlsPlayer({
     healthySegmentsSinceRecovery = 0;
     const now = Date.now();
     if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoverAttempts < 4) {
-      if (now - lastMediaRecoverAt > 1200) {
-        lastMediaRecoverAt = now;
-        mediaRecoverAttempts += 1;
-        try {
-          if (mediaRecoverAttempts === 2) {
-            hls.swapAudioCodec();
-          }
-          hls.recoverMediaError();
-          return;
-        } catch {
-          // Fall through to fatal callback
+      if (now - lastMediaRecoverAt <= 1200) {
+        // Respect cooldown instead of prematurely destroying the active HLS session
+        return;
+      }
+      lastMediaRecoverAt = now;
+      mediaRecoverAttempts += 1;
+      try {
+        if (mediaRecoverAttempts === 2) {
+          hls.swapAudioCodec();
         }
+        hls.recoverMediaError();
+        return;
+      } catch {
+        // Fall through to fatal callback
       }
     }
 
@@ -209,7 +220,8 @@ export function mountMseHlsPlayer({
         networkRetryTimer = null;
         if (destroyed) return;
         try {
-          hls.startLoad();
+          const pos = videoEl.currentTime || 0;
+          hls.startLoad(pos > 0 ? pos : -1);
         } catch {
           onFatalError?.(data.details || data.type || 'hls-network-retry-failed');
         }
