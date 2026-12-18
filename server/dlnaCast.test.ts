@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DlnaSoapError,
   castToDlnaRenderer,
   getPrivateIpv4Interfaces,
   normalizeDlnaServerUrl,
   parseUpnpDeviceDescription,
+  parseUpnpTime,
   probeDlnaHost,
   resolveAutoDlnaServerUrl,
 } from './dlnaCast.ts';
@@ -136,4 +138,14 @@ test('UPnP parser extracts LG webOS descriptor hint when DIAL or webOS XML omits
 test('Manual TV IP probe rejects public or invalid IP addresses', async () => {
   await assert.rejects(() => probeDlnaHost('8.8.8.8'), /adresse IP locale valide/);
   await assert.rejects(() => probeDlnaHost('not-an-ip'), /adresse IP locale valide/);
+});
+
+test('parseUpnpTime parses HH:MM:SS and fractional UPnP timestamps safely', () => {
+  assert.equal(parseUpnpTime('00:00:00'), 0);
+  assert.equal(parseUpnpTime('01:02:03'), 3723);
+  assert.equal(parseUpnpTime('00:45:12.500'), 2712);
+  assert.equal(parseUpnpTime('NOT_IMPLEMENTED'), 0);
+  const err = new DlnaSoapError('Le téléviseur a refusé la commande DLNA (701).', 500, '701');
+  assert.equal(err.code, '701');
+  assert.equal(err.status, 500);
 });

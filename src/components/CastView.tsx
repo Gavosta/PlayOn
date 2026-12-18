@@ -7,8 +7,6 @@ import {
   Pause,
   Play,
   RefreshCw,
-  RotateCcw,
-  RotateCw,
   Search,
   Square,
   Tv,
@@ -17,17 +15,20 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { CastSeekBar } from './CastSeekBar';
 import type {
   CastSessionState,
   MediaItem,
   NetworkStatus,
   WatchPartyState,
+  WatchProgressEntry,
 } from '../types/media';
 import {
   formatDuration,
   formatPlayerTime,
   formatSeriesEpisodeLabel,
   getFastCoverUrl,
+  isWatchEntryCompleted,
 } from '../utils/format';
 import { normalizeSearchText } from '../utils/search';
 import { getPlayOnServerOrigin, resolveAutoLocalServerUrl } from '../utils/clientVersion';
@@ -52,6 +53,7 @@ interface CastViewProps {
   catalog: MediaItem[];
   network: NetworkStatus | null;
   authToken?: string | null;
+  progressMap?: Record<string, WatchProgressEntry>;
   pairedSession: CastSessionState | null;
   activeCastCode: string;
   watchParty: WatchPartyState | null;
@@ -86,6 +88,7 @@ export function CastView({
   catalog,
   network,
   authToken = null,
+  progressMap,
   pairedSession,
   activeCastCode,
   watchParty,
@@ -114,6 +117,16 @@ export function CastView({
   const [probingTvIp, setProbingTvIp] = useState(false);
   const [dlnaError, setDlnaError] = useState('');
   const [dlnaMessage, setDlnaMessage] = useState('');
+  const [activeDlnaCast, setActiveDlnaCast] = useState<{
+    deviceId: string;
+    deviceName: string;
+    protocol: 'dlna' | 'lg-webos';
+    mediaId: string;
+    title: string;
+    status: 'playing' | 'paused' | 'idle' | 'transitioning';
+    positionSec: number;
+    durationSec: number;
+  } | null>(null);
   const [partyCastTarget, setPartyCastTarget] = useState<PartyCastTarget | null>(null);
   const previousPartyMediaIdRef = useRef<string | null>(null);
   const lastPartyCastStateRef = useRef<{
@@ -494,6 +507,62 @@ export function CastView({
     [authHeaders]
   );
 
+  const getResumePositionSec = useCallback(
+    (media: MediaItem | null | undefined): number => {
+      if (!media || !progressMap) return 0;
+      const entry = progressMap[media.id];
+      if (!entry || isWatchEntryCompleted(entry, media.durationSec)) return 0;
+      return entry.positionSec > 2 ? Math.floor(entry.positionSec) : 0;
+    },
+    [progressMap]
+  );
+
+  useEffect(() => {
+    if (!activeDlnaCast || activeDlnaCast.protocol === 'lg-webos') return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `/api/cast/dlna/status/${encodeURIComponent(activeDlnaCast.deviceId)}`,
+          {
+            headers: authHeaders(),
+            credentials: 'include',
+            cache: 'no-store',
+          }
+        );
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          status?: 'playing' | 'paused' | 'idle' | 'transitioning';
+          positionSec?: number;
+          durationSec?: number;
+        };
+        if (!active) return;
+        setActiveDlnaCast((prev) => {
+          if (!prev || prev.deviceId !== activeDlnaCast.deviceId) return prev;
+          return {
+            ...prev,
+            status: data.status || prev.status,
+            positionSec:
+              typeof data.positionSec === 'number' && data.positionSec >= 0
+                ? data.positionSec
+                : prev.positionSec,
+            durationSec:
+              typeof data.durationSec === 'number' && data.durationSec > 0
+                ? data.durationSec
+                : prev.durationSec,
+          };
+        });
+      } catch {
+        // Ignore transient poll error
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeDlnaCast?.deviceId, activeDlnaCast?.protocol, authHeaders]);
+
   const castMediaToDlna = useCallback(
     async (media: MediaItem, deviceId: string) => {
       const targetDevice = dlnaDevices.find((device) => device.id === deviceId);
@@ -504,6 +573,9 @@ export function CastView({
           targetDevice?.host
         ) || autoLocalServerUrl;
       const party = watchParty?.mediaId === media.id ? watchParty : null;
+      const startPositionSec = party
+        ? Math.max(0, party.positionSec || 0)
+        : getResumePositionSec(media);
       const response = await fetch('/api/cast/dlna/play', {
         method: 'POST',
         headers: authHeaders(true),
@@ -511,12 +583,27 @@ export function CastView({
           deviceId,
           mediaId: media.id,
           ...(serverUrl ? { serverUrl } : {}),
-          positionSec: party?.positionSec || 0,
+          positionSec: startPositionSec,
           status: party?.status || 'playing',
         }),
       });
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        seekApplied?: boolean;
+        positionSec?: number;
+      };
       if (!response.ok) throw new Error(data.error || 'Le téléviseur n’a pas lancé la lecture.');
+
+      setActiveDlnaCast({
+        deviceId,
+        deviceName: targetDevice?.name || 'Téléviseur DLNA',
+        protocol: targetDevice?.protocol || 'dlna',
+        mediaId: media.id,
+        title: media.seriesName ? `${media.seriesName} · ${media.title}` : media.title,
+        status: party?.status || 'playing',
+        positionSec: typeof data.positionSec === 'number' ? data.positionSec : startPositionSec,
+        durationSec: media.durationSec || 0,
+      });
 
       if (party) {
         setPartyCastTarget({ deviceId, roomCode: party.roomCode });
@@ -532,13 +619,19 @@ export function CastView({
       } else {
         setPartyCastTarget(null);
         lastPartyCastStateRef.current = null;
-        setDlnaMessage(
-          `Lecture envoyée à ${targetDevice?.name || 'votre téléviseur'}.`
-        );
+        if (startPositionSec > 0 && data.seekApplied === false) {
+          setDlnaMessage(
+            `Lecture envoyée à ${targetDevice?.name || 'votre téléviseur'}. Utilisez la barre de lecture ci-dessous pour reprendre à ${formatPlayerTime(startPositionSec)}.`
+          );
+        } else {
+          setDlnaMessage(
+            `Lecture envoyée à ${targetDevice?.name || 'votre téléviseur'}.`
+          );
+        }
       }
       setDlnaError('');
     },
-    [authHeaders, autoLocalServerUrl, dlnaDevices, network?.lanUrls, watchParty]
+    [authHeaders, autoLocalServerUrl, dlnaDevices, getResumePositionSec, network?.lanUrls, watchParty]
   );
 
   useEffect(() => {
@@ -781,6 +874,15 @@ export function CastView({
                   </span>
                 </div>
 
+                {activeMedia && activeMedia.durationSec > 0 && (
+                  <CastSeekBar
+                    positionSec={pairedSession.positionSec ?? 0}
+                    durationSec={activeMedia.durationSec}
+                    ariaLabel="Barre de lecture sur l’écran TV"
+                    onSeek={(nextPos) => void runCastCommand('seek', { positionSec: nextPos })}
+                  />
+                )}
+
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -800,30 +902,6 @@ export function CastView({
                         <span>Lecture</span>
                       </>
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void runCastCommand('seek', {
-                        positionSec: Math.max(0, pairedSession.positionSec - 5),
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#171C28] text-xs text-[#F4F5F7] hover:bg-white/10 cursor-pointer min-h-[40px]"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>-5s</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void runCastCommand('seek', {
-                        positionSec: pairedSession.positionSec + 5,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:bg-white/10 transition-colors cursor-pointer min-h-[40px]"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" />
-                    <span>+5s</span>
                   </button>
                   <button
                     type="button"
@@ -911,7 +989,13 @@ export function CastView({
                         </div>
                         <button
                           type="button"
-                          onClick={() => void runCastCommand('load', { mediaId: item.id })}
+                          onClick={() => {
+                            const resumePos = getResumePositionSec(item);
+                            void runCastCommand('load', {
+                              mediaId: item.id,
+                              ...(resumePos > 0 ? { positionSec: resumePos } : {}),
+                            });
+                          }}
                           className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           Lancer sur TV
@@ -1449,6 +1533,96 @@ export function CastView({
                         : 'Lancer le film sur le téléviseur'}
                   </span>
                 </button>
+              </div>
+            )}
+            {activeDlnaCast && (
+              <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/35 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-[#FDBA74] truncate">
+                      {activeDlnaCast.protocol === 'lg-webos' ? 'LG webOS' : 'DLNA'} · {activeDlnaCast.deviceName}
+                    </p>
+                    <p className="text-sm font-medium text-[#F4F5F7] truncate">
+                      {activeDlnaCast.title}
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono tabular-nums text-[#9AA3B2] shrink-0">
+                    {activeDlnaCast.status === 'playing'
+                      ? 'Lecture'
+                      : activeDlnaCast.status === 'paused'
+                        ? 'En pause'
+                        : 'Prêt'}
+                  </span>
+                </div>
+                {activeDlnaCast.protocol !== 'lg-webos' && activeDlnaCast.durationSec > 0 && (
+                  <CastSeekBar
+                    positionSec={activeDlnaCast.positionSec ?? 0}
+                    durationSec={activeDlnaCast.durationSec}
+                    ariaLabel="Barre de lecture DLNA sur le téléviseur"
+                    onSeek={(nextPos) => {
+                      setDlnaError('');
+                      void sendDlnaCommand(activeDlnaCast.deviceId, 'seek', nextPos)
+                        .then(() =>
+                          setActiveDlnaCast((prev) =>
+                            prev ? { ...prev, positionSec: nextPos } : null
+                          )
+                        )
+                        .catch((err) =>
+                          setDlnaError(err instanceof Error ? err.message : 'Erreur de saut DLNA.')
+                        );
+                    }}
+                  />
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextAction = activeDlnaCast.status === 'playing' ? 'pause' : 'play';
+                      setDlnaError('');
+                      void sendDlnaCommand(activeDlnaCast.deviceId, nextAction)
+                        .then(() =>
+                          setActiveDlnaCast((prev) =>
+                            prev
+                              ? { ...prev, status: nextAction === 'pause' ? 'paused' : 'playing' }
+                              : null
+                          )
+                        )
+                        .catch((err) =>
+                          setDlnaError(err instanceof Error ? err.message : 'Commande DLNA refusée.')
+                        );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer min-h-[38px]"
+                  >
+                    {activeDlnaCast.status === 'playing' ? (
+                      <>
+                        <Pause className="w-3.5 h-3.5" />
+                        <span>Pause</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Lecture</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDlnaError('');
+                      void sendDlnaCommand(activeDlnaCast.deviceId, 'stop')
+                        .then(() => {
+                          setActiveDlnaCast(null);
+                        })
+                        .catch((err) =>
+                          setDlnaError(err instanceof Error ? err.message : 'Arrêt DLNA refusé.')
+                        );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#171C28] text-xs text-[#EF4444] hover:bg-white/10 cursor-pointer min-h-[38px]"
+                  >
+                    <Square className="w-3.5 h-3.5" />
+                    <span>Arrêter</span>
+                  </button>
+                </div>
               </div>
             )}
             {(dlnaError || dlnaMessage) && (

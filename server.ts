@@ -83,6 +83,7 @@ import {
   configureDlnaCastStorage,
   controlDlnaRenderer,
   discoverDlnaRenderers,
+  getDlnaPlaybackStatus,
   probeDlnaHost,
   resolveAutoDlnaServerUrl,
   startPassiveSsdpListener,
@@ -11389,7 +11390,7 @@ async function startServer() {
       if (positionSec > 0) webosPlayerUrl.searchParams.set('pos', String(Math.floor(positionSec)));
       if (status === 'paused') webosPlayerUrl.searchParams.set('status', 'paused');
 
-      await castToDlnaRenderer({
+      const castResult = await castToDlnaRenderer({
         deviceId,
         mediaUrl: streamUrl.href,
         webosPlayerUrl: webosPlayerUrl.href,
@@ -11399,13 +11400,43 @@ async function startServer() {
         positionSec,
         status,
       });
-      res.json({ ok: true, deviceName: 'Téléviseur DLNA' });
+      res.json({
+        ok: true,
+        deviceName: 'Téléviseur DLNA',
+        seekApplied: castResult.seekApplied,
+        positionSec: castResult.positionSec,
+      });
     } catch (error) {
       res.status(502).json({
         error:
           error instanceof Error
             ? error.message
             : 'Impossible de lancer la lecture sur le téléviseur.',
+      });
+    }
+  });
+
+  app.get('/api/cast/dlna/status/:deviceId', requireMediaViewer, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
+    const deviceId = typeof req.params?.deviceId === 'string' ? req.params.deviceId : '';
+    if (!/^[a-f0-9]{24}$/.test(deviceId)) {
+      res.status(400).json({ error: 'Téléviseur invalide.' });
+      return;
+    }
+    try {
+      const status = await getDlnaPlaybackStatus(deviceId);
+      res.json(status);
+    } catch (error) {
+      res.status(502).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Impossible de lire la position sur le téléviseur.',
       });
     }
   });

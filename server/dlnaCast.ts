@@ -975,11 +975,63 @@ function formatUpnpTime(positionSec: number): string {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+export class DlnaSoapError extends Error {
+  readonly code?: string;
+  readonly status: number;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'DlnaSoapError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function parseUpnpTime(raw: string): number {
+  const match = raw.trim().match(/^(\d+):(\d{1,2}):(\d{1,2})(?:\.(\d+))?$/);
+  if (!match) return 0;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3]);
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes) || !Number.isFinite(seconds)) {
+    return 0;
+  }
+  return Math.max(0, hours * 3600 + minutes * 60 + seconds);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransitionError(err: unknown): boolean {
+  return err instanceof DlnaSoapError && err.code === '701';
+}
+
+function isMetadataRejectedError(err: unknown): boolean {
+  return (
+    err instanceof DlnaSoapError &&
+    (err.code === '714' || err.code === '402' || err.code === '716')
+  );
+}
+
+function buildDlnaProtocolInfo(mimeType: string, includeDlnaFlags: boolean): string {
+  if (!includeDlnaFlags) return `http-get:*:${mimeType}:*`;
+  return `http-get:*:${mimeType}:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000`;
+}
+
+function buildDidlMetadata(title: string, mediaUrl: string, mimeType: string, includeDlnaFlags: boolean): string {
+  const protocolInfo = buildDlnaProtocolInfo(mimeType, includeDlnaFlags);
+  return (
+    `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">` +
+    `<item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(title)}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="${xmlEscape(protocolInfo)}">${xmlEscape(mediaUrl)}</res></item></DIDL-Lite>`
+  );
+}
+
 async function callTransport(
   renderer: DlnaRendererTarget,
   action: string,
   argumentsXml: string
-): Promise<void> {
+): Promise<string> {
   const serviceType = renderer.serviceType;
   const body =
     '<?xml version="1.0" encoding="utf-8"?>' +
@@ -997,11 +1049,73 @@ async function callTransport(
   const responseText = await response.text();
   if (!response.ok) {
     const code = responseText.match(/<errorCode>(\d+)<\/errorCode>/i)?.[1];
-    throw new Error(
+    throw new DlnaSoapError(
       code
         ? `Le téléviseur a refusé la commande DLNA (${code}).`
-        : `Le téléviseur n’a pas répondu à la commande DLNA (HTTP ${response.status}).`
+        : `Le téléviseur n’a pas répondu à la commande DLNA (HTTP ${response.status}).`,
+      response.status,
+      code
     );
+  }
+  return responseText;
+}
+
+async function getTransportState(renderer: DlnaRendererTarget): Promise<string | null> {
+  try {
+    const xml = await callTransport(renderer, 'GetTransportInfo', '<InstanceID>0</InstanceID>');
+    const state = readXmlTag(xml, 'CurrentTransportState').trim().toUpperCase();
+    return state || null;
+  } catch {
+    return null;
+  }
+}
+
+async function waitForTransportReady(
+  renderer: DlnaRendererTarget,
+  desiredStates?: string[],
+  maxWaitMs = 4500
+): Promise<string | null> {
+  const deadline = Date.now() + maxWaitMs;
+  let lastState: string | null = null;
+  while (Date.now() < deadline) {
+    lastState = await getTransportState(renderer);
+    if (!lastState) {
+      await sleep(300);
+      continue;
+    }
+    if (desiredStates && desiredStates.includes(lastState)) {
+      return lastState;
+    }
+    if (!desiredStates && lastState !== 'TRANSITIONING') {
+      return lastState;
+    }
+    await sleep(350);
+  }
+  return lastState;
+}
+
+async function callTransportWith701Retry(
+  renderer: DlnaRendererTarget,
+  action: string,
+  argumentsXml: string,
+  delaysMs: number[] = [500, 900, 1400, 2000],
+  skipIfStateIn?: string[]
+): Promise<void> {
+  for (let attempt = 0; attempt <= delaysMs.length; attempt += 1) {
+    try {
+      await callTransport(renderer, action, argumentsXml);
+      return;
+    } catch (err) {
+      if (!isTransitionError(err) || attempt === delaysMs.length) {
+        throw err;
+      }
+      const delay = delaysMs[attempt];
+      await sleep(delay);
+      const state = await waitForTransportReady(renderer, skipIfStateIn, 1500);
+      if (state && skipIfStateIn?.includes(state)) {
+        return;
+      }
+    }
   }
 }
 
@@ -1353,7 +1467,7 @@ export async function castToDlnaRenderer(options: {
   mimeType: string;
   positionSec?: number;
   status?: 'playing' | 'paused';
-}): Promise<void> {
+}): Promise<{ seekApplied: boolean; positionSec: number }> {
   const renderer = getRenderer(options.deviceId);
   const mediaUrl = new URL(options.mediaUrl);
   if (mediaUrl.protocol !== 'http:' && mediaUrl.protocol !== 'https:') {
@@ -1368,43 +1482,113 @@ export async function castToDlnaRenderer(options: {
       id: 'com.webos.app.browser',
       params: { target: launchUrl },
     });
-    return;
+    return {
+      seekApplied: true,
+      positionSec: Math.max(0, options.positionSec || 0),
+    };
   }
 
   const mimeType = /^video\/[a-z0-9.+-]+$/i.test(options.mimeType)
     ? options.mimeType
     : 'video/mp4';
-  const metadata =
-    `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">` +
-    `<item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(options.title)}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:${xmlEscape(mimeType)}:*">${xmlEscape(mediaUrl.href)}</res></item></DIDL-Lite>`;
 
-  await callTransport(
+  // Many TVs reject SetAVTransportURI with UPnP 701 if a previous stream is still playing or transitioning.
+  try {
+    await callTransport(renderer, 'Stop', '<InstanceID>0</InstanceID>');
+    await waitForTransportReady(renderer, ['STOPPED', 'NO_MEDIA_PRESENT'], 2200);
+  } catch {
+    // Ignore Stop rejection when renderer is already idle / has no media.
+  }
+
+  const metadataAttempts = [
+    buildDidlMetadata(options.title, mediaUrl.href, mimeType, true),
+    buildDidlMetadata(options.title, mediaUrl.href, mimeType, false),
+    '',
+  ];
+  let uriSet = false;
+  let lastUriErr: unknown = null;
+  for (const metadata of metadataAttempts) {
+    try {
+      await callTransportWith701Retry(
+        renderer,
+        'SetAVTransportURI',
+        `<InstanceID>0</InstanceID><CurrentURI>${xmlEscape(mediaUrl.href)}</CurrentURI><CurrentURIMetaData>${xmlEscape(metadata)}</CurrentURIMetaData>`,
+        [450, 900, 1500]
+      );
+      uriSet = true;
+      break;
+    } catch (err) {
+      lastUriErr = err;
+      if (isMetadataRejectedError(err)) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!uriSet && lastUriErr) {
+    throw lastUriErr;
+  }
+
+  // Wait for renderer to leave TRANSITIONING/NO_MEDIA_PRESENT before issuing Play (prevents error 701).
+  const postUriState = await waitForTransportReady(
     renderer,
-    'SetAVTransportURI',
-    `<InstanceID>0</InstanceID><CurrentURI>${xmlEscape(mediaUrl.href)}</CurrentURI><CurrentURIMetaData>${xmlEscape(metadata)}</CurrentURIMetaData>`
+    ['STOPPED', 'PLAYING', 'PAUSED_PLAYBACK'],
+    3500
   );
-  await callTransport(
-    renderer,
-    'Play',
-    '<InstanceID>0</InstanceID><Speed>1</Speed>'
-  );
+  if (postUriState !== 'PLAYING') {
+    await callTransportWith701Retry(
+      renderer,
+      'Play',
+      '<InstanceID>0</InstanceID><Speed>1</Speed>',
+      [500, 900, 1400, 2000],
+      ['PLAYING']
+    );
+  }
 
   const positionSec = Math.max(0, options.positionSec || 0);
+  let seekApplied = positionSec <= 0;
   if (positionSec > 0) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    await callTransport(
-      renderer,
-      'Seek',
-      `<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>${formatUpnpTime(positionSec)}</Target>`
-    );
+    await waitForTransportReady(renderer, ['PLAYING', 'PAUSED_PLAYBACK'], 6000);
+    await sleep(450);
+    try {
+      await callTransportWith701Retry(
+        renderer,
+        'Seek',
+        `<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>${formatUpnpTime(positionSec)}</Target>`,
+        [700, 1200, 1800, 2400]
+      );
+      seekApplied = true;
+    } catch (err) {
+      if (
+        err instanceof DlnaSoapError &&
+        ['701', '710', '711', '402', '704'].includes(err.code || '')
+      ) {
+        seekApplied = false;
+      } else {
+        throw err;
+      }
+    }
   }
+
   if (options.status === 'paused') {
-    await callTransport(
-      renderer,
-      'Pause',
-      '<InstanceID>0</InstanceID>'
-    );
+    await waitForTransportReady(renderer, ['PLAYING', 'PAUSED_PLAYBACK'], 2500);
+    try {
+      await callTransportWith701Retry(
+        renderer,
+        'Pause',
+        '<InstanceID>0</InstanceID>',
+        [500, 1000],
+        ['PAUSED_PLAYBACK']
+      );
+    } catch (err) {
+      if (!isTransitionError(err)) throw err;
+    }
   }
+
+  return {
+    seekApplied,
+    positionSec: seekApplied ? positionSec : 0,
+  };
 }
 
 export async function controlDlnaRenderer(options: {
@@ -1422,13 +1606,72 @@ export async function controlDlnaRenderer(options: {
     return;
   }
   if (options.action === 'seek') {
-    await callTransport(
+    await waitForTransportReady(renderer, ['PLAYING', 'PAUSED_PLAYBACK', 'STOPPED'], 2500);
+    await callTransportWith701Retry(
       renderer,
       'Seek',
-      `<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>${formatUpnpTime(options.positionSec || 0)}</Target>`
+      `<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>${formatUpnpTime(Math.max(0, options.positionSec || 0))}</Target>`,
+      [500, 900, 1500]
     );
     return;
   }
-  const action = options.action[0].toUpperCase() + options.action.slice(1);
-  await callTransport(renderer, action, '<InstanceID>0</InstanceID>');
+  if (options.action === 'play') {
+    await callTransportWith701Retry(
+      renderer,
+      'Play',
+      '<InstanceID>0</InstanceID><Speed>1</Speed>',
+      [450, 900, 1400],
+      ['PLAYING']
+    );
+    return;
+  }
+  if (options.action === 'pause') {
+    await callTransportWith701Retry(
+      renderer,
+      'Pause',
+      '<InstanceID>0</InstanceID>',
+      [450, 900],
+      ['PAUSED_PLAYBACK']
+    );
+    return;
+  }
+  await callTransportWith701Retry(
+    renderer,
+    'Stop',
+    '<InstanceID>0</InstanceID>',
+    [450, 900],
+    ['STOPPED', 'NO_MEDIA_PRESENT']
+  );
+}
+
+export async function getDlnaPlaybackStatus(deviceId: string): Promise<{
+  protocol: 'dlna' | 'lg-webos';
+  status: 'playing' | 'paused' | 'idle' | 'transitioning';
+  positionSec: number;
+  durationSec: number;
+}> {
+  const renderer = getRenderer(deviceId);
+  if (renderer.protocol === 'lg-webos') {
+    return { protocol: 'lg-webos', status: 'playing', positionSec: 0, durationSec: 0 };
+  }
+  const [transportState, positionXml] = await Promise.all([
+    getTransportState(renderer),
+    callTransport(renderer, 'GetPositionInfo', '<InstanceID>0</InstanceID>').catch(() => ''),
+  ]);
+  const relTimeRaw = positionXml ? readXmlTag(positionXml, 'RelTime') : '';
+  const durRaw = positionXml ? readXmlTag(positionXml, 'TrackDuration') : '';
+  const status: 'playing' | 'paused' | 'idle' | 'transitioning' =
+    transportState === 'PLAYING'
+      ? 'playing'
+      : transportState === 'PAUSED_PLAYBACK'
+        ? 'paused'
+        : transportState === 'TRANSITIONING'
+          ? 'transitioning'
+          : 'idle';
+  return {
+    protocol: 'dlna',
+    status,
+    positionSec: parseUpnpTime(relTimeRaw),
+    durationSec: parseUpnpTime(durRaw),
+  };
 }

@@ -3947,6 +3947,7 @@ export default function App() {
                   catalog={catalog}
                   network={network}
                   authToken={authToken}
+                  progressMap={effectiveDisableHistory ? undefined : progressMap}
                   pairedSession={pairedSession}
                   activeCastCode={activeCastCode}
                   watchParty={watchParty}
@@ -4236,6 +4237,7 @@ export default function App() {
             activeCastCode={activeCastCode}
             catalog={catalog}
             network={network}
+            progressMap={effectiveDisableHistory ? undefined : progressMap}
             onJoinSession={joinCastSession}
             onDisconnectSession={disconnectCastSession}
             onSendCommand={(action, payload) =>
