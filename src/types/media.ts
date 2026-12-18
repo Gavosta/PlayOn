@@ -198,6 +198,7 @@ export interface MediaItem {
   bitrateKbps?: number;
   isLosslessAudio?: boolean;
   sizeBytes: number;
+  fileMtimeMs?: number;
   filename: string;
   sourcePath?: string;
   sourceFolderId?: string;

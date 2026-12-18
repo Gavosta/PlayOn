@@ -1181,21 +1181,18 @@ export function VideoPlayerModal({
     };
   }, [isMiniMode, isOsPipActive, isPlaying, miniControlsVisible]);
 
-  // Probe duration, bitDepth & multi-audio tracks on demand
+  // Probe duration, bitDepth & multi-audio tracks on demand (and detect replaced files on disk)
   useEffect(() => {
-    if (!media || trailerMode || ticketLoading) return;
+    if (!media || trailerMode || ticketLoading || offlineBlobUrl) return;
     const missingTrackDefaultMetadata =
       media.mediaKind !== 'audio' &&
       Array.isArray(media.audioTracks) &&
       media.audioTracks.length > 1 &&
       media.audioTracks.every((t) => t.isDefault === undefined);
     const alreadyComplete =
+      media.mediaKind === 'audio' &&
       media.durationSec > 0 &&
-      ((Array.isArray(media.audioTracks) &&
-        media.audioTracks.length > 0 &&
-        !missingTrackDefaultMetadata) ||
-        media.mediaKind === 'audio') &&
-      (media.bitDepth !== undefined || media.mediaKind === 'audio');
+      !missingTrackDefaultMetadata;
     if (alreadyComplete) return;
     let active = true;
     const headers: Record<string, string> = {};
@@ -1239,7 +1236,7 @@ export function VideoPlayerModal({
     return () => {
       active = false;
     };
-  }, [media?.id, media?.durationSec, media?.audioTracks, media?.bitDepth, media?.mediaKind, trailerMode, ticketLoading, authToken, streamTicket]);
+  }, [media?.id, media?.durationSec, media?.audioTracks, media?.bitDepth, media?.mediaKind, trailerMode, ticketLoading, offlineBlobUrl, authToken, streamTicket]);
 
   const creditsMarkedMediaRef = useRef<string>('');
 
@@ -2071,7 +2068,7 @@ export function VideoPlayerModal({
           videoCodec: media.videoCodec || probedVideoCodec,
           audioCodec: media.audioCodec || probedAudioCodec,
           bitDepth: media.bitDepth ?? probedBitDepth,
-          audioTracks: media.audioTracks?.length ? media.audioTracks : probedAudioTracks,
+          audioTracks: probedAudioTracks.length > 0 ? probedAudioTracks : media.audioTracks,
         },
         clientCaps
       );
@@ -2152,13 +2149,13 @@ export function VideoPlayerModal({
       setAudioLayout((prev) => (prev === targetLayout ? prev : targetLayout));
       setBitDepthMode((prev) => (prev === targetBitDepth ? prev : targetBitDepth));
 
-      const availableTracks = media.audioTracks?.length ? media.audioTracks : probedAudioTracks;
-      if (availableTracks.length > 1) {
-        const preferredIdx = resolvePreferredAudioTrackIndex(
-          media,
-          availableTracks,
-          playerPreferences
-        );
+      const availableTracks =
+        probedAudioTracks.length > 0 ? probedAudioTracks : media.audioTracks || [];
+      if (availableTracks.length >= 1) {
+        const preferredIdx =
+          availableTracks.length > 1
+            ? resolvePreferredAudioTrackIndex(media, availableTracks, playerPreferences)
+            : availableTracks[0].audioIndex;
         if (preferredIdx !== audioTrackIndex) {
           const currentPos = resolveRecoveryPositionSec({
             livePosSec: getActualCurrentTime(),
@@ -3053,7 +3050,7 @@ export function VideoPlayerModal({
   );
 
   const activeAudioTracksForStream =
-    media?.audioTracks?.length ? media.audioTracks : probedAudioTracks;
+    probedAudioTracks.length > 0 ? probedAudioTracks : media?.audioTracks || [];
   const needsExplicitAudioTrackIsolation =
     Boolean(media && media.mediaKind !== 'audio') &&
     activeAudioTracksForStream.length > 1;
@@ -3075,11 +3072,8 @@ export function VideoPlayerModal({
               videoCodec: media.videoCodec || (!hasMediaStartedRef.current ? probedVideoCodec : undefined),
               audioCodec: media.audioCodec || (!hasMediaStartedRef.current ? probedAudioCodec : undefined),
               bitDepth: media.bitDepth ?? (!hasMediaStartedRef.current ? probedBitDepth : undefined),
-              audioTracks: media.audioTracks?.length
-                ? media.audioTracks
-                : !hasMediaStartedRef.current
-                  ? probedAudioTracks
-                  : undefined,
+              audioTracks:
+                probedAudioTracks.length > 0 ? probedAudioTracks : media.audioTracks,
             },
             clientCaps
           )
@@ -4413,7 +4407,7 @@ export function VideoPlayerModal({
       if (seriesKey) {
         prefsPatch.audioTrackBySeries = { [seriesKey]: next.trackIndex };
       }
-      const tracks = media.audioTracks?.length ? media.audioTracks : probedAudioTracks;
+      const tracks = probedAudioTracks.length > 0 ? probedAudioTracks : media.audioTracks || [];
       const selectedTrack = tracks.find((t) => t.audioIndex === next.trackIndex);
       const langCode = selectedTrack
         ? normalizeAudioLangCode(selectedTrack.language, selectedTrack.title || selectedTrack.label)
@@ -4433,7 +4427,8 @@ export function VideoPlayerModal({
     if (Object.keys(prefsPatch).length > 0) {
       onUpdatePlayerPreferences?.(prefsPatch, true);
     }
-    const tracksForDirectCheck = media.audioTracks?.length ? media.audioTracks : probedAudioTracks;
+    const tracksForDirectCheck =
+      probedAudioTracks.length > 0 ? probedAudioTracks : media.audioTracks || [];
     const requiresTrackIsolation =
       media.mediaKind !== 'audio' &&
       tracksForDirectCheck.length > 1;
@@ -4613,7 +4608,7 @@ export function VideoPlayerModal({
         : effectiveStreamQuality.replace('audio-', '').toUpperCase();
 
   const availableAudioTracks = useMemo(
-    () => (media?.audioTracks?.length ? media.audioTracks : probedAudioTracks),
+    () => (probedAudioTracks.length > 0 ? probedAudioTracks : media?.audioTracks || []),
     [media?.audioTracks, probedAudioTracks]
   );
   const audioTrackMenuOptions = useMemo(

@@ -786,10 +786,9 @@ export function TvReceiverScreen({
         activeMedia.audioTracks.length > 1 &&
         activeMedia.audioTracks.every((t) => t.isDefault === undefined);
       const needsProbe =
+        activeMedia.mediaKind !== 'audio' ||
         activeMedia.durationSec <= 0 ||
-        missingDefaultFlags ||
-        ((!Array.isArray(activeMedia.audioTracks) || activeMedia.audioTracks.length === 0) &&
-          activeMedia.mediaKind !== 'audio');
+        missingDefaultFlags;
       if (needsProbe) {
         const qs = ticket ? `?ticket=${encodeURIComponent(ticket)}` : '';
         const probeRes = await fetch(
@@ -857,16 +856,17 @@ export function TvReceiverScreen({
         );
       }
     }
-    if (!userChangedAudioRef.current) {
-      const availableTracks = localMedia.audioTracks?.length
-        ? localMedia.audioTracks
-        : probedAudioTracks;
-      if (availableTracks.length > 1) {
-        const preferredIdx = resolvePreferredAudioTrackIndex(
-          localMedia,
-          availableTracks,
-          playerPreferences
-        );
+    const availableTracks =
+      probedAudioTracks.length > 0 ? probedAudioTracks : localMedia.audioTracks || [];
+    const currentIndexInvalid =
+      availableTracks.length >= 1 &&
+      !availableTracks.some((t) => t.audioIndex === audioTrackIndex);
+    if (!userChangedAudioRef.current || currentIndexInvalid) {
+      if (availableTracks.length >= 1) {
+        const preferredIdx =
+          availableTracks.length > 1
+            ? resolvePreferredAudioTrackIndex(localMedia, availableTracks, playerPreferences)
+            : availableTracks[0].audioIndex;
         if (preferredIdx !== audioTrackIndex) {
           const currentPos = resolveRecoveryPositionSec({
             livePosSec: tvTimeHelpersRef.current.getActualCurrentTime(),
@@ -2270,9 +2270,8 @@ export function TvReceiverScreen({
         ? resolveEffectiveVideoQuality(rawTvQuality, transcodeSettings)
         : rawTvQuality;
 
-    const activeTvTracksForStream = localMedia.audioTracks?.length
-      ? localMedia.audioTracks
-      : probedAudioTracks;
+    const activeTvTracksForStream =
+      probedAudioTracks.length > 0 ? probedAudioTracks : localMedia.audioTracks || [];
     const needsExplicitTvTrackIsolation =
       localMedia.mediaKind !== 'audio' &&
       activeTvTracksForStream.length > 1;
@@ -2366,9 +2365,8 @@ export function TvReceiverScreen({
       setAudioTrackIndex(nextTrackIdx);
       revealTvControls();
 
-      const tracks = localMedia.audioTracks?.length
-        ? localMedia.audioTracks
-        : probedAudioTracks;
+      const tracks =
+        probedAudioTracks.length > 0 ? probedAudioTracks : localMedia.audioTracks || [];
       const needsTrackIsolation =
         localMedia.mediaKind !== 'audio' &&
         tracks.length > 1;
@@ -2505,9 +2503,8 @@ export function TvReceiverScreen({
     const tvProgressPct =
       sliderMax > 0 ? Math.max(0, Math.min(100, (displayedTime / sliderMax) * 100)) : 0;
 
-    const availableTvAudioTracks = localMedia.audioTracks?.length
-      ? localMedia.audioTracks
-      : probedAudioTracks;
+    const availableTvAudioTracks =
+      probedAudioTracks.length > 0 ? probedAudioTracks : localMedia.audioTracks || [];
     const showTvAudioSelector =
       localMedia.mediaKind !== 'audio'
         ? availableTvAudioTracks.length >= 1

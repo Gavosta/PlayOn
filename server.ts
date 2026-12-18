@@ -114,6 +114,7 @@ import {
   streamTranscodedMedia,
   touchHlsSessionsForMedia,
   type ClientStreamCapabilities,
+  type ProbedMediaInfo,
 } from './server/transcoder.ts';
 import {
   DEFAULT_CATALOG_SYNC_SCHEDULE,
@@ -3137,6 +3138,40 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
       const existingMatch = fileKey ? catalogByPathKey.get(fileKey) : undefined;
       if (existingMatch) {
         let itemUpdated = false;
+        try {
+          const stat = fs.statSync(fullFilePath);
+          const fileChanged =
+            (typeof existingMatch.sizeBytes === 'number' &&
+              existingMatch.sizeBytes > 0 &&
+              stat.size !== existingMatch.sizeBytes) ||
+            (typeof existingMatch.fileMtimeMs === 'number' &&
+              Math.round(stat.mtimeMs) !== existingMatch.fileMtimeMs);
+          if (fileChanged) {
+            const reprobed = probeMediaFile(fullFilePath);
+            if (reprobed) {
+              existingMatch.videoCodec = reprobed.videoCodec;
+              existingMatch.audioCodec = reprobed.audioCodec;
+              existingMatch.codec = reprobed.codec || existingMatch.codec;
+              existingMatch.resolution = reprobed.resolution || existingMatch.resolution;
+              existingMatch.durationSec = reprobed.durationSec || existingMatch.durationSec;
+              existingMatch.width = reprobed.width;
+              existingMatch.height = reprobed.height;
+              existingMatch.container = reprobed.container || existingMatch.container;
+              existingMatch.bitDepth = reprobed.bitDepth;
+              existingMatch.audioTracks = reprobed.audioTracks;
+              existingMatch.bitrateKbps = reprobed.bitrateKbps;
+              existingMatch.isLosslessAudio = reprobed.isLosslessAudio;
+            }
+            existingMatch.sizeBytes = stat.size;
+            existingMatch.fileMtimeMs = Math.round(stat.mtimeMs);
+            itemUpdated = true;
+          } else if (existingMatch.fileMtimeMs === undefined) {
+            existingMatch.fileMtimeMs = Math.round(stat.mtimeMs);
+            itemUpdated = true;
+          }
+        } catch {
+          // Ignore non-fatal stat error on existing entry
+        }
         const preferredFolder =
           findMatchingHostFolder(fullFilePath, existingMatch.sourceFolderId, folders) || folder;
         if (
@@ -3319,6 +3354,7 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
         bitrateKbps: probed?.bitrateKbps,
         isLosslessAudio: probed?.isLosslessAudio,
         sizeBytes: stat.size,
+        fileMtimeMs: Math.round(stat.mtimeMs),
         filename,
         sourcePath: fullFilePath,
         sourceFolderId: folder.id,
@@ -9583,6 +9619,29 @@ async function startServer() {
       return;
     }
 
+    const folders = readHostFolders();
+    const filePath = resolveMediaFilePath(item, folders);
+    let fileStat: fs.Stats | null = null;
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        fileStat = fs.statSync(filePath);
+      } catch {
+        fileStat = null;
+      }
+    }
+    const fileChanged = Boolean(
+      fileStat &&
+        ((typeof item.sizeBytes === 'number' &&
+          item.sizeBytes > 0 &&
+          fileStat.size !== item.sizeBytes) ||
+          (typeof item.fileMtimeMs === 'number' &&
+            Math.round(fileStat.mtimeMs) !== item.fileMtimeMs))
+    );
+    const missingFileMtimeOnMultiAudio =
+      item.mediaKind !== 'audio' &&
+      item.fileMtimeMs === undefined &&
+      Array.isArray(item.audioTracks) &&
+      item.audioTracks.length > 1;
     const missingTrackDefaultMetadata =
       item.mediaKind !== 'audio' &&
       Array.isArray(item.audioTracks) &&
@@ -9590,12 +9649,23 @@ async function startServer() {
       item.audioTracks.every((t) => t.isDefault === undefined);
 
     if (
+      !fileChanged &&
+      !missingFileMtimeOnMultiAudio &&
       item.durationSec > 0 &&
       (item.videoCodec || item.audioCodec) &&
       ((Array.isArray(item.audioTracks) && item.audioTracks.length > 0 && !missingTrackDefaultMetadata) ||
         item.mediaKind === 'audio') &&
       (item.bitDepth !== undefined || item.mediaKind === 'audio')
     ) {
+      if (fileStat && item.fileMtimeMs === undefined) {
+        item.fileMtimeMs = Math.round(fileStat.mtimeMs);
+        try {
+          catalog[itemIndex] = item;
+          writeCatalog(catalog);
+        } catch {
+          // Ignore non-fatal cache write error
+        }
+      }
       res.json({
         durationSec: item.durationSec,
         resolution: item.resolution,
@@ -9610,25 +9680,40 @@ async function startServer() {
       return;
     }
 
-    const folders = readHostFolders();
-    const filePath = resolveMediaFilePath(item, folders);
-    if (filePath && fs.existsSync(filePath)) {
-      const probed = probeMediaFile(filePath);
+    if (filePath && fileStat) {
+      const probed: ProbedMediaInfo | null = probeMediaFile(filePath);
       if (probed) {
-        item.videoCodec = probed.videoCodec || item.videoCodec;
-        item.audioCodec = probed.audioCodec || item.audioCodec;
-        item.codec = probed.codec || item.codec;
-        item.resolution = probed.resolution || item.resolution;
-        item.durationSec = item.durationSec || probed.durationSec;
-        item.width = item.width || probed.width;
-        item.height = item.height || probed.height;
-        item.container = item.container || probed.container;
-        if (probed.bitDepth !== undefined) {
+        if (fileChanged) {
+          item.videoCodec = probed.videoCodec;
+          item.audioCodec = probed.audioCodec;
+          item.codec = probed.codec || item.codec;
+          item.resolution = probed.resolution || item.resolution;
+          item.durationSec = probed.durationSec || item.durationSec;
+          item.width = probed.width;
+          item.height = probed.height;
+          item.container = probed.container || item.container;
           item.bitDepth = probed.bitDepth;
-        }
-        if (probed.audioTracks !== undefined) {
           item.audioTracks = probed.audioTracks;
+          item.bitrateKbps = probed.bitrateKbps;
+          item.isLosslessAudio = probed.isLosslessAudio;
+        } else {
+          item.videoCodec = probed.videoCodec || item.videoCodec;
+          item.audioCodec = probed.audioCodec || item.audioCodec;
+          item.codec = probed.codec || item.codec;
+          item.resolution = probed.resolution || item.resolution;
+          item.durationSec = item.durationSec || probed.durationSec;
+          item.width = item.width || probed.width;
+          item.height = item.height || probed.height;
+          item.container = item.container || probed.container;
+          if (probed.bitDepth !== undefined) {
+            item.bitDepth = probed.bitDepth;
+          }
+          if (probed.audioTracks !== undefined) {
+            item.audioTracks = probed.audioTracks;
+          }
         }
+        item.sizeBytes = fileStat.size;
+        item.fileMtimeMs = Math.round(fileStat.mtimeMs);
         try {
           catalog[itemIndex] = item;
           writeCatalog(catalog);
@@ -9950,17 +10035,38 @@ async function startServer() {
       return null;
     }
 
-    // Probe unprobed files, missing duration, bitDepth or multi-audio tracks on-the-fly
+    // Probe unprobed files, missing duration/bitDepth/default flags, or replaced files on-the-fly
     const requestedTrack =
       typeof req.query.atrack === 'string' && Number.isFinite(Number(req.query.atrack))
         ? Math.max(0, Math.floor(Number(req.query.atrack)))
         : 0;
+    let streamFileStat: fs.Stats | null = null;
+    try {
+      streamFileStat = fs.statSync(filePath);
+    } catch {
+      streamFileStat = null;
+    }
+    const streamFileChanged = Boolean(
+      streamFileStat &&
+        ((typeof item.sizeBytes === 'number' &&
+          item.sizeBytes > 0 &&
+          streamFileStat.size !== item.sizeBytes) ||
+          (typeof item.fileMtimeMs === 'number' &&
+            Math.round(streamFileStat.mtimeMs) !== item.fileMtimeMs))
+    );
+    const missingFileMtimeOnMultiAudio =
+      item.mediaKind !== 'audio' &&
+      item.fileMtimeMs === undefined &&
+      Array.isArray(item.audioTracks) &&
+      item.audioTracks.length > 1;
     const missingDefaultFlags =
       item.mediaKind !== 'audio' &&
       Array.isArray(item.audioTracks) &&
       item.audioTracks.length > 1 &&
       item.audioTracks.every((t) => t.isDefault === undefined);
     if (
+      streamFileChanged ||
+      missingFileMtimeOnMultiAudio ||
       (!item.videoCodec && !item.audioCodec) ||
       !item.durationSec ||
       (item.mediaKind !== 'audio' && item.bitDepth === undefined) ||
@@ -9971,19 +10077,38 @@ async function startServer() {
     ) {
       const probed = probeMediaFile(filePath);
       if (probed) {
-        item.videoCodec = probed.videoCodec || item.videoCodec;
-        item.audioCodec = probed.audioCodec || item.audioCodec;
-        item.codec = probed.codec || item.codec;
-        item.resolution = probed.resolution || item.resolution;
-        item.durationSec = item.durationSec || probed.durationSec;
-        item.width = item.width || probed.width;
-        item.height = item.height || probed.height;
-        item.container = item.container || probed.container;
-        if (probed.bitDepth !== undefined) {
+        if (streamFileChanged) {
+          item.videoCodec = probed.videoCodec;
+          item.audioCodec = probed.audioCodec;
+          item.codec = probed.codec || item.codec;
+          item.resolution = probed.resolution || item.resolution;
+          item.durationSec = probed.durationSec || item.durationSec;
+          item.width = probed.width;
+          item.height = probed.height;
+          item.container = probed.container || item.container;
           item.bitDepth = probed.bitDepth;
-        }
-        if (probed.audioTracks !== undefined) {
           item.audioTracks = probed.audioTracks;
+          item.bitrateKbps = probed.bitrateKbps;
+          item.isLosslessAudio = probed.isLosslessAudio;
+        } else {
+          item.videoCodec = probed.videoCodec || item.videoCodec;
+          item.audioCodec = probed.audioCodec || item.audioCodec;
+          item.codec = probed.codec || item.codec;
+          item.resolution = probed.resolution || item.resolution;
+          item.durationSec = item.durationSec || probed.durationSec;
+          item.width = item.width || probed.width;
+          item.height = item.height || probed.height;
+          item.container = item.container || probed.container;
+          if (probed.bitDepth !== undefined) {
+            item.bitDepth = probed.bitDepth;
+          }
+          if (probed.audioTracks !== undefined) {
+            item.audioTracks = probed.audioTracks;
+          }
+        }
+        if (streamFileStat) {
+          item.sizeBytes = streamFileStat.size;
+          item.fileMtimeMs = Math.round(streamFileStat.mtimeMs);
         }
         try {
           catalog[itemIndex] = item;
