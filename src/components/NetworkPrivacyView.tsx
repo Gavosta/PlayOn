@@ -12,7 +12,6 @@ import {
 import {
   Activity,
   AppWindow,
-  Bug,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -45,10 +44,6 @@ const AdminDashboardPanel = lazy(async () => {
 const AnnouncementAdminPanel = lazy(async () => {
   const m = await import('./AnnouncementAdminPanel');
   return { default: m.AnnouncementAdminPanel };
-});
-const DiagnosticLogsPanel = lazy(async () => {
-  const m = await import('./DiagnosticLogsPanel');
-  return { default: m.DiagnosticLogsPanel };
 });
 const HostRemoteUpdateCard = lazy(async () => {
   const m = await import('./HostRemoteUpdateCard');
@@ -240,7 +235,6 @@ export function NetworkPrivacyView({
     | 'media'
     | 'apps'
     | 'network'
-    | 'diagnostics'
     | 'system-restart'
   >(() => {
     try {
@@ -255,7 +249,6 @@ export function NetworkPrivacyView({
         saved === 'media' ||
         saved === 'apps' ||
         saved === 'network' ||
-        saved === 'diagnostics' ||
         saved === 'system-restart'
       ) {
         return saved;
@@ -327,7 +320,6 @@ export function NetworkPrivacyView({
         | 'media'
         | 'apps'
         | 'network'
-        | 'diagnostics'
         | 'system-restart'
     ) => {
       startTransition(() => {
@@ -1244,26 +1236,6 @@ export function NetworkPrivacyView({
 
           <button
             type="button"
-            data-admin-tab="diagnostics"
-            onClick={() => selectHostTab('diagnostics')}
-            className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              hostTab === 'diagnostics'
-                ? 'text-[#F4F5F7] font-semibold'
-                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-            }`}
-          >
-            <Bug className="w-4 h-4 text-[#FB923C]" />
-            <span>Journaux</span>
-            {hostTab === 'diagnostics' && (
-              <span
-                aria-hidden="true"
-                className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
             data-admin-tab="system-restart"
             onClick={() => selectHostTab('system-restart')}
             className={`relative snap-start inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
@@ -1312,7 +1284,6 @@ export function NetworkPrivacyView({
         )}
 
         {hostTab === 'announcements' && <AnnouncementAdminPanel authToken={authToken} />}
-        {hostTab === 'diagnostics' && <DiagnosticLogsPanel authToken={authToken} />}
         {hostTab === 'system-restart' && (
           <SystemRestartPanel
             authToken={authToken}
