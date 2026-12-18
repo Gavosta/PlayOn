@@ -85,6 +85,7 @@ test('keeps series in Continue Watching on next episode when current episode is 
   assert.equal(items.length, 1);
   assert.equal(items[0].item.id, 'ep2');
   assert.equal(items[0].isUpNextEpisode, true);
+  assert.equal(items[0].progressPercent, 0);
   assert.equal(items[0].updatedAt, 10_000);
   assert.equal(items[0].item.posterUrl, '/covers/sev.jpg');
 });

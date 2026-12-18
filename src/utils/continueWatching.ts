@@ -222,23 +222,14 @@ export function buildContinueWatchingItems(
       continue;
     }
 
-    const nextSeasonNum = getSeasonNumber(nextSeasonAfter);
-    const seasonEpisodes = sortedEpisodes.filter((ep) => getSeasonNumber(ep) === nextSeasonNum);
-    const completedInSeason = seasonEpisodes.filter((ep) =>
-      isEpisodeCompleted(ep, progressMap)
-    ).length;
     const nextEntry = progressMap[nextSeasonAfter.id];
-    const progressPercent =
-      seasonEpisodes.length > 0 && completedInSeason > 0
-        ? Math.min(96, Math.max(6, Math.round((completedInSeason / seasonEpisodes.length) * 100)))
-        : 4;
 
     results.push({
       item: withSeriesArtworkFallback(nextSeasonAfter, sortedEpisodes, bucket.displaySeriesName),
       entry: nextEntry,
       updatedAt: latest.entry.updatedAt || 0,
       isUpNextEpisode: true,
-      progressPercent,
+      progressPercent: 0,
     });
   }
 

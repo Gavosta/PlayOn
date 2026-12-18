@@ -1224,11 +1224,13 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                         </span>
                       </div>
 
-                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/60">
-                        <div className="h-full w-full bg-white/20">
-                          <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
+                      {!isUpNextEpisode && pct > 0 && (
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/60">
+                          <div className="h-full w-full bg-white/20">
+                            <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </button>
 
                     {onToggleWatchlist && (
