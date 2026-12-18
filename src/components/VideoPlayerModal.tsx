@@ -14,7 +14,6 @@ import {
   Copy,
   Download,
   Film,
-  Languages,
   Lock,
   Maximize2,
   Minimize2,
@@ -60,7 +59,6 @@ import {
 } from '../utils/transcodePresets';
 import {
   buildAudioTrackMenuOptions,
-  formatAudioTrackButtonLabel,
   formatPlayerSubtitle,
   formatPlayerTime,
   formatSeasonEpisodeOnly,
@@ -775,8 +773,6 @@ export function VideoPlayerModal({
   const [offlineMessage, setOfflineMessage] = useState('');
 
   const [drawerTab, setDrawerTab] = useState<'none' | 'party' | 'quality'>('none');
-  const [audioMenuOpen, setAudioMenuOpen] = useState(false);
-  const audioMenuRef = useRef<HTMLDivElement | null>(null);
   const onSyncWatchPartyRef = useRef(onSyncWatchParty);
   onSyncWatchPartyRef.current = onSyncWatchParty;
   const partyStateRef = useRef(watchParty);
@@ -1074,11 +1070,11 @@ export function VideoPlayerModal({
 
   const scheduleAutoHide = useCallback(() => {
     clearHideTimer();
-    if (!isPlaying || drawerTab !== 'none' || audioMenuOpen) return;
+    if (!isPlaying || drawerTab !== 'none') return;
     hideTimerRef.current = window.setTimeout(() => {
       setControlsVisible(false);
     }, HIDE_CONTROLS_DELAY_MS);
-  }, [clearHideTimer, isPlaying, drawerTab, audioMenuOpen]);
+  }, [clearHideTimer, isPlaying, drawerTab]);
 
   const revealControls = useCallback(() => {
     const wasHidden = !controlsVisibleRef.current;
@@ -1098,26 +1094,14 @@ export function VideoPlayerModal({
   // Keep controls visible while paused or drawer open; auto-hide 10s after playback starts
   useEffect(() => {
     if (!media) return;
-    if (!isPlaying || drawerTab !== 'none' || audioMenuOpen) {
+    if (!isPlaying || drawerTab !== 'none') {
       clearHideTimer();
       setControlsVisible(true);
       return;
     }
     scheduleAutoHide();
     return () => clearHideTimer();
-  }, [media?.id, isPlaying, drawerTab, audioMenuOpen, clearHideTimer, scheduleAutoHide]);
-
-  useEffect(() => {
-    if (!audioMenuOpen) return;
-    const onPointerDown = (e: PointerEvent | MouseEvent) => {
-      const container = audioMenuRef.current;
-      if (container && e.target instanceof Node && !container.contains(e.target)) {
-        setAudioMenuOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [audioMenuOpen]);
+  }, [media?.id, isPlaying, drawerTab, clearHideTimer, scheduleAutoHide]);
 
   const revealControlsRef = useRef(revealControls);
   revealControlsRef.current = revealControls;
@@ -1977,7 +1961,6 @@ export function VideoPlayerModal({
     setAutoplayMutedNotice(false);
     setNeedsPlaybackGesture(false);
     setDrawerTab('none');
-    setAudioMenuOpen(false);
     setControlsVisible(true);
     const activeVideoEl =
       mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
@@ -2939,10 +2922,6 @@ export function VideoPlayerModal({
       const tag = document.activeElement?.tagName;
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (e.key === 'Escape') {
-        if (audioMenuOpen) {
-          setAudioMenuOpen(false);
-          return;
-        }
         handleClosePlayer();
       } else if (isTyping) {
         return;
@@ -2962,7 +2941,7 @@ export function VideoPlayerModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [media, isMiniMode, isFireTvApp, audioMenuOpen, handleClosePlayer, togglePlay, handleSkipBy, handleFullscreen]);
+  }, [media, isMiniMode, isFireTvApp, handleClosePlayer, togglePlay, handleSkipBy, handleFullscreen]);
 
   const triggerQualityFallback = useCallback(
     (kind: 'video' | 'audio', reasonLabel?: string, fromDecoderError = false) => {
@@ -4647,30 +4626,9 @@ export function VideoPlayerModal({
     () => (media?.audioTracks?.length ? media.audioTracks : probedAudioTracks),
     [media?.audioTracks, probedAudioTracks]
   );
-  const defaultAudioTrackIndex = useMemo(
-    () => getDefaultAudioTrackIndex(availableAudioTracks),
-    [availableAudioTracks]
-  );
   const audioTrackMenuOptions = useMemo(
     () => buildAudioTrackMenuOptions(availableAudioTracks),
     [availableAudioTracks]
-  );
-  const showTopAudioTrackSelector =
-    !offlineBlobUrl &&
-    !trailerMode &&
-    Boolean(media) &&
-    (media?.mediaKind !== 'audio'
-      ? availableAudioTracks.length >= 1
-      : availableAudioTracks.length > 1);
-  const activeAudioTrack = useMemo(
-    () =>
-      availableAudioTracks.find((t) => t.audioIndex === audioTrackIndex) ||
-      availableAudioTracks[0],
-    [availableAudioTracks, audioTrackIndex]
-  );
-  const activeAudioTrackLabel = useMemo(
-    () => formatAudioTrackButtonLabel(activeAudioTrack, availableAudioTracks),
-    [activeAudioTrack, availableAudioTracks]
   );
 
   const displayedTime = scrubTime !== null ? scrubTime : currentTime;
@@ -5600,7 +5558,6 @@ export function VideoPlayerModal({
                 <button
                   type="button"
                   onClick={() => {
-                    setAudioMenuOpen(false);
                     setDrawerTab((t) => (t === 'party' ? 'none' : 'party'));
                     setControlsVisible(true);
                   }}
@@ -5619,87 +5576,10 @@ export function VideoPlayerModal({
                 </button>
               )}
 
-              {showTopAudioTrackSelector && (
-                <div ref={audioMenuRef} className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDrawerTab('none');
-                      setAudioMenuOpen((v) => !v);
-                      setControlsVisible(true);
-                    }}
-                    aria-haspopup="menu"
-                    aria-expanded={audioMenuOpen}
-                    title="Piste audio"
-                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                      audioMenuOpen || audioTrackIndex !== defaultAudioTrackIndex
-                        ? 'playon-btn-primary'
-                        : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
-                    }`}
-                  >
-                    <Languages className="w-3.5 h-3.5" />
-                    <span>{activeAudioTrackLabel}</span>
-                  </button>
-
-                  {audioMenuOpen && (
-                    <div
-                      role="menu"
-                      aria-label="Sélection de la piste audio"
-                      className="absolute right-0 top-full mt-2 w-64 max-h-72 overflow-y-auto rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-2 z-40 space-y-1"
-                    >
-                      <p className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#9AA3B2]">
-                        Piste audio
-                      </p>
-                      {audioTrackMenuOptions.map((opt) => {
-                        const active =
-                          opt.available &&
-                          typeof opt.audioIndex === 'number' &&
-                          audioTrackIndex === opt.audioIndex;
-                        return (
-                          <button
-                            key={opt.key}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={active}
-                            disabled={!opt.available}
-                            aria-disabled={!opt.available}
-                            onClick={() => {
-                              if (!opt.available || typeof opt.audioIndex !== 'number') return;
-                              handleAudioConfigChange({ trackIndex: opt.audioIndex });
-                              setAudioMenuOpen(false);
-                            }}
-                            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left text-xs transition-colors ${
-                              !opt.available
-                                ? 'opacity-45 cursor-not-allowed text-[#9AA3B2]'
-                                : active
-                                  ? 'cursor-pointer playon-btn-primary font-semibold'
-                                  : 'cursor-pointer text-[#F4F5F7] hover:bg-white/10'
-                            }`}
-                          >
-                            <span className="min-w-0">
-                              <span className={`block truncate ${!opt.available ? 'line-through' : ''}`}>
-                                {opt.primary}
-                              </span>
-                              {opt.detail && (
-                                <span className="block text-[10px] opacity-75 truncate">
-                                  {opt.detail}
-                                </span>
-                              )}
-                            </span>
-                            {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
               {!offlineBlobUrl && !trailerMode && (
                 <button
                   type="button"
                   onClick={() => {
-                    setAudioMenuOpen(false);
                     setDrawerTab((t) => (t === 'quality' ? 'none' : 'quality'));
                     setControlsVisible(true);
                   }}
