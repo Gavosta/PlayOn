@@ -284,6 +284,7 @@ export function QuickCastModal({
         positionSec: typeof data.positionSec === 'number' ? data.positionSec : startPositionSec,
         durationSec: activeMedia.durationSec || 0,
         notice: nextNotice,
+        media: activeMedia,
       });
       onClose();
     } catch (err) {
@@ -417,8 +418,10 @@ export function QuickCastModal({
               </h2>
               <p className="text-xs text-[#9AA3B2] truncate">
                 {activeMedia
-                  ? `Média prêt : ${activeMedia.title}`
-                  : 'Sélectionnez une TV ou un écran PlayOn détecté'}
+                  ? activeMedia.seriesName
+                    ? `${activeMedia.seriesName}${formatSeriesEpisodeLabel(activeMedia) ? ` · ${formatSeriesEpisodeLabel(activeMedia)}` : ''} — ${activeMedia.title}`
+                    : activeMedia.title
+                  : 'Sélectionnez une TV DLNA disponible'}
               </p>
             </div>
           </div>
@@ -589,7 +592,99 @@ export function QuickCastModal({
             </button>
           )}
 
-          {/* Section 1: PlayOn TV Receivers */}
+          {/* Section 1: DLNA / LG webOS Network TVs */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                Téléviseurs disponibles (DLNA · LG webOS · Wi-Fi)
+              </p>
+              {loadingDlna && (
+                <span className="text-[11px] text-[#9AA3B2]">Scan réseau…</span>
+              )}
+            </div>
+
+            {dlnaDevices.length > 0 ? (
+              <div className="space-y-2">
+                {dlnaDevices.map((device) => {
+                  const isBusy = busyKey === `dlna:${device.id}`;
+                  return (
+                    <div
+                      key={device.id}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/[0.08]"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Monitor className="w-4 h-4 text-[#FB923C] shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#F4F5F7] truncate">
+                            {device.name}
+                          </p>
+                          <p className="text-xs text-[#9AA3B2] truncate">
+                            {device.protocol === 'lg-webos' ? 'LG webOS · ' : 'DLNA · '}
+                            {device.model ? `${device.model} · ` : ''}
+                            {device.host}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void handleCastToDlna(device)}
+                        className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                          activeMedia
+                            ? 'playon-btn-primary'
+                            : 'bg-[#171C28] border border-white/15 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
+                        }`}
+                      >
+                        {isBusy
+                          ? 'Envoi…'
+                          : activeMedia
+                            ? 'Diffuser (DLNA)'
+                            : 'Choisir un film'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              !loadingDlna && (
+                <p className="px-3.5 py-3 rounded-xl bg-[#090B10] border border-white/[0.06] text-xs text-[#9AA3B2]">
+                  Aucun téléviseur détecté automatiquement. Vérifiez qu’il est allumé sur le même Wi-Fi et que « LG Connect Apps » ou le partage multimédia DLNA est activé.
+                </p>
+              )
+            )}
+
+            <form onSubmit={handleProbeTvIp} className="flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={manualTvIp}
+                onChange={(e) => setManualTvIp(e.target.value)}
+                placeholder="TV introuvable ? Saisir son IP (ex. 192.168.1.45)"
+                aria-label="Adresse IP locale du téléviseur"
+                className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-[#090B10] border border-white/10 font-mono text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+              <button
+                type="submit"
+                disabled={probingIp || Boolean(busyKey)}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                {probingIp ? 'Test…' : 'Ajouter IP'}
+              </button>
+            </form>
+
+            {chromeCastAvailable && (
+              <button
+                type="button"
+                onClick={handleChromecast}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 cursor-pointer"
+              >
+                <Cast className="w-4 h-4 text-[#FB923C]" />
+                <span>Rechercher un appareil Chromecast</span>
+              </button>
+            )}
+          </div>
+
+          {/* Section 2: PlayOn TV Receivers */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
@@ -659,94 +754,6 @@ export function QuickCastModal({
                   Aucun écran en Mode TV ouvert sur PlayOn pour l’instant. Ouvrez PlayOn sur votre TV ou Fire TV Stick pour qu’il apparaisse ici automatiquement.
                 </p>
               )
-            )}
-          </div>
-
-          {/* Section 2: DLNA / LG webOS Network TVs */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
-                Téléviseurs réseau (DLNA · LG webOS · Wi-Fi)
-              </p>
-              {loadingDlna && (
-                <span className="text-[11px] text-[#9AA3B2]">Scan réseau…</span>
-              )}
-            </div>
-
-            {dlnaDevices.length > 0 ? (
-              <div className="space-y-2">
-                {dlnaDevices.map((device) => {
-                  const isBusy = busyKey === `dlna:${device.id}`;
-                  return (
-                    <div
-                      key={device.id}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/[0.08]"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <Monitor className="w-4 h-4 text-[#FB923C] shrink-0" />
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-[#F4F5F7] truncate">
-                            {device.name}
-                          </p>
-                          <p className="text-xs text-[#9AA3B2] truncate">
-                            {device.protocol === 'lg-webos' ? 'LG webOS · ' : 'DLNA · '}
-                            {device.model ? `${device.model} · ` : ''}
-                            {device.host}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={Boolean(busyKey)}
-                        onClick={() => void handleCastToDlna(device)}
-                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                      >
-                        {isBusy
-                          ? 'Envoi…'
-                          : activeMedia
-                            ? 'Envoyer sur TV'
-                            : 'Choisir un film'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              !loadingDlna && (
-                <p className="px-3.5 py-3 rounded-xl bg-[#090B10] border border-white/[0.06] text-xs text-[#9AA3B2]">
-                  Aucun téléviseur détecté automatiquement. Vérifiez qu’il est allumé sur le même Wi-Fi et que « LG Connect Apps » ou le partage multimédia DLNA est activé.
-                </p>
-              )
-            )}
-
-            <form onSubmit={handleProbeTvIp} className="flex items-center gap-2">
-              <input
-                type="text"
-                inputMode="decimal"
-                value={manualTvIp}
-                onChange={(e) => setManualTvIp(e.target.value)}
-                placeholder="TV introuvable ? Saisir son IP (ex. 192.168.1.45)"
-                aria-label="Adresse IP locale du téléviseur"
-                className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-[#090B10] border border-white/10 font-mono text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-              />
-              <button
-                type="submit"
-                disabled={probingIp || Boolean(busyKey)}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#171C28] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] whitespace-nowrap cursor-pointer disabled:opacity-50"
-              >
-                {probingIp ? 'Test…' : 'Ajouter IP'}
-              </button>
-            </form>
-
-            {chromeCastAvailable && (
-              <button
-                type="button"
-                onClick={handleChromecast}
-                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 cursor-pointer"
-              >
-                <Cast className="w-4 h-4 text-[#FB923C]" />
-                <span>Rechercher un appareil Chromecast</span>
-              </button>
             )}
           </div>
 

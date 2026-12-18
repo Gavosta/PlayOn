@@ -290,6 +290,33 @@ export function isPlaybackAtCredits(
   return ratio >= 0.92 || remaining <= 15;
 }
 
+export const DLNA_EPISODE_CREDITS_THRESHOLD_SEC = 360;
+export const DLNA_FILM_CREDITS_THRESHOLD_SEC = 900;
+
+export function isDlnaPlaybackAtCredits(
+  positionSec: number,
+  durationSec: number,
+  media?: Partial<CreditsMediaContext> | null
+): boolean {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return false;
+  if (!Number.isFinite(positionSec) || positionSec <= 0) return false;
+  const ratio = positionSec / durationSec;
+  const remaining = durationSec - positionSec;
+  if (isFilmCreditsTarget(media) && durationSec >= DLNA_FILM_CREDITS_THRESHOLD_SEC * 2) {
+    return (
+      (remaining <= DLNA_FILM_CREDITS_THRESHOLD_SEC && ratio >= 0.5) ||
+      remaining <= DLNA_EPISODE_CREDITS_THRESHOLD_SEC
+    );
+  }
+  if (durationSec >= DLNA_EPISODE_CREDITS_THRESHOLD_SEC * 2) {
+    return remaining <= DLNA_EPISODE_CREDITS_THRESHOLD_SEC;
+  }
+  if (durationSec >= 300) {
+    return (remaining <= DLNA_EPISODE_CREDITS_THRESHOLD_SEC && ratio >= 0.3) || ratio >= 0.92;
+  }
+  return ratio >= 0.92 || remaining <= 15;
+}
+
 export function isWatchEntryCompleted(
   entry?: WatchProgressEntry | null,
   fallbackDurationSec = 0,

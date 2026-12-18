@@ -582,6 +582,7 @@ export default function App() {
   const [activeCastCode, setActiveCastCode] = useState('');
   const [pairedSession, setPairedSession] = useState<CastSessionState | null>(null);
   const [quickCastOpen, setQuickCastOpen] = useState(false);
+  const [quickCastMedia, setQuickCastMedia] = useState<MediaItem | null>(null);
   const castSourceRef = useRef<EventSource | null>(null);
 
   const [watchParty, setWatchParty] = useState<WatchPartyState | null>(null);
@@ -3187,7 +3188,10 @@ export default function App() {
             {clientPermissions.canCastTv && (
               <button
                 type="button"
-                onClick={() => setQuickCastOpen(true)}
+                onClick={() => {
+                  setQuickCastMedia(activeDetailMedia || null);
+                  setQuickCastOpen(true);
+                }}
                 aria-label="Diffuser sur une TV ou un autre écran"
                 title={
                   pairedSession?.receiversCount
@@ -3388,7 +3392,12 @@ export default function App() {
                   followedContentKeys={followedContentKeys}
                   onToggleFollow={handleToggleContentFollow}
                   onOpenCast={
-                    clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
+                    clientPermissions.canCastTv
+                      ? (item) => {
+                          setQuickCastMedia(item || activeDetailMedia || null);
+                          setQuickCastOpen(true);
+                        }
+                      : undefined
                   }
                 />
               </Suspense>
@@ -4232,17 +4241,27 @@ export default function App() {
         <Suspense fallback={null}>
           <LazyQuickCastModal
             open={quickCastOpen}
-            onClose={() => setQuickCastOpen(false)}
+            onClose={() => {
+              setQuickCastOpen(false);
+              setQuickCastMedia(null);
+            }}
             authToken={authToken}
             pairedSession={pairedSession}
             activeCastCode={activeCastCode}
             catalog={catalog}
             network={network}
+            activeMedia={quickCastMedia}
             progressMap={effectiveDisableHistory ? undefined : progressMap}
             onJoinSession={joinCastSession}
             onDisconnectSession={disconnectCastSession}
             onSendCommand={(action, payload) =>
               sendCastCommandToCode(activeCastCode, action, payload)
+            }
+            onCastToCode={(code, media, positionSec) =>
+              sendCastCommandToCode(code, 'load', {
+                mediaId: media.id,
+                ...(positionSec && positionSec > 0 ? { positionSec } : {}),
+              })
             }
             onOpenCastView={() => {
               startTransition(() => {
@@ -4253,7 +4272,16 @@ export default function App() {
         </Suspense>
       )}
 
-      {clientPermissions.canCastTv && <DlnaPlayerOverlay authToken={authToken} />}
+      {clientPermissions.canCastTv && (
+        <DlnaPlayerOverlay
+          authToken={authToken}
+          catalog={catalog}
+          activeProfileId={activeProfileId}
+          accountId={authState.user?.id}
+          disableHistory={effectiveDisableHistory}
+          onProgressUpdated={handlePlayerProgressUpdated}
+        />
+      )}
     </div>
   );
   };

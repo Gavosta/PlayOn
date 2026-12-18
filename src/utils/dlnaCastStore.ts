@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { MediaItem } from '../types/media';
 
 export interface ActiveDlnaCastSession {
   deviceId: string;
@@ -13,6 +14,7 @@ export interface ActiveDlnaCastSession {
   durationSec: number;
   error?: string;
   notice?: string;
+  media?: Partial<MediaItem>;
 }
 
 export interface DlnaCastStoreState {

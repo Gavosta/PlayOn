@@ -5,18 +5,12 @@ import {
   Copy,
   Film,
   FolderOpen,
-  Pause,
   Play,
-  RefreshCw,
   Search,
-  Square,
   Tv,
   Users,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
-import { CastSeekBar } from './CastSeekBar';
 import {
   setDlnaPlayerExpanded,
   startDlnaCastSession,
@@ -37,7 +31,6 @@ import {
   getFastCoverUrl,
   isWatchEntryCompleted,
 } from '../utils/format';
-import { normalizeSearchText } from '../utils/search';
 import { getPlayOnServerOrigin, resolveAutoLocalServerUrl } from '../utils/clientVersion';
 import {
   buildPartyCatalogEntries,
@@ -96,26 +89,15 @@ export function CastView({
   network,
   authToken = null,
   progressMap,
-  pairedSession,
-  activeCastCode,
   watchParty,
   defaultUserName = 'Hôte',
-  onJoinSession,
-  onDisconnectSession,
-  onSendCommand,
   onCreateWatchParty,
   onJoinWatchParty,
   onLeaveWatchParty,
   onOpenMedia,
 }: CastViewProps) {
-  const [codeInput, setCodeInput] = useState(activeCastCode || '');
-  const [castMediaSearch, setCastMediaSearch] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   const [chromecastMsg, setChromecastMsg] = useState('');
   const [dlnaDevices, setDlnaDevices] = useState<DlnaDevice[]>([]);
-  const [playonScreens, setPlayonScreens] = useState<CastSessionState[]>([]);
-  const [screensLoading, setScreensLoading] = useState(false);
   const [selectedDlnaId, setSelectedDlnaId] = useState('');
   const [dlnaMediaSearch, setDlnaMediaSearch] = useState('');
   const [dlnaEntryKey, setDlnaEntryKey] = useState('');
@@ -148,9 +130,6 @@ export function CastView({
   const [partyCodeInput, setPartyCodeInput] = useState('');
   const [partyError, setPartyError] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
-
-  const autoTvBaseUrl = resolveAutoLocalServerUrl(network?.lanUrls, getPlayOnServerOrigin());
-  const tvUrl = `${autoTvBaseUrl || network?.lanUrls[0] || getPlayOnServerOrigin()}/?mode=tv`;
 
   // Group server video catalog into films + series folders (no music, no subfolder clutter)
   const catalogEntries = useMemo<PartyCatalogEntry[]>(
@@ -224,46 +203,6 @@ export function CastView({
     }
   };
 
-  useEffect(() => {
-    if (activeCastCode && !codeInput) {
-      setCodeInput(activeCastCode);
-    }
-  }, [activeCastCode, codeInput]);
-
-  const handleConnect = async () => {
-    const cleaned = codeInput.replace(/\D/g, '').slice(0, 6);
-    if (cleaned.length !== 6) {
-      setError('Saisissez le code à 6 chiffres affiché sur l’écran TV.');
-      return;
-    }
-    setCodeInput(cleaned);
-    setBusy(true);
-    setError('');
-    try {
-      await onJoinSession(cleaned);
-    } catch (err) {
-      setError(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Aucune session active trouvée pour ce code.'
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const runCastCommand = async (
-    action: 'load' | 'play' | 'pause' | 'seek' | 'volume' | 'mute' | 'stop',
-    payload?: { mediaId?: string; positionSec?: number; volume?: number; muted?: boolean }
-  ) => {
-    setError('');
-    try {
-      await onSendCommand(action, payload);
-    } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : 'Échec de la commande TV.');
-    }
-  };
-
   const handleGoogleCastDiscovery = () => {
     const win = window as unknown as {
       chrome?: { cast?: { requestSession?: (ok: () => void, err: () => void) => void } };
@@ -328,10 +267,6 @@ export function CastView({
       setPartyError(err instanceof Error ? err.message : 'Salon introuvable.');
     }
   };
-
-  const activeMedia = pairedSession?.mediaId
-    ? catalog.find((item) => item.id === pairedSession.mediaId) || null
-    : null;
 
   const currentPartyMedia = watchParty?.mediaId
     ? catalog.find((item) => item.id === watchParty.mediaId) || null
@@ -473,26 +408,6 @@ export function CastView({
     [authToken]
   );
 
-  const discoverPlayOnScreens = useCallback(async () => {
-    setScreensLoading(true);
-    try {
-      const response = await fetch('/api/cast/sessions', {
-        headers: authHeaders(),
-        credentials: 'include',
-        cache: 'no-store',
-      });
-      if (!response.ok) return;
-      const data = (await response.json().catch(() => ({}))) as {
-        sessions?: CastSessionState[];
-      };
-      setPlayonScreens(Array.isArray(data.sessions) ? data.sessions : []);
-    } catch {
-      // Ignore transient discovery failure
-    } finally {
-      setScreensLoading(false);
-    }
-  }, [authHeaders]);
-
   const discoverDlnaDevices = useCallback(async () => {
     setDlnaLoading(true);
     setDlnaError('');
@@ -583,9 +498,8 @@ export function CastView({
   );
 
   useEffect(() => {
-    void discoverPlayOnScreens();
     void discoverDlnaDevices();
-  }, [discoverDlnaDevices, discoverPlayOnScreens]);
+  }, [discoverDlnaDevices]);
 
   const sendDlnaCommand = useCallback(
     async (
@@ -671,6 +585,7 @@ export function CastView({
         positionSec: typeof data.positionSec === 'number' ? data.positionSec : startPositionSec,
         durationSec: media.durationSec || 0,
         notice,
+        media,
       });
 
       if (party) {
@@ -784,315 +699,8 @@ export function CastView({
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        {/* Left: Pair & Remote Control */}
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-6">
-          <div className="space-y-1">
-            <h2 className="text-lg font-semibold text-[#F4F5F7]">
-              Télécommande &amp; Jumelage Récepteur TV
-            </h2>
-            <p className="text-xs text-[#9AA3B2]">
-              Sélectionnez un écran détecté ou ouvrez <code className="font-mono text-[#F4F5F7]">{tvUrl}</code> sur votre Fire TV Stick / téléviseur.
-            </p>
-          </div>
-
-          <div className="space-y-2.5 p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#D1D5DB]">
-                Écrans PlayOn détectés ({playonScreens.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => void discoverPlayOnScreens()}
-                disabled={screensLoading}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${screensLoading ? 'animate-spin text-[#FB923C]' : ''}`} />
-                <span>Actualiser</span>
-              </button>
-            </div>
-            {playonScreens.length > 0 ? (
-              <div className="space-y-2">
-                {playonScreens.map((screen) => {
-                  const isPaired = pairedSession?.code === screen.code;
-                  return (
-                    <div
-                      key={screen.code}
-                      className={`flex items-center justify-between gap-3 px-3 py-2 rounded-xl border ${
-                        isPaired
-                          ? 'bg-[#22C55E]/10 border-[#22C55E]/40'
-                          : 'bg-[#11151E] border-white/[0.08]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Tv className="w-4 h-4 text-[#FB923C] shrink-0" />
-                        <div className="min-w-0">
-                          <p className="text-xs sm:text-sm font-medium text-[#F4F5F7] truncate">
-                            {screen.deviceName || 'Écran TV PlayOn'}
-                          </p>
-                          <p className="text-[11px] font-mono tabular-nums text-[#9AA3B2]">
-                            Code {screen.code}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busy || isPaired}
-                        onClick={() => {
-                          setCodeInput(screen.code);
-                          setBusy(true);
-                          setError('');
-                          void onJoinSession(screen.code)
-                            .catch((err) => {
-                              setError(
-                                err instanceof Error && err.message
-                                  ? err.message
-                                  : 'Aucune session active trouvée pour ce code.'
-                              );
-                            })
-                            .finally(() => setBusy(false));
-                        }}
-                        className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 cursor-pointer disabled:opacity-60 ${
-                          isPaired
-                            ? 'bg-[#22C55E]/20 text-[#86EFAC] border border-[#22C55E]/35'
-                            : 'playon-btn-primary'
-                        }`}
-                      >
-                        {isPaired ? 'Connecté' : 'Jumeler'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="text-xs text-[#9AA3B2]">
-                {screensLoading
-                  ? 'Recherche des écrans PlayOn en cours…'
-                  : 'Aucun écran en Mode TV ouvert actuellement.'}
-              </p>
-            )}
-          </div>
-
-          <form
-            className="flex flex-wrap items-center gap-2.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleConnect();
-            }}
-          >
-            <input
-              name="tv-pair-code"
-              type="text"
-              inputMode="numeric"
-              maxLength={12}
-              value={codeInput}
-              onChange={(e) => {
-                setCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6));
-                if (error) setError('');
-              }}
-              placeholder="Code à 6 chiffres"
-              aria-label="Code d'appairage TV à 6 chiffres"
-              className="flex-1 min-w-[160px] px-4 py-2.5 rounded-xl bg-[#090B10] border border-white/15 font-mono tabular-nums text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C] min-h-[44px]"
-            />
-            <button
-              type="submit"
-              disabled={busy}
-              className="px-5 py-2.5 rounded-xl playon-btn-primary text-xs sm:text-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 min-h-[44px]"
-            >
-              {busy ? 'Connexion...' : 'Connecter l’écran'}
-            </button>
-          </form>
-
-          {error && <p role="alert" className="text-xs text-[#EF4444]">{error}</p>}
-
-          {pairedSession ? (
-            <div className="pt-4 border-t border-white/[0.08] space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <p className="text-xs text-[#9AA3B2]">Session active</p>
-                  <p className="text-base font-mono font-semibold tabular-nums text-[#F4F5F7]">
-                    Code {pairedSession.code} · {pairedSession.receiversCount} écran(s) connecté(s)
-                  </p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs font-medium text-[#22C55E]">
-                    {pairedSession.receiversCount > 0 ? 'Connecté en direct' : 'En attente d’écran'}
-                  </span>
-                  {onDisconnectSession && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError('');
-                        onDisconnectSession();
-                      }}
-                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs text-[#9AA3B2] hover:text-[#F4F5F7] hover:border-white/25 cursor-pointer"
-                    >
-                      Déconnecter
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-medium text-[#F4F5F7] truncate">
-                    {activeMedia
-                      ? activeMedia.seriesName
-                        ? `${activeMedia.seriesName} · ${activeMedia.title}`
-                        : activeMedia.title
-                      : 'Aucun média en cours sur la TV'}
-                  </p>
-                  <span className="text-xs font-mono tabular-nums text-[#9AA3B2] shrink-0">
-                    {pairedSession.status === 'playing'
-                      ? `Lecture${pairedSession.positionSec > 0 ? ` · ${formatPlayerTime(pairedSession.positionSec)}` : ''}`
-                      : pairedSession.status === 'paused'
-                        ? `En pause${pairedSession.positionSec > 0 ? ` · ${formatPlayerTime(pairedSession.positionSec)}` : ''}`
-                        : 'Inactif'}
-                  </span>
-                </div>
-
-                {activeMedia && activeMedia.durationSec > 0 && (
-                  <CastSeekBar
-                    positionSec={pairedSession.positionSec ?? 0}
-                    durationSec={activeMedia.durationSec}
-                    ariaLabel="Barre de lecture sur l’écran TV"
-                    onSeek={(nextPos) => void runCastCommand('seek', { positionSec: nextPos })}
-                  />
-                )}
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void runCastCommand(pairedSession.status === 'playing' ? 'pause' : 'play')
-                    }
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer min-h-[40px]"
-                  >
-                    {pairedSession.status === 'playing' ? (
-                      <>
-                        <Pause className="w-3.5 h-3.5" />
-                        <span>Pause</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3.5 h-3.5" />
-                        <span>Lecture</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void runCastCommand('mute', { muted: !pairedSession.muted })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:bg-white/10 transition-colors cursor-pointer min-h-[40px]"
-                  >
-                    {pairedSession.muted ? (
-                      <VolumeX className="w-3.5 h-3.5" />
-                    ) : (
-                      <Volume2 className="w-3.5 h-3.5" />
-                    )}
-                    <span>{pairedSession.muted ? 'Son coupé' : 'Muet'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void runCastCommand('stop')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs text-[#EF4444] hover:bg-white/10 transition-colors cursor-pointer min-h-[40px]"
-                  >
-                    <Square className="w-3.5 h-3.5" />
-                    <span>Arrêter</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-[#9AA3B2]">
-                    Envoyer immédiatement un média sur la TV :
-                  </p>
-                </div>
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9AA3B2]" />
-                  <input
-                    type="text"
-                    value={castMediaSearch}
-                    onChange={(e) => setCastMediaSearch(e.target.value)}
-                    placeholder="Filtrer un film, une série ou une piste…"
-                    aria-label="Filtrer les médias à envoyer sur la TV"
-                    className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#090B10] py-2 pl-9 pr-9 text-xs sm:text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:border-[#FB923C] focus:outline-none"
-                  />
-                  {castMediaSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setCastMediaSearch('')}
-                      aria-label="Effacer le filtre"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-                <div className="max-h-64 overflow-y-auto playon-scroll divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl">
-                  {(() => {
-                    const tokens = normalizeSearchText(castMediaSearch).split(/\s+/).filter(Boolean);
-                    const filteredCastCatalog =
-                      tokens.length === 0
-                        ? catalog
-                        : catalog.filter((item) => {
-                            const hay = normalizeSearchText(
-                              `${item.title} ${item.seriesName || ''} ${item.category} ${item.artistName || ''}`
-                            );
-                            return tokens.every((tok) => hay.includes(tok));
-                          });
-                    if (filteredCastCatalog.length === 0) {
-                      return (
-                        <p className="px-3.5 py-4 text-center text-xs text-[#9AA3B2]">
-                          Aucun média trouvé.
-                        </p>
-                      );
-                    }
-                    return filteredCastCatalog.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#090B10]/70 hover:bg-[#171C28] transition-colors"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-[#F4F5F7] truncate">
-                            {item.seriesName ? `${item.seriesName} · ${item.title}` : item.title}
-                          </p>
-                          <p className="text-xs text-[#9AA3B2] truncate">
-                            {item.category} · {formatDuration(item.durationSec)}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const resumePos = getResumePositionSec(item);
-                            void runCastCommand('load', {
-                              mediaId: item.id,
-                              ...(resumePos > 0 ? { positionSec: resumePos } : {}),
-                            });
-                          }}
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          Lancer sur TV
-                        </button>
-                      </div>
-                    ));
-                  })()}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="pt-4 border-t border-white/[0.08] text-xs text-[#9AA3B2]">
-              Aucune TV jumelée pour le moment. Ouvrez le Récepteur TV pour obtenir un code.
-            </div>
-          )}
-        </div>
-
-        {/* Right: Watch Party + Fire TV Stick + Google Cast */}
-        <div className="space-y-6">
-          {/* Watch Together Card */}
-          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
+        {/* Left: Watch Together Card */}
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex items-center gap-2.5">
@@ -1483,8 +1091,10 @@ export function CastView({
               </form>
             </div>
             {partyError && <p className="text-xs text-[#EF4444]">{partyError}</p>}
-          </div>
+        </div>
 
+        {/* Right: Google Cast + DLNA TVs */}
+        <div className="space-y-6">
           <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2.5">
               <Cast className="w-5 h-5 text-[#FB923C]" />

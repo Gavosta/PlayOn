@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -8,7 +8,14 @@ import {
   Tv,
 } from 'lucide-react';
 import { CastSeekBar } from './CastSeekBar';
-import { formatPlayerTime } from '../utils/format';
+import type { MediaItem, WatchProgressEntry } from '../types/media';
+import {
+  formatPlayerTime,
+  getClientDeviceMeta,
+  getClientTabSyncId,
+  isDlnaPlaybackAtCredits,
+  saveWatchProgress,
+} from '../utils/format';
 import {
   clearDlnaCastSession,
   setDlnaPlayerExpanded,
@@ -18,11 +25,35 @@ import {
 
 interface DlnaPlayerOverlayProps {
   authToken?: string | null;
+  catalog?: MediaItem[];
+  activeProfileId?: string;
+  accountId?: string;
+  disableHistory?: boolean;
+  onProgressUpdated?: (entry: WatchProgressEntry, syncUi?: boolean) => void;
 }
 
-export function DlnaPlayerOverlay({ authToken = null }: DlnaPlayerOverlayProps) {
+export function DlnaPlayerOverlay({
+  authToken = null,
+  catalog = [],
+  activeProfileId = 'default',
+  accountId,
+  disableHistory = false,
+  onProgressUpdated,
+}: DlnaPlayerOverlayProps) {
   const { session, expanded } = useDlnaCastStore();
   const [commandBusy, setCommandBusy] = useState(false);
+
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
+  const onProgressUpdatedRef = useRef(onProgressUpdated);
+  onProgressUpdatedRef.current = onProgressUpdated;
+
+  const markedWatchedKeyRef = useRef('');
+  const lastSavedKeyRef = useRef('');
+  const lastSavedAtRef = useRef(0);
+  const lastSavedPosRef = useRef(-1);
 
   const authHeaders = useCallback(
     (json = false): Record<string, string> => ({
@@ -32,11 +63,90 @@ export function DlnaPlayerOverlay({ authToken = null }: DlnaPlayerOverlayProps) 
     [authToken]
   );
 
+  const syncDlnaProgress = useCallback(
+    (
+      posSec: number,
+      durSec: number,
+      forceSync: boolean,
+      watchedOverride?: boolean
+    ) => {
+      if (disableHistory) return;
+      const current = sessionRef.current;
+      if (!current || !current.mediaId) return;
+      const safePos = Math.max(0, Math.floor(posSec));
+      const mediaItem =
+        catalogRef.current.find((m) => m.id === current.mediaId) || current.media;
+      const safeDur = Math.max(
+        0,
+        Math.floor(durSec > 0 ? durSec : current.durationSec || mediaItem?.durationSec || 0)
+      );
+      if (safeDur <= 0) return;
+      if (safePos < 2 && watchedOverride !== true) return;
+
+      const sessionKey = `${current.deviceId}:${current.mediaId}`;
+      if (lastSavedKeyRef.current !== sessionKey) {
+        lastSavedKeyRef.current = sessionKey;
+        lastSavedAtRef.current = 0;
+        lastSavedPosRef.current = -1;
+      }
+
+      const now = Date.now();
+      if (
+        !forceSync &&
+        (now - lastSavedAtRef.current < 15000 ||
+          Math.abs(safePos - lastSavedPosRef.current) < 5)
+      ) {
+        return;
+      }
+      lastSavedAtRef.current = now;
+      lastSavedPosRef.current = safePos;
+
+      const entry = saveWatchProgress(
+        current.mediaId,
+        safePos,
+        false,
+        safeDur,
+        activeProfileId || 'default',
+        mediaItem,
+        accountId,
+        watchedOverride
+      );
+      if (!entry) return;
+      onProgressUpdatedRef.current?.(entry, forceSync || watchedOverride === true);
+
+      const tabId = getClientTabSyncId();
+      const deviceId = getClientDeviceMeta().deviceId;
+      fetch('/api/progress', {
+        method: 'POST',
+        headers: {
+          ...authHeaders(true),
+          'x-playon-tab-id': tabId,
+        },
+        credentials: 'include',
+        keepalive: true,
+        body: JSON.stringify({
+          profileId: activeProfileId || 'default',
+          mediaId: current.mediaId,
+          positionSec: safePos,
+          durationSec: safeDur,
+          clientUpdatedAt: entry.clientUpdatedAt || entry.updatedAt || now,
+          deviceId,
+          tabId,
+          ...(typeof entry.watched === 'boolean' ? { watched: entry.watched } : {}),
+          ...(watchedOverride === true ? { force: true } : {}),
+        }),
+      }).catch(() => {});
+    },
+    [accountId, activeProfileId, authHeaders, disableHistory]
+  );
+
   // Single global polling loop for the active DLNA session (never collides with CastView/QuickCastModal)
   useEffect(() => {
     if (!session || session.protocol === 'lg-webos') return;
     let active = true;
     const deviceId = session.deviceId;
+    const mediaId = session.mediaId;
+    const sessionKey = `${deviceId}:${mediaId}`;
     const poll = async () => {
       try {
         const res = await fetch(
@@ -54,24 +164,46 @@ export function DlnaPlayerOverlay({ authToken = null }: DlnaPlayerOverlayProps) 
           durationSec?: number;
         };
         if (!active) return;
+
+        const latest = sessionRef.current;
+        if (!latest || latest.deviceId !== deviceId || latest.mediaId !== mediaId) return;
+
+        const nextStatus =
+          data.status && data.status !== 'transitioning' ? data.status : latest.status;
+        const nextPos =
+          typeof data.positionSec === 'number' && data.positionSec >= 0
+            ? data.positionSec
+            : latest.positionSec;
+        const mediaItem =
+          catalogRef.current.find((m) => m.id === mediaId) || latest.media;
+        const nextDur =
+          typeof data.durationSec === 'number' && data.durationSec > 0
+            ? data.durationSec
+            : latest.durationSec > 0
+              ? latest.durationSec
+              : mediaItem?.durationSec || 0;
+
+        const reachedDlnaCredits = isDlnaPlaybackAtCredits(nextPos, nextDur, mediaItem);
+        const shouldMarkWatched =
+          reachedDlnaCredits && markedWatchedKeyRef.current !== sessionKey;
+
         updateDlnaCastSession((prev) => {
-          if (prev.deviceId !== deviceId) return prev;
+          if (prev.deviceId !== deviceId || prev.mediaId !== mediaId) return prev;
           return {
             ...prev,
-            status:
-              data.status && data.status !== 'transitioning'
-                ? data.status
-                : prev.status,
-            positionSec:
-              typeof data.positionSec === 'number' && data.positionSec >= 0
-                ? data.positionSec
-                : prev.positionSec,
-            durationSec:
-              typeof data.durationSec === 'number' && data.durationSec > 0
-                ? data.durationSec
-                : prev.durationSec,
+            status: nextStatus,
+            positionSec: nextPos,
+            durationSec: nextDur,
+            ...(shouldMarkWatched ? { notice: 'Marqué comme vu' } : {}),
           };
         });
+
+        if (shouldMarkWatched) {
+          markedWatchedKeyRef.current = sessionKey;
+          syncDlnaProgress(nextPos, nextDur, true, true);
+        } else if (nextStatus === 'playing' || nextStatus === 'paused') {
+          syncDlnaProgress(nextPos, nextDur, nextStatus === 'paused');
+        }
       } catch {
         // Ignore transient polling error; explicit user actions surface real errors
       }
@@ -82,7 +214,7 @@ export function DlnaPlayerOverlay({ authToken = null }: DlnaPlayerOverlayProps) 
       active = false;
       window.clearInterval(timer);
     };
-  }, [authHeaders, session?.deviceId, session?.protocol]);
+  }, [authHeaders, session?.deviceId, session?.mediaId, session?.protocol, syncDlnaProgress]);
 
   // Escape minimizes the popup instead of stopping playback on the TV
   useEffect(() => {
@@ -119,9 +251,49 @@ export function DlnaPlayerOverlay({ authToken = null }: DlnaPlayerOverlayProps) 
         if (!response.ok) {
           throw new Error(data.error || 'La commande envoyée au téléviseur a échoué.');
         }
+
+        const effectivePos =
+          typeof positionSec === 'number' ? Math.max(0, positionSec) : session.positionSec;
+        const mediaItem =
+          catalogRef.current.find((m) => m.id === session.mediaId) || session.media;
+        const effectiveDur = session.durationSec || mediaItem?.durationSec || 0;
+        const sessionKey = `${session.deviceId}:${session.mediaId}`;
+        const reachedDlnaCredits = isDlnaPlaybackAtCredits(
+          effectivePos,
+          effectiveDur,
+          mediaItem
+        );
+
         if (action === 'stop') {
+          if (session.protocol !== 'lg-webos' && effectivePos >= 2 && effectiveDur > 0) {
+            const markWatched =
+              reachedDlnaCredits && markedWatchedKeyRef.current !== sessionKey;
+            if (markWatched) markedWatchedKeyRef.current = sessionKey;
+            syncDlnaProgress(
+              effectivePos,
+              effectiveDur,
+              true,
+              markWatched ? true : undefined
+            );
+          }
           clearDlnaCastSession();
           return;
+        }
+        if (
+          session.protocol !== 'lg-webos' &&
+          (action === 'pause' || action === 'seek') &&
+          effectivePos >= 2 &&
+          effectiveDur > 0
+        ) {
+          const markWatched =
+            reachedDlnaCredits && markedWatchedKeyRef.current !== sessionKey;
+          if (markWatched) markedWatchedKeyRef.current = sessionKey;
+          syncDlnaProgress(
+            effectivePos,
+            effectiveDur,
+            true,
+            markWatched ? true : undefined
+          );
         }
         updateDlnaCastSession((prev) => ({
           ...prev,
@@ -131,9 +303,11 @@ export function DlnaPlayerOverlay({ authToken = null }: DlnaPlayerOverlayProps) 
               : action === 'play'
                 ? 'playing'
                 : prev.status,
-          positionSec:
-            typeof positionSec === 'number' ? Math.max(0, positionSec) : prev.positionSec,
-          notice: undefined,
+          positionSec: effectivePos,
+          notice:
+            reachedDlnaCredits && session.protocol !== 'lg-webos'
+              ? 'Marqué comme vu'
+              : undefined,
         }));
       } catch (err) {
         updateDlnaCastSession((prev) => ({
@@ -147,7 +321,7 @@ export function DlnaPlayerOverlay({ authToken = null }: DlnaPlayerOverlayProps) 
         setCommandBusy(false);
       }
     },
-    [authHeaders, session]
+    [authHeaders, session, syncDlnaProgress]
   );
 
   if (!session) return null;

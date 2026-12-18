@@ -64,7 +64,7 @@ interface MediaDetailViewProps {
   onEditMedia: (item: MediaItem) => void;
   collection?: MediaCollectionGroup | null;
   onOpenCollection?: (collectionId: string) => void;
-  onOpenCast?: () => void;
+  onOpenCast?: (item?: MediaItem) => void;
   onPrefetchMedia?: (mediaId: string) => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
@@ -571,7 +571,7 @@ export function MediaDetailView({
                 {canCastTv && onOpenCast && (
                   <button
                     type="button"
-                    onClick={onOpenCast}
+                    onClick={() => onOpenCast(primaryItem)}
                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 transition-colors cursor-pointer min-h-[44px]"
                   >
                     <Cast className="w-4 h-4 text-[#FB923C]" />

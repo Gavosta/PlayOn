@@ -6,7 +6,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Gamepad2,
   Laptop,
   Smartphone,
   Tv,
@@ -86,22 +85,6 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     icon: Tv,
   },
   {
-    target: 'xbox',
-    title: 'Xbox Series S / X',
-    badge: 'Console & Manette Xbox',
-    platformMeta: 'Xbox Series S / X · .msix (Dev Mode) ou Edge Xbox',
-    installerName: '/xbox.msix (PlayOn-Xbox-Series.msix)',
-    summary:
-      'Installez PlayOn style APK sur Xbox (.msix via Mode Développeur) ou lancez /?mode=tv sur Microsoft Edge Xbox avec manette Xbox complète.',
-    details: [
-      'Manette Xbox : D-pad / Stick gauche (navigation), A (ouvrir / pause), B (retour), X (Lecture/Pause), Y (Recherche), LB/RB (-15s/+15s), LT/RT (précédent/suivant)',
-      'Sideload .msix (style APK) : activez Xbox Dev Mode puis envoyez PlayOn-Xbox-Series.msix sur https://IP_XBOX:11443 (Portail Xbox)',
-      'Sans Mode Développeur : ouvrez simplement Microsoft Edge sur Xbox vers l’adresse /?mode=tv',
-    ],
-    commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Xbox-DevMode.ps1',
-    icon: Gamepad2,
-  },
-  {
     target: 'samsung-tv',
     title: 'Samsung Smart TV (Tizen)',
     badge: 'Smart TV Tizen',
@@ -124,7 +107,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showFirestickGuide, setShowFirestickGuide] = useState(false);
-  const [showXboxGuide, setShowXboxGuide] = useState(false);
   const [showSamsungGuide, setShowSamsungGuide] = useState(false);
 
   const windowOrigin = typeof window !== 'undefined' ? getPlayOnServerOrigin() : '';
@@ -142,8 +124,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const lanTvUrl = lanBaseUrl ? `${lanBaseUrl.replace(/\/$/, '')}/?mode=tv` : '';
   const httpsFirestickApkUrl = httpsBaseUrl ? `${httpsBaseUrl.replace(/\/$/, '')}/firestick.apk` : '';
   const lanFirestickApkUrl = lanBaseUrl ? `${lanBaseUrl.replace(/\/$/, '')}/firestick.apk` : '';
-  const httpsXboxMsixUrl = httpsBaseUrl ? `${httpsBaseUrl.replace(/\/$/, '')}/xbox.msix` : '';
-  const lanXboxMsixUrl = lanBaseUrl ? `${lanBaseUrl.replace(/\/$/, '')}/xbox.msix` : '';
 
   useEffect(() => {
     let active = true;
@@ -251,38 +231,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
       );
     }
 
-    if (spec.target === 'xbox') {
-      return (
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowXboxGuide(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Gamepad2 className="w-4 h-4" />
-            <span>Guide Xbox Series S/X</span>
-          </button>
-          <a
-            href="/xbox.msix"
-            download="PlayOn-Xbox-Series.msix"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
-            title="Télécharger l'application PlayOn Xbox (.msix) pour Xbox Dev Mode"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Télécharger .MSIX</span>
-          </a>
-          <a
-            href={buildLocalPackHref('xbox')}
-            download
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
-            title="Télécharger le pack Xbox (script Dev Portal + projet UWP pré-configuré)"
-          >
-            <span>Pack Xbox (.zip)</span>
-          </a>
-        </div>
-      );
-    }
-
     const releaseExtLabel = 'Release GitHub (.exe / .apk)';
 
     return (
@@ -333,7 +281,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             const rel = releaseMap[spec.target];
             const isTvTarget =
               spec.target === 'firestick' ||
-              spec.target === 'xbox' ||
               spec.target === 'samsung-tv';
 
             return (
@@ -387,31 +334,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
                           </button>
                         </div>
                       )}
-                      {spec.target === 'xbox' && (httpsXboxMsixUrl || lanXboxMsixUrl) && (
-                        <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-[#22C55E]/25 text-[11px]">
-                          <span className="text-[#86EFAC] truncate font-mono">
-                            {httpsXboxMsixUrl || lanXboxMsixUrl}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              copyText(
-                                'xbox-msix-url',
-                                httpsXboxMsixUrl || lanXboxMsixUrl
-                              )
-                            }
-                            className="inline-flex items-center gap-1 text-[#86EFAC] shrink-0 cursor-pointer"
-                          >
-                            {copiedKey === 'xbox-msix-url' ? (
-                              <Check className="w-3 h-3 text-[#22C55E]" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                            <span>{copiedKey === 'xbox-msix-url' ? 'Copié' : 'URL .MSIX'}</span>
-                          </button>
-                        </div>
-                      )}
-
                       <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-white/[0.06] text-[11px]">
                         <span className="text-[#9AA3B2] truncate font-mono">
                           {httpsTvUrl || 'HTTPS inactif (activez le tunnel dans Réseau)'}
@@ -785,171 +707,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             <button
               type="button"
               onClick={() => setShowFirestickGuide(false)}
-              className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
-            >
-              Compris
-            </button>
-          </div>
-        </div>
-      )}
-
-      {showXboxGuide && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Installer PlayOn sur Xbox Series S et Series X"
-        >
-          <div className="w-full max-w-lg bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto playon-scroll">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Gamepad2 className="w-5 h-5 text-[#22C55E]" />
-                <h3 className="text-base font-semibold text-[#F4F5F7]">
-                  Installer PlayOn sur Xbox Series S / X
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowXboxGuide(false)}
-                className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-                aria-label="Fermer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs sm:text-sm text-[#9AA3B2]">
-              <div className="p-3 rounded-xl bg-[#090B10] border border-[#22C55E]/25 space-y-2">
-                <p className="font-semibold text-[#86EFAC]">
-                  Option A — Application installable style APK (.MSIX via Mode Développeur)
-                </p>
-                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
-                  <li>
-                    Sur votre Xbox Series S / X, installez <strong className="text-[#F4F5F7]">Xbox Dev Mode</strong> depuis le Microsoft Store puis activez le mode développeur (portail <code className="font-mono text-[#F4F5F7]">https://IP_XBOX:11443</code>).
-                  </li>
-                  <li>
-                    Téléchargez l’application{' '}
-                    <a
-                      href="/xbox.msix"
-                      download="PlayOn-Xbox-Series.msix"
-                      className="text-[#86EFAC] underline font-medium"
-                    >
-                      PlayOn-Xbox-Series.msix
-                    </a>{' '}
-                    directement depuis votre compte PlayOn.
-                  </li>
-                  <li>
-                    Ouvrez <code className="font-mono text-[#F4F5F7]">https://IP_XBOX:11443</code> → <strong className="text-[#F4F5F7]">My games &amp; apps → Add</strong>, choisissez le fichier <code className="font-mono text-[#F4F5F7]">.msix</code> et cliquez sur <strong className="text-[#F4F5F7]">Start</strong> (ou exécutez <code className="font-mono text-[#F4F5F7]">Install-Xbox-DevMode.ps1</code> depuis le{' '}
-                    <a
-                      href={buildLocalPackHref('xbox')}
-                      download
-                      className="text-[#FB923C] underline font-medium"
-                    >
-                      Pack Xbox (.zip)
-                    </a>
-                    ).
-                  </li>
-                </ol>
-
-                {httpsXboxMsixUrl && (
-                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-[#22C55E]/25 text-xs">
-                    <span className="font-mono text-[#86EFAC] truncate">{httpsXboxMsixUrl}</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText('modal-xbox-msix-https', httpsXboxMsixUrl)}
-                      className="inline-flex items-center gap-1 text-[#86EFAC] shrink-0 cursor-pointer"
-                    >
-                      {copiedKey === 'modal-xbox-msix-https' ? (
-                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedKey === 'modal-xbox-msix-https' ? 'Copié' : 'Copier .MSIX'}</span>
-                    </button>
-                  </div>
-                )}
-
-                {lanXboxMsixUrl && (
-                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-white/10 text-xs">
-                    <span className="font-mono text-[#D1D5DB] truncate">{lanXboxMsixUrl}</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText('modal-xbox-msix-lan', lanXboxMsixUrl)}
-                      className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
-                    >
-                      {copiedKey === 'modal-xbox-msix-lan' ? (
-                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedKey === 'modal-xbox-msix-lan' ? 'Copié' : 'Copier Wi-Fi'}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-2">
-                <p className="font-semibold text-[#FDBA74]">
-                  Option B — Directement dans Microsoft Edge Xbox (sans Mode Développeur)
-                </p>
-                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
-                  <li>
-                    Ouvrez <strong className="text-[#F4F5F7]">Microsoft Edge</strong> sur votre Xbox Series S / X.
-                  </li>
-                  <li>
-                    Entrez l’adresse TV ci-dessous et passez en plein écran — votre manette Xbox fonctionne automatiquement :
-                  </li>
-                </ol>
-                {httpsTvUrl && (
-                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-white/10 text-xs">
-                    <span className="font-mono text-[#F4F5F7] truncate">{httpsTvUrl}</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText('modal-xbox-tv-https', httpsTvUrl)}
-                      className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
-                    >
-                      {copiedKey === 'modal-xbox-tv-https' ? (
-                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedKey === 'modal-xbox-tv-https' ? 'Copié' : 'Copier HTTPS'}</span>
-                    </button>
-                  </div>
-                )}
-                {lanTvUrl && (
-                  <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#11151E] border border-white/10 text-xs">
-                    <span className="font-mono text-[#F4F5F7] truncate">{lanTvUrl}</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText('modal-xbox-tv-lan', lanTvUrl)}
-                      className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
-                    >
-                      {copiedKey === 'modal-xbox-tv-lan' ? (
-                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedKey === 'modal-xbox-tv-lan' ? 'Copié' : 'Copier Wi-Fi'}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5">
-                <p className="font-semibold text-[#F4F5F7]">Contrôles Manette Xbox pris en charge</p>
-                <ul className="space-y-1 text-xs text-[#D1D5DB]">
-                  <li>· <strong className="text-[#F4F5F7]">D-pad / Stick gauche</strong> : navigation haut, bas, gauche, droite</li>
-                  <li>· <strong className="text-[#F4F5F7]">A</strong> : sélectionner / ouvrir · <strong className="text-[#F4F5F7]">B</strong> : retour / fermer le lecteur</li>
-                  <li>· <strong className="text-[#F4F5F7]">X / Menu</strong> : Lecture / Pause · <strong className="text-[#F4F5F7]">Y</strong> : recherche</li>
-                  <li>· <strong className="text-[#F4F5F7]">LB / RB</strong> : -15s / +15s · <strong className="text-[#F4F5F7]">LT / RT</strong> : épisode ou média précédent / suivant</li>
-                </ul>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowXboxGuide(false)}
               className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
             >
               Compris

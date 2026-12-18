@@ -284,6 +284,48 @@ test('normalizeExternalImageUrl and isSafeLocalCoverFallback guard against direc
   assert.equal(isSafeLocalCoverFallback('https://m.media-amazon.com/images/a.jpg'), false);
 });
 
+test('DLNA marks series watched at 6 minutes remaining and films at 15 minutes remaining', async () => {
+  const { isDlnaPlaybackAtCredits, isPlaybackAtCredits } = await import('./format');
+
+  const episodeCtx = {
+    category: 'Séries' as const,
+    mediaKind: 'video' as const,
+    seasonNumber: 1,
+    episodeNumber: 1,
+  };
+  const filmCtx = { category: 'Film' as const, mediaKind: 'video' as const };
+  const docCtx = { category: 'Documentaire' as const, mediaKind: 'video' as const };
+
+  // 22-minute series episode (1320s): false at 7 min left, true at 6 min left
+  assert.equal(isDlnaPlaybackAtCredits(900, 1320, episodeCtx), false);
+  assert.equal(isDlnaPlaybackAtCredits(959, 1320, episodeCtx), false);
+  assert.equal(isDlnaPlaybackAtCredits(960, 1320, episodeCtx), true);
+
+  // 45-minute series episode (2700s): false at 6m01s left, true at 6m00s left
+  assert.equal(isDlnaPlaybackAtCredits(2339, 2700, episodeCtx), false);
+  assert.equal(isDlnaPlaybackAtCredits(2340, 2700, episodeCtx), true);
+
+  // 1h40 film (6000s): false at 15m01s left, true at 15m00s left
+  assert.equal(isDlnaPlaybackAtCredits(5099, 6000, filmCtx), false);
+  assert.equal(isDlnaPlaybackAtCredits(5100, 6000, filmCtx), true);
+
+  // Standalone 50-minute documentary film (3000s): true at 15m00s left
+  assert.equal(isDlnaPlaybackAtCredits(2099, 3000, docCtx), false);
+  assert.equal(isDlnaPlaybackAtCredits(2100, 3000, docCtx), true);
+
+  // Short 30-minute film (1800s): ratio 0.5 at 15m00s left -> true
+  assert.equal(isDlnaPlaybackAtCredits(899, 1800, filmCtx), false);
+  assert.equal(isDlnaPlaybackAtCredits(900, 1800, filmCtx), true);
+
+  // Ultra-short clip (270s): does not falsely mark watched at 30s
+  assert.equal(isDlnaPlaybackAtCredits(30, 270, episodeCtx), false);
+  assert.equal(isDlnaPlaybackAtCredits(255, 270, episodeCtx), true);
+
+  // Non-DLNA thresholds remain unchanged (4 min series / 11 min film)
+  assert.equal(isPlaybackAtCredits(2340, 2700, episodeCtx), false);
+  assert.equal(isPlaybackAtCredits(5100, 6000, filmCtx), false);
+});
+
 test('episodes are marked watched at 4 minutes remaining and films at 11 minutes remaining', async () => {
   const { isPlaybackAtCredits, isWatchEntryCompleted } = await import('./format');
 
