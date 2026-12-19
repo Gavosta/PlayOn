@@ -7162,6 +7162,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -7201,6 +7202,7 @@ class TvMainActivity : Activity() {
     private var pendingUpdateUrl: String? = null
     private var pendingUpdateVersion: String = ""
     private var installReceiver: BroadcastReceiver? = null
+    private var lastBackExitMs = 0L
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -7439,10 +7441,28 @@ class TvMainActivity : Activity() {
                 view: WebView?,
                 detail: RenderProcessGoneDetail?
             ): Boolean {
+                cancelAutoRetry()
+                cancelBootWatchdog()
+                webViewReady = false
+                try {
+                    (view?.parent as? ViewGroup)?.removeView(view)
+                    view?.destroy()
+                } catch (_: Exception) {}
+                val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
+                val now = System.currentTimeMillis()
+                val lastCrash = prefs.getLong("last_renderer_crash_ms", 0L)
+                val crashLoop = lastCrash > 0L && (now - lastCrash) < 15_000L
+                prefs.edit().putLong("last_renderer_crash_ms", now).apply()
+                if (crashLoop) {
+                    runOnUiThread {
+                        showTvReconnectOverlay("Le moteur WebView a redemarre plusieurs fois (memoire insuffisante)")
+                    }
+                    return true
+                }
                 val target = activeTargetUrl
-                    ?: getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).getString("tv_url", null)?.let { appendCacheVersion(it) }
+                    ?: prefs.getString("tv_url", null)?.let { appendCacheVersion(it) }
                 if (!target.isNullOrBlank()) {
-                    runOnUiThread { loadTvUrl(target) }
+                    runOnUiThread { recreate() }
                     return true
                 }
                 return super.onRenderProcessGone(view, detail)
@@ -7841,6 +7861,10 @@ class TvMainActivity : Activity() {
                 val target = activeTargetUrl
                     ?: if (current.isNotBlank()) appendCacheVersion(current) else null
                 if (!target.isNullOrBlank()) {
+                    if (!webViewReady) {
+                        recreate()
+                        return@Runnable
+                    }
                     reconnectLayout.visibility = View.GONE
                     loadTvUrl(target)
                 }
@@ -8267,17 +8291,34 @@ class TvMainActivity : Activity() {
             webView.evaluateJavascript(
                 "(function(){try{return Boolean(window.__playonCloseActivePlayer && window.__playonCloseActivePlayer());}catch(e){return false;}})()"
             ) { result ->
-                if (result != "true") {
-                    if (webView.canGoBack()) {
-                        webView.goBack()
-                    } else {
+                if (result == "true") {
+                    lastBackExitMs = 0L
+                } else if (webView.canGoBack()) {
+                    lastBackExitMs = 0L
+                    webView.goBack()
+                } else {
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackExitMs < 2000L) {
                         finish()
+                    } else {
+                        lastBackExitMs = now
+                        Toast.makeText(
+                            this,
+                            "Appuyez encore sur Retour pour quitter",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             }
             return
         }
-        finish()
+        val now = System.currentTimeMillis()
+        if (now - lastBackExitMs < 2000L) {
+            finish()
+        } else {
+            lastBackExitMs = now
+            Toast.makeText(this, "Appuyez encore sur Retour pour quitter", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

@@ -4070,8 +4070,37 @@ function stopAutoTunnel(): TunnelStatus {
 interface CastSessionRecord {
   state: CastSessionState;
   subscribers: Set<Response>;
+  disconnectTimer?: NodeJS.Timeout;
+  expiryTimer?: NodeJS.Timeout;
 }
 const castSessions = new Map<string, CastSessionRecord>();
+const CAST_RECEIVER_DISCONNECT_RESET_MS = 10_000;
+const CAST_SESSION_EXPIRY_MS = 30 * 60_000;
+
+function clearCastSessionTimers(record: CastSessionRecord): void {
+  if (record.disconnectTimer) {
+    clearTimeout(record.disconnectTimer);
+    record.disconnectTimer = undefined;
+  }
+  if (record.expiryTimer) {
+    clearTimeout(record.expiryTimer);
+    record.expiryTimer = undefined;
+  }
+}
+
+function resetCastPlaybackState(record: CastSessionRecord): boolean {
+  const hadActiveMedia =
+    record.state.mediaId !== null ||
+    record.state.status !== 'idle' ||
+    record.state.positionSec !== 0;
+  record.state.mediaId = null;
+  record.state.status = 'idle';
+  record.state.positionSec = 0;
+  if (hadActiveMedia) {
+    record.state.updatedAt = Date.now();
+  }
+  return hadActiveMedia;
+}
 
 function generatePairingCode(): string {
   for (let i = 0; i < 10; i++) {
@@ -11553,6 +11582,13 @@ async function startServer() {
 
     if (requestedCode && castSessions.has(requestedCode)) {
       const existing = castSessions.get(requestedCode)!;
+      clearCastSessionTimers(existing);
+      if (existing.state.receiversCount === 0) {
+        const changed = resetCastPlaybackState(existing);
+        if (changed) {
+          broadcastCastState(existing);
+        }
+      }
       if (typeof req.body?.deviceName === 'string' && req.body.deviceName.trim()) {
         existing.state.deviceName = deviceMeta.deviceName;
       }
@@ -11640,7 +11676,15 @@ async function startServer() {
     res.flushHeaders();
 
     record.subscribers.add(res);
+    if (record.expiryTimer) {
+      clearTimeout(record.expiryTimer);
+      record.expiryTimer = undefined;
+    }
     if (isReceiver) {
+      if (record.disconnectTimer) {
+        clearTimeout(record.disconnectTimer);
+        record.disconnectTimer = undefined;
+      }
       record.state.receiversCount += 1;
       record.state.updatedAt = Date.now();
       broadcastCastState(record);
@@ -11659,6 +11703,25 @@ async function startServer() {
         record!.state.receiversCount = Math.max(0, record!.state.receiversCount - 1);
         record!.state.updatedAt = Date.now();
         broadcastCastState(record!);
+        if (record!.state.receiversCount === 0 && !record!.disconnectTimer) {
+          record!.disconnectTimer = setTimeout(() => {
+            record!.disconnectTimer = undefined;
+            if (record!.state.receiversCount === 0 && resetCastPlaybackState(record!)) {
+              broadcastCastState(record!);
+            }
+          }, CAST_RECEIVER_DISCONNECT_RESET_MS);
+          record!.disconnectTimer.unref?.();
+        }
+      }
+      if (record!.subscribers.size === 0 && !record!.expiryTimer) {
+        record!.expiryTimer = setTimeout(() => {
+          record!.expiryTimer = undefined;
+          if (record!.subscribers.size === 0 && castSessions.get(code) === record) {
+            clearCastSessionTimers(record!);
+            castSessions.delete(code);
+          }
+        }, CAST_SESSION_EXPIRY_MS);
+        record!.expiryTimer.unref?.();
       }
     });
   });
@@ -11721,12 +11784,24 @@ async function startServer() {
           : 0;
       record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else if (action === 'play') {
+      if (!record.state.mediaId) {
+        res.json(record.state);
+        return;
+      }
       record.state.status = 'playing';
       record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else if (action === 'pause') {
+      if (!record.state.mediaId) {
+        res.json(record.state);
+        return;
+      }
       record.state.status = 'paused';
       record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else if (action === 'seek' && typeof body.positionSec === 'number' && Number.isFinite(body.positionSec)) {
+      if (!record.state.mediaId) {
+        res.json(record.state);
+        return;
+      }
       record.state.positionSec = Math.max(0, body.positionSec);
       record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else if (action === 'volume' && typeof body.volume === 'number' && Number.isFinite(body.volume)) {

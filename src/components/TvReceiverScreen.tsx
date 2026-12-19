@@ -511,7 +511,10 @@ export function TvReceiverScreen({
   scrubTimeRef.current = scrubTime;
   const playbackOriginRef = useRef<'local' | 'cast' | null>(null);
   const lastAppliedCastSeqRef = useRef<number>(-1);
+  const lastLoadedCastSeqRef = useRef<number>(-1);
   const lastAppliedCastUpdatedAtRef = useRef<number>(0);
+  const sessionRef = useRef<CastSessionState | null>(null);
+  sessionRef.current = session;
   const pendingStartPosRef = useRef<number | null>(null);
   const pendingNativeSeekRef = useRef<number | null>(null);
   const hasMediaStartedRef = useRef<boolean>(false);
@@ -1123,15 +1126,21 @@ export function TvReceiverScreen({
             }
             if (next.status === 'idle' && !next.mediaId) {
               lastAppliedCastSeqRef.current = next.commandSeq;
+              lastLoadedCastSeqRef.current = next.commandSeq;
               playbackOriginRef.current = null;
               setLocalMedia(null);
               return;
             }
-            if (next.mediaId) {
+            if (next.mediaId && next.status !== 'idle') {
               const lookupPool =
                 castCatalogRef.current.length > 0 ? castCatalogRef.current : catalogRef.current;
               const found = lookupPool.find((item) => item.id === next.mediaId) || null;
-              if (found && localMediaIdRef.current !== found.id) {
+              if (
+                found &&
+                localMediaIdRef.current !== found.id &&
+                lastLoadedCastSeqRef.current !== next.commandSeq
+              ) {
+                lastLoadedCastSeqRef.current = next.commandSeq;
                 playbackOriginRef.current = 'cast';
                 pendingStartPosRef.current = next.positionSec > 0 ? next.positionSec : 0;
                 setLocalMedia(found);
@@ -1139,7 +1148,7 @@ export function TvReceiverScreen({
             }
             return;
           }
-          if (next.mediaId) {
+          if (next.mediaId && next.status !== 'idle') {
             const lookupPool =
               castCatalogRef.current.length > 0 ? castCatalogRef.current : catalogRef.current;
             const found = lookupPool.find((item) => item.id === next.mediaId) || null;
@@ -1198,6 +1207,7 @@ export function TvReceiverScreen({
         activeCode = created.code;
         saveCastCode(created.code);
         lastAppliedCastSeqRef.current = created.commandSeq ?? 0;
+        lastLoadedCastSeqRef.current = created.commandSeq ?? 0;
         setSession(created);
         connectSse(created.code);
       } catch {
@@ -1302,6 +1312,10 @@ export function TvReceiverScreen({
         return;
       }
       lastAppliedCastSeqRef.current = session.commandSeq!;
+      lastLoadedCastSeqRef.current = Math.max(
+        lastLoadedCastSeqRef.current,
+        session.commandSeq!
+      );
     } else {
       if (
         playbackOriginRef.current !== 'cast' ||
@@ -1357,6 +1371,7 @@ export function TvReceiverScreen({
         method: 'POST',
         headers,
         credentials: 'include',
+        ...(status === 'idle' ? { keepalive: true } : {}),
         body: JSON.stringify({
           code,
           action: 'sync',
@@ -1445,6 +1460,25 @@ export function TvReceiverScreen({
     flushedTvMediaIdRef.current = localMedia.id;
     if (pos >= 1 || ended) {
       syncTvProgress(localMedia, pos, dur, true, ended);
+    }
+    const activeCastSession = sessionRef.current;
+    if (activeCastSession && /^\d{6}$/.test(activeCastSession.code || '')) {
+      const seq = activeCastSession.commandSeq ?? 0;
+      lastAppliedCastSeqRef.current = Math.max(lastAppliedCastSeqRef.current, seq);
+      lastLoadedCastSeqRef.current = Math.max(lastLoadedCastSeqRef.current, seq);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const tok = authTokenRef.current;
+      if (tok) headers.Authorization = `Bearer ${tok}`;
+      fetch('/api/cast/command', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        keepalive: true,
+        body: JSON.stringify({
+          code: activeCastSession.code,
+          action: 'stop',
+        }),
+      }).catch(() => {});
     }
     const stopped = localMedia;
     setLocalMedia(null);
