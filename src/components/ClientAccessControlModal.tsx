@@ -7,15 +7,11 @@ import {
   Download,
   Eye,
   EyeOff,
-  Film,
   Folder,
   History,
   KeyRound,
-  Layers,
-  ListChecks,
   Music,
   Play,
-  Search,
   Shield,
   SlidersHorizontal,
   Trash2,
@@ -26,21 +22,14 @@ import {
 } from 'lucide-react';
 import type {
   ClientPermissions,
-  MediaCategory,
   MediaItem,
   PublicUser,
 } from '../types/media';
-import { formatHistoryTimestamp, getFastCoverUrl } from '../utils/format';
+import { formatHistoryTimestamp } from '../utils/format';
 
-const ALL_CATEGORIES: MediaCategory[] = [
-  'Film',
-  'Séries',
-  'Musique',
-  'Documentaire',
-  'Animation',
-  'Podcast',
-  'Personnel',
-];
+function getItemFolderLabel(item: MediaItem): string {
+  return item.sourceLabel || (item.originType === 'upload' ? 'Import manuel' : 'Dossier hôte');
+}
 
 const DEFAULT_CLIENT_PERMISSIONS: ClientPermissions = {
   canWatchMedia: true,
@@ -113,16 +102,8 @@ export function ClientAccessControlModal({
   const [limitMode, setLimitMode] = useState<'unlimited' | 'days'>('unlimited');
   const [daysInput, setDaysInput] = useState<string>('30');
 
-  const [restrictCategories, setRestrictCategories] = useState(false);
-  const [selectedCategories, setSelectedCategories] = useState<MediaCategory[]>(ALL_CATEGORIES);
-
-  const [restrictMedia, setRestrictMedia] = useState(false);
-  const [selectedMediaIds, setSelectedMediaIds] = useState<string[]>([]);
-  const [mediaSearch, setMediaSearch] = useState('');
-  const [mediaCatFilter, setMediaCatFilter] = useState<'Toutes' | MediaCategory>('Toutes');
-  const [mediaSourceFilter, setMediaSourceFilter] = useState<string>('Tous');
-  const ACCESS_LIST_PAGE_SIZE = 40;
-  const [visibleMediaLimit, setVisibleMediaLimit] = useState(ACCESS_LIST_PAGE_SIZE);
+  const [restrictContent, setRestrictContent] = useState(false);
+  const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<ClientPermissions>(DEFAULT_CLIENT_PERMISSIONS);
 
   const [newPassword, setNewPassword] = useState('');
@@ -150,26 +131,32 @@ export function ClientAccessControlModal({
       setDaysInput('30');
     }
 
-    if (Array.isArray(user.allowedCategories)) {
-      setRestrictCategories(true);
-      setSelectedCategories(user.allowedCategories);
-    } else {
-      setRestrictCategories(false);
-      setSelectedCategories(ALL_CATEGORIES);
-    }
+    const allFolders = Array.from(new Set(catalog.map(getItemFolderLabel))).sort((a, b) =>
+      a.localeCompare(b)
+    );
+    const hasMediaRestriction = Array.isArray(user.allowedMediaIds);
+    const hasCategoryRestriction = Array.isArray(user.allowedCategories);
 
-    if (Array.isArray(user.allowedMediaIds)) {
-      setRestrictMedia(true);
-      setSelectedMediaIds(user.allowedMediaIds);
+    if (hasMediaRestriction) {
+      const allowedSet = new Set(user.allowedMediaIds);
+      const matchedFolders = Array.from(
+        new Set(catalog.filter((item) => allowedSet.has(item.id)).map(getItemFolderLabel))
+      );
+      setRestrictContent(true);
+      setSelectedFolders(matchedFolders);
+    } else if (hasCategoryRestriction) {
+      const catSet = new Set(user.allowedCategories);
+      const matchedFolders = Array.from(
+        new Set(catalog.filter((item) => catSet.has(item.category)).map(getItemFolderLabel))
+      );
+      setRestrictContent(true);
+      setSelectedFolders(matchedFolders);
     } else {
-      setRestrictMedia(false);
-      setSelectedMediaIds([]);
+      setRestrictContent(false);
+      setSelectedFolders(allFolders);
     }
 
     setPermissions(resolvePermissionsState(user.permissions));
-    setMediaSearch('');
-    setMediaCatFilter('Toutes');
-    setMediaSourceFilter('Tous');
     setNewPassword('');
     setConfirmPassword('');
     setShowPass(false);
@@ -178,65 +165,24 @@ export function ClientAccessControlModal({
     setError('');
   }, [user]);
 
-  const sourceOptions = useMemo(() => {
-    const labels = new Set<string>();
+  const folderOptions = useMemo(() => {
+    const counts = new Map<string, number>();
     for (const item of catalog) {
-      labels.add(
-        item.sourceLabel || (item.originType === 'upload' ? 'Import manuel' : 'Dossier hôte')
-      );
+      const label = getItemFolderLabel(item);
+      counts.set(label, (counts.get(label) || 0) + 1);
     }
-    return Array.from(labels).sort((a, b) => a.localeCompare(b));
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([label, count]) => ({ label, count }));
   }, [catalog]);
-
-  const filteredCatalog = useMemo(() => {
-    const q = mediaSearch.trim().toLowerCase();
-    return catalog.filter((item) => {
-      if (restrictCategories && !selectedCategories.includes(item.category)) {
-        return false;
-      }
-      if (mediaCatFilter !== 'Toutes' && item.category !== mediaCatFilter) {
-        return false;
-      }
-      const itemSource =
-        item.sourceLabel || (item.originType === 'upload' ? 'Import manuel' : 'Dossier hôte');
-      if (mediaSourceFilter !== 'Tous' && itemSource !== mediaSourceFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        item.title.toLowerCase().includes(q) ||
-        (item.seriesName || '').toLowerCase().includes(q) ||
-        (item.artistName || '').toLowerCase().includes(q) ||
-        itemSource.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q)
-      );
-    });
-  }, [
-    catalog,
-    mediaSearch,
-    mediaCatFilter,
-    mediaSourceFilter,
-    restrictCategories,
-    selectedCategories,
-  ]);
-
-  useEffect(() => {
-    setVisibleMediaLimit(ACCESS_LIST_PAGE_SIZE);
-  }, [user, mediaSearch, mediaCatFilter, mediaSourceFilter, restrictCategories, selectedCategories]);
 
   if (!user) return null;
 
   const remaining = getRemainingAccessInfo(user);
 
-  const toggleCategory = (cat: MediaCategory) => {
-    setSelectedCategories((prev) =>
-      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-    );
-  };
-
-  const toggleMediaId = (id: string) => {
-    setSelectedMediaIds((prev) =>
-      prev.includes(id) ? prev.filter((m) => m !== id) : [...prev, id]
+  const toggleFolder = (label: string) => {
+    setSelectedFolders((prev) =>
+      prev.includes(label) ? prev.filter((f) => f !== label) : [...prev, label]
     );
   };
 
@@ -250,11 +196,14 @@ export function ClientAccessControlModal({
     setFeedback('');
     try {
       const parsedDays = Math.max(1, Math.min(3650, Math.round(Number(daysInput) || 1)));
+      const allowedFolderSet = new Set(selectedFolders);
       const payload: Record<string, unknown> = {
         status,
         accessDaysLimit: limitMode === 'unlimited' ? null : parsedDays,
-        allowedCategories: restrictCategories ? selectedCategories : null,
-        allowedMediaIds: restrictMedia ? selectedMediaIds : null,
+        allowedCategories: null,
+        allowedMediaIds: restrictContent
+          ? catalog.filter((item) => allowedFolderSet.has(getItemFolderLabel(item))).map((item) => item.id)
+          : null,
         permissions,
       };
 
@@ -588,20 +537,8 @@ export function ClientAccessControlModal({
               )}
             </div>
 
-            <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-[#9AA3B2] mr-1">Ajuster immédiatement :</span>
-              {[-7, -1, 1, 7, 30].map((delta) => (
-                <button
-                  key={delta}
-                  type="button"
-                  disabled={adjustingDays}
-                  onClick={() => handleAdjustDaysImmediate({ delta })}
-                  className="px-2.5 py-1 rounded-lg bg-[#11151E] border border-white/10 text-[11px] font-mono tabular-nums text-[#D1D5DB] hover:border-[#FB923C] hover:text-[#FDBA74] cursor-pointer disabled:opacity-50"
-                >
-                  {delta > 0 ? `+${delta} j` : `${delta} j`}
-                </button>
-              ))}
-              {user.accessExpiresAt && (
+            {user.accessExpiresAt && (
+              <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   disabled={adjustingDays}
@@ -610,300 +547,110 @@ export function ClientAccessControlModal({
                 >
                   Passer à Indéfini
                 </button>
-              )}
-            </div>
-          </section>
-
-          {/* 3. Accès à toutes les catégories : Oui / Non */}
-          <section className="p-4 rounded-xl bg-[#090B10] border border-white/[0.07] space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-[#FB923C]" />
-                  <span>Accès à toutes les catégories : {restrictCategories ? 'Non' : 'Oui'}</span>
-                </h3>
-                <p className="text-xs text-[#9AA3B2]">
-                  Choisissez « Oui » pour ouvrir toutes les catégories ou « Non » pour sélectionner précisément les catégories autorisées.
-                </p>
-              </div>
-              <div className="flex items-center gap-1 bg-[#11151E] p-1 rounded-lg border border-white/[0.06] shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setRestrictCategories(false)}
-                  className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    !restrictCategories
-                      ? 'playon-btn-primary'
-                      : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-                  }`}
-                >
-                  Oui (Toutes)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRestrictCategories(true)}
-                  className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    restrictCategories
-                      ? 'playon-btn-primary'
-                      : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-                  }`}
-                >
-                  Non (Restreindre)
-                </button>
-              </div>
-            </div>
-
-            {restrictCategories && (
-              <div className="space-y-2.5 pt-1">
-                <div className="flex flex-wrap gap-2">
-                  {ALL_CATEGORIES.map((cat) => {
-                    const checked = selectedCategories.includes(cat);
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => toggleCategory(cat)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
-                          checked
-                            ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
-                            : 'bg-[#11151E] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
-                        }`}
-                      >
-                        <span
-                          className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
-                            checked
-                              ? 'bg-[#FB923C] border-[#FB923C] text-[#090B10]'
-                              : 'border-white/25'
-                          }`}
-                        >
-                          {checked && <Check className="w-2.5 h-2.5" />}
-                        </span>
-                        <span>{cat}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategories(['Musique', 'Podcast'])}
-                    className="text-[#FDBA74] hover:underline cursor-pointer"
-                  >
-                    Audio uniquement (Musique &amp; Podcast)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategories(['Film', 'Séries', 'Animation'])}
-                    className="text-[#FDBA74] hover:underline cursor-pointer"
-                  >
-                    Vidéos (Films, Séries &amp; Animation)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategories(ALL_CATEGORIES)}
-                    className="text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-                  >
-                    Tout cocher
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategories([])}
-                    className="text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-                  >
-                    Tout décocher
-                  </button>
-                </div>
               </div>
             )}
           </section>
 
-          {/* 4. Sélection ce qu'il veut voir (Médias spécifiques) */}
+          {/* 3. Accès au contenu : Tout / Restreint (dossiers uniquement) */}
           <section className="p-4 rounded-xl bg-[#090B10] border border-white/[0.07] space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
-                  <ListChecks className="w-4 h-4 text-[#FB923C]" />
-                  <span>Sélection précise des médias (ce qu’il veut voir)</span>
+                  <Folder className="w-4 h-4 text-[#FB923C]" />
+                  <span>Accès au contenu : {restrictContent ? 'Restreint' : 'Tout'}</span>
                 </h3>
                 <p className="text-xs text-[#9AA3B2]">
-                  Choisissez exactement quels films, séries ou pistes audio ce client a le droit de voir.
+                  Choisissez « Tout » pour ouvrir tout le catalogue ou « Restreint » pour sélectionner uniquement les dossiers autorisés.
                 </p>
               </div>
               <div className="flex items-center gap-1 bg-[#11151E] p-1 rounded-lg border border-white/[0.06] shrink-0">
                 <button
                   type="button"
-                  onClick={() => setRestrictMedia(false)}
+                  onClick={() => setRestrictContent(false)}
                   className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    !restrictMedia
+                    !restrictContent
                       ? 'playon-btn-primary'
                       : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
                   }`}
                 >
-                  Tout le catalogue
+                  Tout
                 </button>
                 <button
                   type="button"
-                  onClick={() => setRestrictMedia(true)}
+                  onClick={() => setRestrictContent(true)}
                   className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    restrictMedia
+                    restrictContent
                       ? 'playon-btn-primary'
                       : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
                   }`}
                 >
-                  Sélection ({selectedMediaIds.length})
+                  Restreint ({selectedFolders.length})
                 </button>
               </div>
             </div>
 
-            {restrictMedia && (
-              <div className="space-y-3 pt-1">
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <div className="relative flex-1">
-                    <Search className="w-3.5 h-3.5 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      name="client-access-media-search"
-                      type="search"
-                      value={mediaSearch}
-                      onChange={(e) => setMediaSearch(e.target.value)}
-                      placeholder="Rechercher un titre, série, artiste ou dossier..."
-                      className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]"
-                    />
-                  </div>
-                  <select
-                    name="client-access-media-category"
-                    value={mediaCatFilter}
-                    onChange={(e) =>
-                      setMediaCatFilter(e.target.value as 'Toutes' | MediaCategory)
-                    }
-                    className="px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                  >
-                    <option value="Toutes">Toutes catégories</option>
-                    {ALL_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                  {sourceOptions.length > 1 && (
-                    <select
-                      name="client-access-media-source"
-                      value={mediaSourceFilter}
-                      onChange={(e) => setMediaSourceFilter(e.target.value)}
-                      className="px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                    >
-                      <option value="Tous">Tous dossiers</option>
-                      {sourceOptions.map((src) => (
-                        <option key={src} value={src}>
-                          {src}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between text-[11px] text-[#9AA3B2]">
-                  <span>
-                    {selectedMediaIds.length} média(s) autorisé(s) sur {catalog.length}
-                  </span>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedMediaIds((prev) =>
-                          Array.from(new Set([...prev, ...filteredCatalog.map((m) => m.id)]))
-                        )
-                      }
-                      className="text-[#FDBA74] hover:underline cursor-pointer"
-                    >
-                      Tout sélectionner ({filteredCatalog.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedMediaIds([])}
-                      className="hover:text-[#F4F5F7] cursor-pointer"
-                    >
-                      Tout vider
-                    </button>
-                  </div>
-                </div>
-
-                {catalog.length === 0 ? (
+            {restrictContent && (
+              <div className="space-y-2.5 pt-1">
+                {folderOptions.length === 0 ? (
                   <p className="text-xs text-[#6B7280] p-4 rounded-lg bg-[#11151E] border border-white/[0.06] text-center">
-                    Aucun média dans la bibliothèque pour le moment.
-                  </p>
-                ) : filteredCatalog.length === 0 ? (
-                  <p className="text-xs text-[#6B7280] p-4 rounded-lg bg-[#11151E] border border-white/[0.06] text-center">
-                    Aucun média ne correspond aux filtres / catégories autorisées.
+                    Aucun dossier disponible dans la bibliothèque pour le moment.
                   </p>
                 ) : (
-                  <div className="max-h-56 overflow-y-auto playon-scroll divide-y divide-white/[0.05] border border-white/[0.08] rounded-xl bg-[#11151E]">
-                    {filteredCatalog.slice(0, visibleMediaLimit).map((item) => {
-                      const checked = selectedMediaIds.includes(item.id);
-                      const srcLabel =
-                        item.sourceLabel ||
-                        (item.originType === 'upload' ? 'Import manuel' : 'Dossier hôte');
-                      return (
-                        <label
-                          key={item.id}
-                          className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-white/[0.03]"
-                        >
-                          <input
-                            name={`client-access-media-${item.id}`}
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleMediaId(item.id)}
-                            className="accent-[#FB923C] w-4 h-4 shrink-0"
-                          />
-                          <div className="w-8 h-10 rounded overflow-hidden bg-[#171C28] shrink-0 flex items-center justify-center">
-                            {item.posterUrl ? (
-                              <img
-                                src={getFastCoverUrl(item.posterUrl, 'thumb')}
-                                alt={item.title}
-                                width={32}
-                                height={40}
-                                loading="lazy"
-                                decoding="async"
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
-                            ) : item.mediaKind === 'audio' ? (
-                              <Music className="w-3.5 h-3.5 text-[#FB923C]" />
-                            ) : (
-                              <Film className="w-3.5 h-3.5 text-[#9AA3B2]" />
-                            )}
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="text-xs font-medium text-[#F4F5F7] truncate">
-                              {item.title}
-                            </p>
-                            <p className="text-[11px] text-[#9AA3B2] truncate flex items-center gap-1.5">
-                              <span>
-                                {item.category} · {item.year}
-                              </span>
-                              <span className="inline-flex items-center gap-1 text-[#6B7280]">
-                                <Folder className="w-2.5 h-2.5" />
-                                {srcLabel}
-                              </span>
-                            </p>
-                          </div>
-                        </label>
-                      );
-                    })}
-                    {filteredCatalog.length > visibleMediaLimit && (
-                      <div className="p-2.5 text-center">
+                  <>
+                    <div className="flex flex-wrap gap-2">
+                      {folderOptions.map(({ label, count }) => {
+                        const checked = selectedFolders.includes(label);
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => toggleFolder(label)}
+                            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                                : 'bg-[#11151E] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                            }`}
+                          >
+                            <span
+                              className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                                checked
+                                  ? 'bg-[#FB923C] border-[#FB923C] text-[#090B10]'
+                                  : 'border-white/25'
+                              }`}
+                            >
+                              {checked && <Check className="w-2.5 h-2.5" />}
+                            </span>
+                            <Folder className="w-3.5 h-3.5 shrink-0" />
+                            <span>{label}</span>
+                            <span className="text-[10px] font-mono tabular-nums opacity-75">
+                              ({count})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9AA3B2]">
+                      <span>
+                        {selectedFolders.length} dossier{selectedFolders.length > 1 ? 's' : ''} autorisé{selectedFolders.length > 1 ? 's' : ''} sur {folderOptions.length}
+                      </span>
+                      <div className="flex items-center gap-3">
                         <button
                           type="button"
-                          onClick={() =>
-                            setVisibleMediaLimit((prev) =>
-                              Math.min(filteredCatalog.length, prev + ACCESS_LIST_PAGE_SIZE)
-                            )
-                          }
-                          className="px-3.5 py-1.5 rounded-lg bg-[#090B10] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/60 cursor-pointer"
+                          onClick={() => setSelectedFolders(folderOptions.map((f) => f.label))}
+                          className="text-[#FDBA74] hover:underline cursor-pointer"
                         >
-                          Afficher plus ({filteredCatalog.length - visibleMediaLimit} restants)
+                          Tout cocher
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFolders([])}
+                          className="hover:text-[#F4F5F7] cursor-pointer"
+                        >
+                          Tout décocher
                         </button>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  </>
                 )}
               </div>
             )}

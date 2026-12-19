@@ -2831,6 +2831,7 @@ export default function App() {
                 tvPlayingMediaIdRef.current = mediaId;
               }}
               onToggleWatched={handleToggleWatched}
+              onToggleSeasonWatched={handleToggleSeasonWatched}
               onToggleWatchlist={handleToggleWatchlist}
               onToggleFavorite={handleToggleFavorite}
               onToggleFollow={handleToggleContentFollow}
@@ -3387,6 +3388,7 @@ export default function App() {
                   onRemoveFromVault={handleRemoveFromVault}
                   onEditMedia={(item) => setEditingMedia(item)}
                   onToggleWatched={handleToggleWatched}
+                  onToggleSeasonWatched={handleToggleSeasonWatched}
                   onToggleWatchlist={handleToggleWatchlist}
                   onToggleFavorite={handleToggleFavorite}
                   followedContentKeys={followedContentKeys}
@@ -4501,23 +4503,18 @@ export default function App() {
     }
   }, []);
 
-  const handleToggleWatched = useCallback(async (
-    item: MediaItem,
-    isSeriesGroup = false,
-    explicitWatched?: boolean
+  const applyWatchedBatch = useCallback(async (
+    targets: MediaItem[],
+    watched: boolean,
+    watchlistItemId?: string
   ) => {
-    const currentCatalog = catalogRef.current;
+    if (targets.length === 0) return;
     const currentProgress = progressMapRef.current;
     const profileId = activeProfileIdRef.current;
     const accountId = authUserIdRef.current;
     const token = authTokenRef.current;
     const tabId = getClientTabSyncId();
     const deviceId = getClientDeviceMeta().deviceId;
-    const targets = isSeriesGroup ? getSeriesEpisodesForItem(currentCatalog, item) : [item];
-    const currentlyWatched = isSeriesGroup
-      ? isSeriesItemWatched(currentCatalog, item, currentProgress)
-      : isWatchEntryCompleted(currentProgress[item.id], item.durationSec);
-    const watched = explicitWatched ?? !currentlyWatched;
     const updates: Record<string, WatchProgressEntry> = {};
 
     for (const target of targets) {
@@ -4536,8 +4533,8 @@ export default function App() {
     const nextProgressMap = { ...currentProgress, ...updates };
     setProgressMap(nextProgressMap);
 
-    if (watched) {
-      pruneCompletedFromWatchlist(item.id, nextProgressMap);
+    if (watched && watchlistItemId) {
+      pruneCompletedFromWatchlist(watchlistItemId, nextProgressMap);
     }
 
     if (effectiveDisableHistoryRef.current) return;
@@ -4592,6 +4589,29 @@ export default function App() {
       setProgressMap(merged);
     }
   }, [pruneCompletedFromWatchlist]);
+
+  const handleToggleWatched = useCallback(async (
+    item: MediaItem,
+    isSeriesGroup = false,
+    explicitWatched?: boolean
+  ) => {
+    const currentCatalog = catalogRef.current;
+    const currentProgress = progressMapRef.current;
+    const targets = isSeriesGroup ? getSeriesEpisodesForItem(currentCatalog, item) : [item];
+    const currentlyWatched = isSeriesGroup
+      ? isSeriesItemWatched(currentCatalog, item, currentProgress)
+      : isWatchEntryCompleted(currentProgress[item.id], item.durationSec);
+    const watched = explicitWatched ?? !currentlyWatched;
+    await applyWatchedBatch(targets, watched, item.id);
+  }, [applyWatchedBatch]);
+
+  const handleToggleSeasonWatched = useCallback(async (
+    seasonEpisodes: MediaItem[],
+    explicitWatched: boolean
+  ) => {
+    if (seasonEpisodes.length === 0) return;
+    await applyWatchedBatch(seasonEpisodes, explicitWatched, seasonEpisodes[0].id);
+  }, [applyWatchedBatch]);
 
   const handleToggleContentFollow = useCallback(async (item: MediaItem) => {
     const followKey = getContentFollowKey(item);

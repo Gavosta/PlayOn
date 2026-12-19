@@ -67,6 +67,7 @@ interface MediaDetailViewProps {
   onOpenCast?: (item?: MediaItem) => void;
   onPrefetchMedia?: (mediaId: string) => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
+  onToggleSeasonWatched?: (items: MediaItem[], explicitWatched: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   followedContentKeys?: Set<string>;
@@ -97,6 +98,7 @@ export function MediaDetailView({
   onOpenCast,
   onPrefetchMedia,
   onToggleWatched,
+  onToggleSeasonWatched,
   onToggleWatchlist,
   onToggleFavorite,
   followedContentKeys = new Set(),
@@ -833,6 +835,34 @@ export function MediaDetailView({
                   </button>
                 );
               })}
+              {onToggleSeasonWatched && seasonEpisodes.length > 0 && (() => {
+                const isSelectedSeasonWatched =
+                  !disableHistory &&
+                  seasonEpisodes.every((ep) =>
+                    isWatchEntryCompleted(
+                      progressMap[ep.id],
+                      ep.durationSec || (disableHistory ? 0 : progressMap[ep.id]?.durationSec || 0)
+                    )
+                  );
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onToggleSeasonWatched(seasonEpisodes, !isSelectedSeasonWatched)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer min-h-[40px] ${
+                      isSelectedSeasonWatched
+                        ? 'bg-[#22C55E]/15 border-[#22C55E]/50 text-[#22C55E] hover:bg-[#22C55E]/25'
+                        : 'bg-[#171C28] border-white/15 text-[#F4F5F7] hover:border-[#22C55E]/55'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>
+                      {isSelectedSeasonWatched
+                        ? `Saison ${selectedSeason} vue (retirer)`
+                        : `Marquer la saison ${selectedSeason} vue`}
+                    </span>
+                  </button>
+                );
+              })()}
             </div>
           </div>
 

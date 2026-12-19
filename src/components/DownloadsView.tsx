@@ -70,34 +70,18 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
   },
   {
     target: 'firestick',
-    title: 'Fire TV & Android TV',
+    title: 'Télévisions (Fire TV, Android TV & Samsung)',
     badge: 'Télévision',
-    platformMeta: 'Fire OS 6–8 · Android / Google TV · APK',
-    installerName: '/firestick.apk (PlayOn-FireStick-TV.apk)',
+    platformMeta: 'Fire OS 6–8 · Android / Google TV · Samsung Tizen (2018 – 2026)',
+    installerName: '/firestick.apk · PlayOn-Samsung-SmartTV-Tizen.zip',
     summary:
-      'Interface TV 10 pieds pilotable à la télécommande (D-pad, Play/Pause, Avance rapide) avec bannière Leanback.',
+      'Interface TV plein écran pilotable à la télécommande (/?mode=tv). APK pour Fire TV / Android TV, ou navigateur Internet / Pack Tizen pour Samsung Smart TV.',
     details: [
-      'Compatible Fire TV Stick Lite, 4K, 4K Max, Cube, Android TV et Google TV',
-      'Sans PC (Downloader) : débloquez Options développeur (7 clics sur À propos), autorisez Downloader puis entrez l’URL complète …/firestick.apk',
-      'Depuis Windows (Wi-Fi) : activez Débogage ADB sur la TV puis lancez Install-Firestick-Windows.ps1',
+      'Samsung Smart TV (Tizen) ne peut pas installer de fichier .apk : ouvrez l’URL HTTPS TV ou Wi-Fi TV dans le navigateur Internet de la TV, ou utilisez le Pack Tizen (.zip)',
+      'Fire TV / Android TV / Google TV : sans PC via Downloader (entrez l’URL complète …/firestick.apk après avoir activé les Options développeur)',
+      'Depuis Windows (Wi-Fi) : Install-Firestick-Windows.ps1 (ADB) pour Fire TV, ou Install-Samsung-TV.ps1 (Apps → 12345) pour Samsung Smart Hub (.wgt)',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Firestick-Windows.ps1',
-    icon: Tv,
-  },
-  {
-    target: 'samsung-tv',
-    title: 'Samsung Smart TV (Tizen)',
-    badge: 'Smart TV Tizen',
-    platformMeta: 'Samsung TV 2018 – 2026 (Tizen OS) · Mode TV & Tizen',
-    installerName: 'PlayOn-Samsung-SmartTV-Tizen.zip',
-    summary:
-      'Ouvrez PlayOn plein écran dans le navigateur Internet de votre TV Samsung (/?mode=tv) ou installez le raccourci Smart Hub Tizen.',
-    details: [
-      'Méthode rapide sans PC : ouvrez Internet sur la TV Samsung → saisissez l’URL HTTPS ou Wi-Fi TV → ajoutez aux Favoris',
-      'Méthode Smart Hub (.wgt) : téléchargez le Pack Tizen (.zip), activez Apps → 12345 sur la TV et lancez Install-Samsung-TV.ps1',
-      'Compatible code d’appairage TV à 6 chiffres, télécommande Samsung et DLNA',
-    ],
-    commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Samsung-TV.ps1',
     icon: Tv,
   },
 ];
@@ -166,39 +150,6 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   };
 
   const renderPrimaryAction = (spec: AppInstallSpec) => {
-    if (spec.target === 'samsung-tv') {
-      return (
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowSamsungGuide(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Tv className="w-4 h-4" />
-            <span>Guide Samsung TV</span>
-          </button>
-          <a
-            href={buildLocalPackHref('samsung-tv')}
-            download
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
-            title="Télécharger le pack Tizen Web App (config.xml, index.html, Install-Samsung-TV.ps1)"
-          >
-            <Download className="w-4 h-4" />
-            <span>Pack Tizen (.zip)</span>
-          </a>
-          <a
-            href="/?mode=tv"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>Mode TV</span>
-          </a>
-        </div>
-      );
-    }
-
     if (spec.target === 'firestick') {
       return (
         <div className="flex flex-wrap items-center gap-2">
@@ -210,14 +161,40 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             <Tv className="w-4 h-4" />
             <span>Guide APK Fire Stick</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setShowSamsungGuide(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Tv className="w-3.5 h-3.5" />
+            <span>Guide Samsung TV</span>
+          </button>
           <a
             href="/firestick.apk"
             download="PlayOn-FireStick-TV.apk"
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
-            title="Télécharger directement l'APK PlayOn Fire TV depuis ce serveur"
+            title="Télécharger directement l'APK PlayOn Fire TV depuis ce serveur (Android / Fire TV uniquement)"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Télécharger APK</span>
+          </a>
+          <a
+            href={buildLocalPackHref('samsung-tv')}
+            download
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
+            title="Télécharger le pack Tizen Web App (config.xml, index.html, Install-Samsung-TV.ps1)"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Pack Tizen (.zip)</span>
+          </a>
+          <a
+            href="/?mode=tv"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Mode TV</span>
           </a>
           <a
             href={buildLocalPackHref(spec.target)}
@@ -304,13 +281,19 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
 
                   <p className="text-xs text-[#9AA3B2] leading-relaxed">{spec.summary}</p>
 
+                  {isTvTarget && (
+                    <p className="p-2.5 rounded-lg bg-[#FB923C]/10 border border-[#FB923C]/25 text-[11px] text-[#FDBA74] leading-relaxed">
+                      Samsung Smart TV (Tizen) ne peut pas installer de fichier <code className="font-mono text-[#F4F5F7]">.apk</code> : utilisez les liens TV dans le navigateur ou le Pack Tizen (.zip).
+                    </p>
+                  )}
+
                   <p className="text-[11px] font-mono text-[#D1D5DB] truncate">
                     {spec.installerName}
                   </p>
 
                   {isTvTarget && (
                     <div className="space-y-1.5">
-                      {spec.target === 'firestick' && (httpsFirestickApkUrl || lanFirestickApkUrl) && (
+                      {(httpsFirestickApkUrl || lanFirestickApkUrl) && (
                         <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-[#FB923C]/25 text-[11px]">
                           <span className="text-[#FDBA74] truncate font-mono">
                             {httpsFirestickApkUrl || lanFirestickApkUrl}
@@ -446,6 +429,9 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             </div>
 
             <div className="space-y-3 text-xs sm:text-sm text-[#9AA3B2]">
+              <div className="p-2.5 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 text-[11px] text-[#FCA5A5] leading-relaxed">
+                Les téléviseurs Samsung (Tizen OS) ne peuvent pas installer de fichier <code className="font-mono text-[#F4F5F7]">.apk</code>. Utilisez le navigateur Internet de la TV ou le Pack Tizen (.zip) ci-dessous.
+              </div>
               <div className="p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-2">
                 <p className="font-semibold text-[#FDBA74]">
                   Option A — Navigateur Internet Samsung (Recommandé, sans PC)

@@ -285,6 +285,7 @@ interface TvReceiverScreenProps {
   onProgressUpdated?: (entry: WatchProgressEntry, syncUi?: boolean) => void;
   onPlayingMediaChange?: (mediaId: string | null) => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
+  onToggleSeasonWatched?: (items: MediaItem[], explicitWatched: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFollow?: (item: MediaItem) => void;
@@ -330,6 +331,7 @@ export function TvReceiverScreen({
   onProgressUpdated,
   onPlayingMediaChange,
   onToggleWatched,
+  onToggleSeasonWatched,
   onToggleWatchlist,
   onToggleFavorite,
   onToggleFollow,
@@ -3642,6 +3644,33 @@ export function TvReceiverScreen({
                     Saison {sNum}
                   </button>
                 ))}
+                {onToggleSeasonWatched && tvDetailSeasonEpisodes.length > 0 && (() => {
+                  const isCurrentSeasonWatched =
+                    !disableHistory &&
+                    tvDetailSeasonEpisodes.every((ep) =>
+                      isWatchEntryCompleted(progressMap[ep.id], ep.durationSec)
+                    );
+                  return (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onToggleSeasonWatched(tvDetailSeasonEpisodes, !isCurrentSeasonWatched)
+                      }
+                      className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl border text-sm font-semibold transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                        isCurrentSeasonWatched
+                          ? 'bg-[#22C55E]/15 border-[#22C55E]/50 text-[#22C55E] hover:bg-[#22C55E]/25'
+                          : 'bg-[#11151E] border-white/15 text-[#F4F5F7] hover:border-[#22C55E]/55'
+                      }`}
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>
+                        {isCurrentSeasonWatched
+                          ? `Saison ${currentSeason} vue (retirer)`
+                          : `Marquer la saison ${currentSeason} vue`}
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
