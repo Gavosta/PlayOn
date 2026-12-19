@@ -5327,7 +5327,6 @@ zipStorePath=wrapper/dists
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
@@ -5797,10 +5796,18 @@ class MainActivity : Activity() {
         updateExecutor.execute {
             try {
                 val (serverVersion, update) = updater.checkCompatibleUpdate(url)
+                val installed = if (update != null) {
+                    try {
+                        updater.install(update)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                } else {
+                    false
+                }
                 runOnUiThread {
-                    if (update != null) {
-                        showWebBundleUpdateDialog(url, serverVersion, update)
-                    } else if (updater.isCompatible(serverVersion)) {
+                    if (installed || updater.isCompatible(serverVersion)) {
                         loadLocalWebBundle(url)
                     } else {
                         loadRemoteWebUi(url)
@@ -5810,49 +5817,6 @@ class MainActivity : Activity() {
                 runOnUiThread { loadRemoteWebUi(url) }
             }
         }
-    }
-
-    private fun showWebBundleUpdateDialog(
-        serverUrl: String,
-        serverVersion: String,
-        update: PlayOnWebBundleUpdate
-    ) {
-        val updater = webBundleUpdater ?: run {
-            loadRemoteWebUi(serverUrl)
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Mise à jour PlayOn disponible")
-            .setMessage(
-                "Mettre à jour l’interface vers " + update.version +
-                    " ?\\n\\n" + update.notes.take(700)
-            )
-            .setNegativeButton("Plus tard") { _, _ ->
-                if (updater.isCompatible(serverVersion)) loadLocalWebBundle(serverUrl)
-                else loadRemoteWebUi(serverUrl)
-            }
-            .setPositiveButton("Mettre à jour") { _, _ ->
-                updateExecutor.execute {
-                    try {
-                        updater.install(update)
-                        runOnUiThread {
-                            Toast.makeText(this, "Interface PlayOn mise à jour.", Toast.LENGTH_SHORT).show()
-                            loadLocalWebBundle(serverUrl)
-                        }
-                    } catch (error: Exception) {
-                        runOnUiThread {
-                            Toast.makeText(
-                                this,
-                                error.message ?: "Échec de la mise à jour OTA PlayOn.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            if (updater.isCompatible(serverVersion)) loadLocalWebBundle(serverUrl)
-                            else loadRemoteWebUi(serverUrl)
-                        }
-                    }
-                }
-            }
-            .show()
     }
 
     private fun loadLocalWebBundle(serverUrl: String) {
