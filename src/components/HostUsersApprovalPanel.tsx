@@ -158,6 +158,7 @@ export function HostUsersApprovalPanel({
   const [controllingUser, setControllingUser] = useState<PublicUser | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [inlineSavingUserId, setInlineSavingUserId] = useState<string | null>(null);
+  const [customDaysByUserId, setCustomDaysByUserId] = useState<Record<string, string>>({});
 
   // In-memory session credential helper (never persisted in plaintext)
   const [sessionCredentials, setSessionCredentials] = useState<Record<string, string>>({});
@@ -1824,24 +1825,64 @@ export function HostUsersApprovalPanel({
                             Indéfini
                           </button>
 
-                          {user.role !== 'admin' &&
-                            [-1, 7, 30, 90].map((delta) => (
-                              <button
-                                key={delta}
-                                type="button"
-                                disabled={inlineSavingUserId === user.id}
-                                onClick={() =>
-                                  void handleQuickPatchUser(
-                                    user,
-                                    { adjustDaysDelta: delta },
-                                    `Durée ajustée (${delta > 0 ? `+${delta}` : delta} j) pour @${user.username}.`
-                                  )
-                                }
-                                className="px-2 py-1 rounded-md bg-[#FB923C]/10 border border-[#FB923C]/45 text-[11px] font-mono text-[#FDBA74] hover:bg-[#FB923C]/20 cursor-pointer disabled:opacity-50"
-                              >
-                                {delta > 0 ? `+${delta} j` : `${delta} j`}
-                              </button>
-                            ))}
+                          {user.role !== 'admin' && (() => {
+                            const draftDays =
+                              customDaysByUserId[user.id] ??
+                              (user.accessDaysLimit ? String(user.accessDaysLimit) : '');
+                            const applyCustomDays = () => {
+                              const parsed = Math.max(
+                                1,
+                                Math.min(3650, Math.round(Number(draftDays) || 0))
+                              );
+                              if (!Number.isFinite(Number(draftDays)) || Number(draftDays) < 1) {
+                                return;
+                              }
+                              void handleQuickPatchUser(
+                                user,
+                                { accessDaysLimit: parsed },
+                                `Durée définie à ${parsed} jour${parsed > 1 ? 's' : ''} pour @${user.username}.`
+                              );
+                            };
+                            return (
+                              <div className="inline-flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={3650}
+                                  inputMode="numeric"
+                                  value={draftDays}
+                                  disabled={inlineSavingUserId === user.id}
+                                  onChange={(e) =>
+                                    setCustomDaysByUserId((prev) => ({
+                                      ...prev,
+                                      [user.id]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      applyCustomDays();
+                                    }
+                                  }}
+                                  placeholder="Jours"
+                                  aria-label={`Nombre de jours d’accès pour @${user.username}`}
+                                  className="w-20 px-2 py-1 rounded-md bg-[#0D1119] border border-white/15 focus:border-[#FB923C] focus:outline-none text-[11px] font-mono tabular-nums text-[#F4F5F7] placeholder:text-[#6B7280] disabled:opacity-50"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={
+                                    inlineSavingUserId === user.id ||
+                                    !draftDays.trim() ||
+                                    Number(draftDays) < 1
+                                  }
+                                  onClick={applyCustomDays}
+                                  className="px-2.5 py-1 rounded-md bg-[#FB923C]/10 border border-[#FB923C]/45 text-[11px] font-medium text-[#FDBA74] hover:bg-[#FB923C]/20 cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                                >
+                                  Appliquer
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         <p className="pt-1 flex items-center gap-1.5 text-[11px] text-[#9AA3B2]">
