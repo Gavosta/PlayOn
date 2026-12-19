@@ -420,6 +420,7 @@ export function CastView({
       });
       const data = (await response.json().catch(() => ({}))) as {
         devices?: DlnaDevice[];
+        isRemoteClient?: boolean;
         error?: string;
       };
       if (!response.ok) throw new Error(data.error || 'La recherche des téléviseurs a échoué.');
@@ -430,7 +431,9 @@ export function CastView({
       );
       if (devices.length === 0) {
         setDlnaMessage(
-          'Aucun téléviseur détecté. Vérifiez que PlayOn et le téléviseur sont sur le même Wi-Fi et que « LG Connect Apps » ou le partage DLNA est activé.'
+          data.isRemoteClient
+            ? 'Connexion à distance détectée : la diffusion DLNA / LG webOS directe ne détecte que les TV sur le même Wi-Fi que le serveur PlayOn. Sur cette TV, ouvrez PlayOn (ou Fire TV Stick) avec le code à 6 chiffres.'
+            : 'Aucun téléviseur détecté. Vérifiez que PlayOn et le téléviseur sont sur le même Wi-Fi et que « LG Connect Apps » ou le partage DLNA est activé.'
         );
       } else {
         setDlnaMessage(`${devices.length} téléviseur(s) compatible(s) détecté(s).`);
@@ -464,13 +467,15 @@ export function CastView({
         });
         const data = (await response.json().catch(() => ({}))) as {
           devices?: DlnaDevice[];
+          diagnosticMessage?: string;
           error?: string;
         };
         if (!response.ok) throw new Error(data.error || 'Aucun téléviseur détecté à cette IP.');
         const found = Array.isArray(data.devices) ? data.devices : [];
         if (found.length === 0) {
           setDlnaMessage(
-            `Aucun service DLNA ou LG webOS actif sur ${cleaned}. Vérifiez que le téléviseur est allumé et que « LG Connect Apps » est activé.`
+            data.diagnosticMessage ||
+              `Aucun service DLNA ou LG webOS actif sur ${cleaned}. Vérifiez que le téléviseur est allumé et que « LG Connect Apps » est activé.`
           );
           return;
         }

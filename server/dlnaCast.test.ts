@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DlnaSoapError,
+  buildDlnaProbeDiagnostic,
   castToDlnaRenderer,
   getPrivateIpv4Interfaces,
+  isRemoteClientIp,
   normalizeDlnaServerUrl,
   parseUpnpDeviceDescription,
   parseUpnpTime,
@@ -148,4 +150,52 @@ test('parseUpnpTime parses HH:MM:SS and fractional UPnP timestamps safely', () =
   const err = new DlnaSoapError('Le téléviseur a refusé la commande DLNA (701).', 500, '701');
   assert.equal(err.code, '701');
   assert.equal(err.status, 500);
+});
+
+test('isRemoteClientIp distinguishes LAN, loopback, Tailscale, and public IPs', () => {
+  assert.equal(isRemoteClientIp('127.0.0.1'), false);
+  assert.equal(isRemoteClientIp('::1'), false);
+  assert.equal(isRemoteClientIp('local'), false);
+  assert.equal(isRemoteClientIp('192.168.2.15'), false);
+  assert.equal(isRemoteClientIp('::ffff:192.168.2.15'), false);
+  assert.equal(isRemoteClientIp('100.88.12.5'), true);
+  assert.equal(isRemoteClientIp('203.0.113.42'), true);
+});
+
+test('buildDlnaProbeDiagnostic produces targeted hints for LG, remote, and subnet mismatches', () => {
+  const lgDiag = buildDlnaProbeDiagnostic({
+    targetHost: '192.168.2.25',
+    clientIp: '192.168.2.10',
+    hostLanIps: ['192.168.2.12'],
+    sawLgDevice: true,
+  });
+  assert.equal(lgDiag.code, 'lg_connect_disabled');
+  assert.match(lgDiag.message, /LG Connect Apps/);
+
+  const remoteDiag = buildDlnaProbeDiagnostic({
+    targetHost: '192.168.2.25',
+    clientIp: '203.0.113.42',
+    hostLanIps: ['192.168.1.50'],
+    sawLgDevice: false,
+  });
+  assert.equal(remoteDiag.code, 'remote_client');
+  assert.match(remoteDiag.message, /distance/);
+
+  const subnetDiag = buildDlnaProbeDiagnostic({
+    targetHost: '192.168.2.25',
+    clientIp: '192.168.1.20',
+    hostLanIps: ['192.168.1.50'],
+    sawLgDevice: false,
+  });
+  assert.equal(subnetDiag.code, 'subnet_mismatch');
+  assert.match(subnetDiag.message, /même réseau/);
+
+  const localDiag = buildDlnaProbeDiagnostic({
+    targetHost: '192.168.2.25',
+    clientIp: '192.168.2.10',
+    hostLanIps: ['192.168.2.12'],
+    sawLgDevice: false,
+  });
+  assert.equal(localDiag.code, 'no_service');
+  assert.match(localDiag.message, /UDP 1900/);
 });

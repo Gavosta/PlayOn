@@ -2367,7 +2367,9 @@ if (-not (Test-Path $ExePath) -and (Test-Path (Join-Path $PSScriptRoot "Build-Ho
 try {
   New-NetFirewallRule -DisplayName "PlayOn Serveur Media (Port 3000)" \`
     -Direction Inbound -Protocol TCP -LocalPort 3000 -Profile Private -Action Allow -ErrorAction SilentlyContinue | Out-Null
-  Write-Host "[OK] Pare-feu Windows ouvert sur le reseau prive (TCP 3000)." -ForegroundColor Green
+  New-NetFirewallRule -DisplayName "PlayOn Decouverte TV DLNA (UDP 1900)" \`
+    -Direction Inbound -Protocol UDP -LocalPort 1900 -Profile Private -Action Allow -ErrorAction SilentlyContinue | Out-Null
+  Write-Host "[OK] Pare-feu Windows ouvert sur le reseau prive (TCP 3000, UDP 1900 DLNA)." -ForegroundColor Green
 } catch {
   Write-Host "[Info] Executez en Administrateur si vous souhaitez ouvrir le pare-feu automatiquement." -ForegroundColor DarkYellow
 }
@@ -2522,7 +2524,9 @@ pause
 
       const firewallPs1 = `New-NetFirewallRule -DisplayName "PlayOn Serveur Media (Port 3000)" \`
   -Direction Inbound -Protocol TCP -LocalPort 3000 -Profile Private -Action Allow
-Write-Host "Regle pare-feu Windows ajoutee pour le profil Reseau Prive." -ForegroundColor Green
+New-NetFirewallRule -DisplayName "PlayOn Decouverte TV DLNA (UDP 1900)" \`
+  -Direction Inbound -Protocol UDP -LocalPort 1900 -Profile Private -Action Allow
+Write-Host "Regles pare-feu Windows ajoutees pour le profil Reseau Prive (TCP 3000, UDP 1900 DLNA)." -ForegroundColor Green
 `;
 
       const startupPs1 = `$WshShell = New-Object -ComObject WScript.Shell

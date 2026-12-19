@@ -84,7 +84,9 @@ import {
   controlDlnaRenderer,
   discoverDlnaRenderers,
   getDlnaPlaybackStatus,
-  probeDlnaHost,
+  getPrivateIpv4Interfaces,
+  isRemoteClientIp,
+  probeDlnaHostWithDiagnostics,
   resolveAutoDlnaServerUrl,
   startPassiveSsdpListener,
   stopPassiveSsdpListener,
@@ -11341,8 +11343,9 @@ async function startServer() {
     }
     try {
       const devices = await discoverDlnaRenderers();
+      const clientIp = extractClientIp(req);
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ devices });
+      res.json({ devices, isRemoteClient: isRemoteClientIp(clientIp) });
     } catch (error) {
       res.status(503).json({
         error:
@@ -11361,9 +11364,16 @@ async function startServer() {
     }
     const rawHost = typeof req.body?.host === 'string' ? req.body.host : '';
     try {
-      const devices = await probeDlnaHost(rawHost);
+      const result = await probeDlnaHostWithDiagnostics(rawHost, {
+        clientIp: extractClientIp(req),
+        hostLanIps: getPrivateIpv4Interfaces(),
+      });
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ devices });
+      res.json({
+        devices: result.devices,
+        ...(result.diagnosticCode ? { diagnosticCode: result.diagnosticCode } : {}),
+        ...(result.diagnosticMessage ? { diagnosticMessage: result.diagnosticMessage } : {}),
+      });
     } catch (error) {
       res.status(400).json({
         error:

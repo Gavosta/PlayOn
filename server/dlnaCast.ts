@@ -44,6 +44,18 @@ export interface LgWebosDescriptorHint {
   locationUrl: string;
 }
 
+export type DlnaProbeDiagnosticCode =
+  | 'remote_client'
+  | 'subnet_mismatch'
+  | 'lg_connect_disabled'
+  | 'no_service';
+
+export interface DlnaProbeResult {
+  devices: DlnaRenderer[];
+  diagnosticCode?: DlnaProbeDiagnosticCode;
+  diagnosticMessage?: string;
+}
+
 const SSDP_ADDRESS = '239.255.255.250';
 const SSDP_PORT = 1900;
 const RENDERER_TARGET_TTL_MS = 4 * 60 * 60 * 1000;
@@ -77,6 +89,77 @@ function isPrivateAddress(host: string): boolean {
     );
   }
   return false;
+}
+
+function isLoopbackAddress(host: string): boolean {
+  const address = host.replace(/^\[|\]$/g, '').replace(/^::ffff:/i, '').split('%')[0].toLowerCase();
+  return address === '127.0.0.1' || address === '::1' || address === 'localhost';
+}
+
+export function isRemoteClientIp(clientIp: string | undefined): boolean {
+  if (!clientIp) return false;
+  const cleaned = clientIp.replace(/^\[|\]$/g, '').replace(/^::ffff:/i, '').split('%')[0].trim().toLowerCase();
+  if (!cleaned || cleaned === 'local' || isLoopbackAddress(cleaned)) return false;
+  if (isIP(cleaned) === 4) {
+    const [a, b] = cleaned.split('.').map(Number);
+    // Tailscale CGNAT range (100.64.0.0/10) indicates a remote peer over VPN.
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return !isPrivateAddress(cleaned);
+  }
+  if (isIP(cleaned) === 6) {
+    return !isPrivateAddress(cleaned);
+  }
+  return false;
+}
+
+function sameIpv4Subnet24(a: string, b: string): boolean {
+  if (isIP(a) !== 4 || isIP(b) !== 4) return false;
+  const pa = a.split('.');
+  const pb = b.split('.');
+  return pa[0] === pb[0] && pa[1] === pb[1] && pa[2] === pb[2];
+}
+
+export function buildDlnaProbeDiagnostic(options: {
+  targetHost: string;
+  clientIp?: string;
+  hostLanIps?: string[];
+  sawLgDevice?: boolean;
+}): { code: DlnaProbeDiagnosticCode; message: string } {
+  const { targetHost, clientIp, sawLgDevice } = options;
+  const hostLanIps = (options.hostLanIps || getPrivateIpv4Interfaces()).filter((ip) => isIP(ip) === 4);
+
+  if (sawLgDevice) {
+    return {
+      code: 'lg_connect_disabled',
+      message: `Téléviseur LG détecté sur ${targetHost}, mais le contrôle à distance est désactivé ou bloqué. Sur la TV LG, ouvrez Paramètres → Réseau → « LG Connect Apps » → Activé (sur webOS 3.0 / série UH, cela active la connexion réseau). Note : LG SmartShare sur PC ne remplace pas cette option.`,
+    };
+  }
+
+  if (clientIp && isRemoteClientIp(clientIp)) {
+    const hostSameSubnet = hostLanIps.some((ip) => sameIpv4Subnet24(ip, targetHost));
+    if (!hostSameSubnet) {
+      return {
+        code: 'remote_client',
+        message: `Impossible de joindre ${targetHost} : votre appareil semble connecté à distance (hors du réseau Wi-Fi du serveur PlayOn). La diffusion DLNA / LG webOS directe ne fonctionne que si la TV et le serveur PlayOn sont sur le même réseau local. Pour lire sur cette TV à distance, ouvrez PlayOn sur la TV (ou Fire TV Stick) avec le code à 6 chiffres.`,
+      };
+    }
+  }
+
+  if (
+    isIP(targetHost) === 4 &&
+    hostLanIps.length > 0 &&
+    !hostLanIps.some((ip) => sameIpv4Subnet24(ip, targetHost))
+  ) {
+    return {
+      code: 'subnet_mismatch',
+      message: `Le serveur PlayOn (${hostLanIps.join(', ')}) n’est pas sur le même réseau que le téléviseur (${targetHost}). Vérifiez que le PC serveur et la TV sont sur le même Wi-Fi (et non un réseau Invité ou un VPN).`,
+    };
+  }
+
+  return {
+    code: 'no_service',
+    message: `Aucun service DLNA ou LG webOS actif sur ${targetHost}. Vérifiez que la TV est allumée, que « LG Connect Apps » est activé (Paramètres → Réseau sur TV LG) et que le pare-feu Windows autorise PlayOn (réseau privé / UDP 1900). Note : l’affichage dans LG SmartShare PC ne suffit pas à activer le contrôle distant.`,
+  };
 }
 
 export function configureDlnaCastStorage(keysFilePath: string): void {
@@ -555,27 +638,39 @@ async function checkTcpPort(host: string, port: number, timeoutMs = 700): Promis
 async function readRenderer(
   location: string,
   ssdpHint?: { serverHeader?: string; stOrNt?: string }
-): Promise<{ dlna: DlnaRendererTarget | null; lgWebosHint: LgWebosDescriptorHint | null }> {
+): Promise<{
+  dlna: DlnaRendererTarget | null;
+  lgWebosHint: LgWebosDescriptorHint | null;
+  sawLgHeader: boolean;
+}> {
   try {
     const descriptionUrl = new URL(location);
     if (!isPrivateAddress(descriptionUrl.hostname)) {
-      return { dlna: null, lgWebosHint: null };
+      return { dlna: null, lgWebosHint: null, sawLgHeader: false };
     }
     const response = await fetch(descriptionUrl, {
       signal: AbortSignal.timeout(2600),
-      headers: { Accept: 'application/xml, text/xml' },
+      headers: { Accept: '*/*', Connection: 'close' },
     });
-    if (!response.ok) return { dlna: null, lgWebosHint: null };
+    const serverHeader = response.headers.get('server') || '';
+    const mergedHint = {
+      serverHeader: [ssdpHint?.serverHeader, serverHeader].filter(Boolean).join(' '),
+      stOrNt: ssdpHint?.stOrNt || '',
+    };
+    const sawLgHeader = /\b(?:lg|lge|webos|netcast|udap|roap)\b/i.test(mergedHint.serverHeader);
+    if (!response.ok) {
+      return { dlna: null, lgWebosHint: null, sawLgHeader };
+    }
     const length = Number(response.headers.get('content-length') || 0);
-    if (length > 1024 * 1024) return { dlna: null, lgWebosHint: null };
+    if (length > 1024 * 1024) return { dlna: null, lgWebosHint: null, sawLgHeader };
     const xml = await response.text();
-    const parsed = parseUpnpDeviceDescription(xml, descriptionUrl.href, ssdpHint);
+    const parsed = parseUpnpDeviceDescription(xml, descriptionUrl.href, mergedHint);
     if (parsed.dlna) {
       rendererTargets.set(parsed.dlna.id, parsed.dlna);
     }
-    return parsed;
+    return { ...parsed, sawLgHeader: sawLgHeader || Boolean(parsed.lgWebosHint) };
   } catch {
-    return { dlna: null, lgWebosHint: null };
+    return { dlna: null, lgWebosHint: null, sawLgHeader: false };
   }
 }
 
@@ -606,37 +701,76 @@ async function resolveLgWebosTargetFromHint(
   return target;
 }
 
-const COMMON_TV_XML_ENDPOINTS: Array<{ port: number; path: string }> = [
-  { port: 1564, path: '/' },
-  { port: 1564, path: '/dmr' },
-  { port: 1628, path: '/' },
-  { port: 1970, path: '/' },
-  { port: 1419, path: '/' },
-  { port: 36866, path: '/description.xml' },
-  { port: 49152, path: '/description.xml' },
-  { port: 7676, path: '/smp_2_' },
-  { port: 9197, path: '/dmr' },
-  { port: 55000, path: '/dmr/SamsungMRDesc.xml' },
-  { port: 38400, path: '/description.xml' },
-  { port: 8008, path: '/ssdp/device-desc.xml' },
+const COMMON_TV_PORT_PATHS: Array<{ port: number; paths: string[] }> = [
+  // LG webOS & NetCast dynamic/standard UPnP DMR ports
+  { port: 1564, paths: ['/', '/dmr', '/dmr/dmr.xml', '/description.xml', '/MediaRenderer.xml'] },
+  { port: 1628, paths: ['/', '/dmr', '/description.xml', '/MediaRenderer.xml'] },
+  { port: 1970, paths: ['/', '/dmr', '/description.xml', '/MediaRenderer.xml'] },
+  { port: 1419, paths: ['/', '/dmr', '/description.xml'] },
+  { port: 1090, paths: ['/', '/dmr'] },
+  { port: 1192, paths: ['/', '/dmr'] },
+  { port: 1201, paths: ['/', '/dmr'] },
+  { port: 1202, paths: ['/', '/dmr'] },
+  { port: 1251, paths: ['/', '/dmr'] },
+  { port: 1315, paths: ['/', '/dmr'] },
+  { port: 1428, paths: ['/', '/dmr'] },
+  { port: 1467, paths: ['/', '/dmr'] },
+  { port: 1515, paths: ['/', '/dmr'] },
+  { port: 1555, paths: ['/', '/dmr'] },
+  { port: 1647, paths: ['/', '/dmr'] },
+  { port: 1846, paths: ['/', '/dmr'] },
+  { port: 1890, paths: ['/', '/dmr'] },
+  { port: 1919, paths: ['/', '/dmr'] },
+  { port: 1990, paths: ['/', '/dmr'] },
+  { port: 1999, paths: ['/', '/dmr'] },
+  { port: 2870, paths: ['/dmr.xml', '/'] },
+  { port: 9080, paths: ['/', '/dmr', '/MediaRenderer.xml'] },
+  { port: 9998, paths: ['/', '/MediaRenderer.xml'] },
+  { port: 8080, paths: ['/udap/api/data?target=root_device', '/roap/api/data?target=root_device', '/description.xml'] },
+  { port: 36866, paths: ['/description.xml', '/MediaRenderer.xml', '/dmr', '/'] },
+  { port: 49152, paths: ['/description.xml'] },
+  { port: 49153, paths: ['/description.xml'] },
+  { port: 49154, paths: ['/description.xml'] },
+  { port: 49155, paths: ['/description.xml'] },
+  { port: 52235, paths: ['/dmr/dmr.xml', '/MediaRenderer.xml', '/description.xml'] },
+  // Samsung, Sony, Chromecast & generic Smart TVs
+  { port: 7676, paths: ['/smp_2_'] },
+  { port: 9197, paths: ['/dmr'] },
+  { port: 55000, paths: ['/dmr/SamsungMRDesc.xml'] },
+  { port: 38400, paths: ['/description.xml'] },
+  { port: 8008, paths: ['/ssdp/device-desc.xml'] },
 ];
 
 async function probeCommonEndpointsForHost(
   host: string
-): Promise<{ dlna: DlnaRendererTarget[]; lgHints: LgWebosDescriptorHint[] }> {
-  if (!isPrivateAddress(host)) return { dlna: [], lgHints: [] };
+): Promise<{ dlna: DlnaRendererTarget[]; lgHints: LgWebosDescriptorHint[]; sawLgDevice: boolean }> {
+  if (!isPrivateAddress(host)) return { dlna: [], lgHints: [], sawLgDevice: false };
+  // First probe TCP ports in parallel so closed ports fail fast and TV HTTP servers are not flooded.
+  const openFlags = await Promise.all(
+    COMMON_TV_PORT_PATHS.map((entry) => checkTcpPort(host, entry.port, 850))
+  );
+  const endpoints: Array<{ port: number; path: string }> = [];
+  for (let i = 0; i < COMMON_TV_PORT_PATHS.length; i += 1) {
+    if (!openFlags[i]) continue;
+    const entry = COMMON_TV_PORT_PATHS[i];
+    for (const xmlPath of entry.paths) {
+      endpoints.push({ port: entry.port, path: xmlPath });
+    }
+  }
+  if (endpoints.length === 0) return { dlna: [], lgHints: [], sawLgDevice: false };
+
   const dlna: DlnaRendererTarget[] = [];
   const lgHints: LgWebosDescriptorHint[] = [];
+  let sawLgDevice = false;
   const results = await Promise.all(
-    COMMON_TV_XML_ENDPOINTS.map(({ port, path: xmlPath }) =>
-      readRenderer(`http://${host}:${port}${xmlPath}`)
-    )
+    endpoints.map(({ port, path: xmlPath }) => readRenderer(`http://${host}:${port}${xmlPath}`))
   );
   for (const res of results) {
     if (res.dlna) dlna.push(res.dlna);
     if (res.lgWebosHint) lgHints.push(res.lgWebosHint);
+    if (res.sawLgHeader) sawLgDevice = true;
   }
-  return { dlna, lgHints };
+  return { dlna, lgHints, sawLgDevice };
 }
 
 function buildMSearchMessages(): Buffer[] {
@@ -668,40 +802,67 @@ function buildMSearchMessages(): Buffer[] {
   );
 }
 
-async function runUnicastSsdpProbe(host: string, timeoutMs = 1500): Promise<string[]> {
+async function runUnicastSsdpProbe(host: string, timeoutMs = 2600): Promise<string[]> {
   if (!isPrivateAddress(host)) return [];
   const messages = buildMSearchMessages();
   const locations = new Set<string>();
-  await new Promise<void>((resolve) => {
-    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-    let finished = false;
-    const done = () => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      try {
-        socket.close();
-      } catch {
-        // Ignore
-      }
-      resolve();
-    };
-    const timer = setTimeout(done, timeoutMs);
-    socket.on('error', done);
-    socket.on('message', (packet, rinfo) => {
-      const loc = recordSsdpPacket(packet, rinfo.address);
-      if (loc) locations.add(loc);
-    });
-    try {
-      socket.bind(0, () => {
+  const now = Date.now();
+  // Seed with any SSDP announcements already captured from this TV by the passive listener.
+  for (const [loc, entry] of passiveSsdpLocations) {
+    if (entry.host === host && now - entry.seenAt <= PASSIVE_SSDP_TTL_MS) {
+      locations.add(loc);
+    }
+  }
+  const bindAddresses = Array.from(new Set([...getPrivateIpv4Interfaces(), '0.0.0.0']));
+
+  const probeFromInterface = (bindAddress: string) =>
+    new Promise<void>((resolve) => {
+      const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      let finished = false;
+      const burstTimers: NodeJS.Timeout[] = [];
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        for (const t of burstTimers) clearTimeout(t);
+        try {
+          socket.close();
+        } catch {
+          // Ignore
+        }
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      socket.on('error', done);
+      socket.on('message', (packet, rinfo) => {
+        const loc = recordSsdpPacket(packet, rinfo.address);
+        if (loc) locations.add(loc);
+      });
+      const sendBurst = () => {
         for (const msg of messages) {
           socket.send(msg, SSDP_PORT, host, () => {});
         }
-      });
-    } catch {
-      done();
-    }
-  });
+      };
+      try {
+        const onBound = () => {
+          sendBurst();
+          burstTimers.push(
+            setTimeout(() => {
+              if (!finished) sendBurst();
+            }, 400)
+          );
+        };
+        if (bindAddress === '0.0.0.0') {
+          socket.bind(0, onBound);
+        } else {
+          socket.bind(0, bindAddress, onBound);
+        }
+      } catch {
+        done();
+      }
+    });
+
+  await Promise.all(bindAddresses.map(probeFromInterface));
   return [...locations];
 }
 
@@ -731,7 +892,10 @@ function dedupeRenderers(targets: DlnaRendererTarget[]): DlnaRenderer[] {
     }));
 }
 
-export async function probeDlnaHost(hostOrUrl: string): Promise<DlnaRenderer[]> {
+export async function probeDlnaHostWithDiagnostics(
+  hostOrUrl: string,
+  options?: { clientIp?: string; hostLanIps?: string[] }
+): Promise<DlnaProbeResult> {
   const trimmed = hostOrUrl.trim();
   let host = trimmed;
   if (/^https?:\/\//i.test(trimmed)) {
@@ -747,14 +911,15 @@ export async function probeDlnaHost(hostOrUrl: string): Promise<DlnaRenderer[]> 
   }
 
   const [unicastLocations, commonProbe, tlsOpen, wsOpen] = await Promise.all([
-    runUnicastSsdpProbe(host, 1500),
+    runUnicastSsdpProbe(host, 2600),
     probeCommonEndpointsForHost(host),
-    checkTcpPort(host, 3001, 900),
-    checkTcpPort(host, 3000, 900),
+    checkTcpPort(host, 3001, 1800),
+    checkTcpPort(host, 3000, 1800),
   ]);
 
   const foundTargets: DlnaRendererTarget[] = [...commonProbe.dlna];
   const lgHints: LgWebosDescriptorHint[] = [...commonProbe.lgHints];
+  let sawLgDevice = commonProbe.sawLgDevice;
 
   if (unicastLocations.length > 0) {
     const parsedFromSsdp = await Promise.all(
@@ -763,12 +928,27 @@ export async function probeDlnaHost(hostOrUrl: string): Promise<DlnaRenderer[]> 
     for (const item of parsedFromSsdp) {
       if (item.dlna) foundTargets.push(item.dlna);
       if (item.lgWebosHint) lgHints.push(item.lgWebosHint);
+      if (item.sawLgHeader) sawLgDevice = true;
+    }
+  }
+
+  // Also check passive SSDP entries from this host for LG server headers
+  if (!sawLgDevice) {
+    for (const entry of passiveSsdpLocations.values()) {
+      if (
+        entry.host === host &&
+        /\b(?:lg|lge|webos|netcast|udap|roap)\b/i.test(`${entry.serverHeader} ${entry.stOrNt}`)
+      ) {
+        sawLgDevice = true;
+        break;
+      }
     }
   }
 
   if (foundTargets.length === 0) {
     const firstHint = lgHints[0];
     if (firstHint) {
+      sawLgDevice = true;
       const target = await resolveLgWebosTargetFromHint(firstHint);
       if (target) foundTargets.push(target);
     } else if (tlsOpen || wsOpen) {
@@ -791,7 +971,26 @@ export async function probeDlnaHost(hostOrUrl: string): Promise<DlnaRenderer[]> 
     }
   }
 
-  return dedupeRenderers(foundTargets);
+  const devices = dedupeRenderers(foundTargets);
+  if (devices.length === 0) {
+    const diag = buildDlnaProbeDiagnostic({
+      targetHost: host,
+      clientIp: options?.clientIp,
+      hostLanIps: options?.hostLanIps,
+      sawLgDevice,
+    });
+    return {
+      devices,
+      diagnosticCode: diag.code,
+      diagnosticMessage: diag.message,
+    };
+  }
+  return { devices };
+}
+
+export async function probeDlnaHost(hostOrUrl: string): Promise<DlnaRenderer[]> {
+  const result = await probeDlnaHostWithDiagnostics(hostOrUrl);
+  return result.devices;
 }
 
 export async function discoverDlnaRenderers(timeoutMs = 3500): Promise<DlnaRenderer[]> {
@@ -1505,7 +1704,7 @@ async function sendLgWebosSsapRequest(
               : 'Le téléviseur LG webOS n’a pas répondu à temps.'
           )
         );
-      }, 15000);
+      }, 25000);
 
       client!.onError((err) => finish(err));
       client!.onMessage((msg) => {
@@ -1518,8 +1717,12 @@ async function sendLgWebosSsapRequest(
 
         if (msgId === registerId) {
           if (msgType === 'error') {
+            if (savedKey) {
+              lgWebosClientKeys.delete(renderer.host);
+              persistLgWebosClientKeys();
+            }
             finish(
-              new Error('Autorisation refusée sur le téléviseur LG webOS.')
+              new Error('Autorisation refusée sur le téléviseur LG webOS. Réessayez et acceptez l’invite sur la TV.')
             );
             return;
           }
