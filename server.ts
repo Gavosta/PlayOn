@@ -12207,6 +12207,7 @@ async function startServer() {
 
   app.get('/tv-cast-player.html', (_req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
     res.send(`<!doctype html>
 <html lang="fr">
@@ -12228,8 +12229,11 @@ async function startServer() {
       position: relative;
       width: 100%;
       height: 100%;
+      display: -webkit-flex;
       display: flex;
+      -webkit-align-items: center;
       align-items: center;
+      -webkit-justify-content: center;
       justify-content: center;
       background: #05070B;
     }
@@ -12256,6 +12260,7 @@ async function startServer() {
       position: fixed;
       bottom: 24px;
       left: 50%;
+      -webkit-transform: translateX(-50%);
       transform: translateX(-50%);
       padding: 8px 16px;
       border-radius: 999px;
@@ -12269,24 +12274,51 @@ async function startServer() {
   <div class="wrap">
     <div id="hud" class="hud">PlayOn</div>
     <video id="player" controls autoplay playsinline></video>
-    <div id="status" class="status" hidden></div>
+    <div id="status" class="status" style="display:none"></div>
   </div>
   <script>
     (function () {
-      var params = new URLSearchParams(window.location.search);
-      var mediaId = params.get('mediaId') || '';
-      var ticket = params.get('ticket') || '';
-      var title = params.get('title') || 'Lecture PlayOn';
-      var startPos = Math.max(0, Number(params.get('pos') || '0') || 0);
-      var paused = params.get('status') === 'paused';
+      function parseQuery(search) {
+        var map = {};
+        var raw = (search || '').replace(/^\\?/, '');
+        if (!raw) return map;
+        var pairs = raw.split('&');
+        for (var i = 0; i < pairs.length; i++) {
+          var part = pairs[i];
+          if (!part) continue;
+          var eq = part.indexOf('=');
+          var key = eq === -1 ? part : part.slice(0, eq);
+          var val = eq === -1 ? '' : part.slice(eq + 1);
+          try {
+            key = decodeURIComponent(key.replace(/\\+/g, ' '));
+            val = decodeURIComponent(val.replace(/\\+/g, ' '));
+          } catch (e) {}
+          map[key] = val;
+        }
+        return map;
+      }
+
+      var params = parseQuery(window.location.search);
+      var mediaId = params.mediaId || '';
+      var ticket = params.ticket || '';
+      var title = params.title || 'Lecture PlayOn';
+      var startPos = Math.max(0, Number(params.pos || '0') || 0);
+      var paused = params.status === 'paused';
       var hud = document.getElementById('hud');
       var statusEl = document.getElementById('status');
       var video = document.getElementById('player');
 
+      function showStatus(msg) {
+        statusEl.style.display = 'block';
+        statusEl.textContent = msg;
+      }
+      function hideStatus() {
+        statusEl.style.display = 'none';
+      }
+
       hud.textContent = title;
       if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
-        statusEl.hidden = false;
-        statusEl.textContent = 'Média invalide.';
+        showStatus('Média invalide.');
         return;
       }
 
@@ -12300,7 +12332,7 @@ async function startServer() {
         if (seekApplied || startPos <= 0) return;
         seekApplied = true;
         try {
-          if (Number.isFinite(video.duration) && startPos < video.duration) {
+          if (typeof video.duration === 'number' && isFinite(video.duration) && startPos < video.duration) {
             video.currentTime = startPos;
           } else {
             video.currentTime = startPos;
@@ -12313,33 +12345,30 @@ async function startServer() {
         applyStartPosition();
         if (!paused) {
           var p = video.play();
-          if (p && p.catch) p.catch(function () {});
+          if (p && typeof p.catch === 'function') p.catch(function () {});
         }
         setTimeout(function () { hud.style.opacity = '0'; }, 4000);
       });
       video.addEventListener('error', function () {
         if (!usedHlsFallback) {
           usedHlsFallback = true;
-          statusEl.hidden = false;
-          statusEl.textContent = 'Adaptation du flux pour votre téléviseur…';
+          showStatus('Adaptation du flux pour votre téléviseur…');
           video.src = hlsUrl;
           video.load();
           return;
         }
-        statusEl.hidden = false;
-        statusEl.textContent = 'Impossible de lire ce média dans le navigateur du téléviseur.';
+        showStatus('Impossible de lire ce média dans le navigateur du téléviseur.');
       });
-      video.addEventListener('playing', function () {
-        statusEl.hidden = true;
-      });
+      video.addEventListener('playing', hideStatus);
       window.addEventListener('keydown', function (ev) {
         hud.style.opacity = '1';
         setTimeout(function () { hud.style.opacity = '0'; }, 3500);
-        if (ev.key === ' ' || ev.key === 'Enter' || ev.keyCode === 415 || ev.keyCode === 19) {
+        var code = ev.keyCode || ev.which || 0;
+        if (ev.key === ' ' || ev.key === 'Enter' || code === 32 || code === 13 || code === 415 || code === 19) {
           if (video.paused) video.play(); else video.pause();
-        } else if (ev.key === 'ArrowRight' || ev.keyCode === 417) {
+        } else if (ev.key === 'ArrowRight' || code === 39 || code === 417) {
           video.currentTime = Math.min(video.duration || video.currentTime + 15, video.currentTime + 15);
-        } else if (ev.key === 'ArrowLeft' || ev.keyCode === 412) {
+        } else if (ev.key === 'ArrowLeft' || code === 37 || code === 412) {
           video.currentTime = Math.max(0, video.currentTime - 15);
         }
       });
