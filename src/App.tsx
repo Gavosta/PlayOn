@@ -4744,6 +4744,14 @@ export default function App() {
     openFamilyModal('history');
   }, [openFamilyModal]);
 
+  const handleSplashComplete = useCallback(() => {
+    setSplashOpen(false);
+  }, []);
+
+  const handleOpenManageProfilesFromSplash = useCallback(() => {
+    openFamilyModal('profiles');
+  }, [openFamilyModal]);
+
   return (
     <>
       <AnnouncementBanner authToken={authToken} />
@@ -4757,8 +4765,8 @@ export default function App() {
         showProfilePicker={!needsHostSetup && !isBlockedByAuthGate}
         canManageProfiles={clientPermissions.canManageProfiles && appMode !== 'tv'}
         onSelectProfile={handleSelectProfile}
-        onComplete={() => setSplashOpen(false)}
-        onOpenManageProfiles={() => openFamilyModal('profiles')}
+        onComplete={handleSplashComplete}
+        onOpenManageProfiles={handleOpenManageProfilesFromSplash}
       />
       {renderAppShell()}
       {playingMedia && (

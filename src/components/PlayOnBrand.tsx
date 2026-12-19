@@ -252,6 +252,11 @@ export function PlayOnWelcomeSplash({
   const bubbleRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
   const autoCompleteFiredRef = useRef(false);
+  const onCompleteRef = useRef(onComplete);
+
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
 
   useEffect(() => {
     if (open) {
@@ -311,7 +316,9 @@ export function PlayOnWelcomeSplash({
       typeof document !== 'undefined' &&
       (document.documentElement.classList.contains('playon-tv-perf') ||
         window.location.search.includes('mode=tv') ||
-        /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Fire TV/i.test(navigator.userAgent || ''));
+        /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Fire TV|Web0S|webOS|Tizen|SmartTV|SMART-TV|NetCast|BRAVIA|Viera/i.test(
+          navigator.userAgent || ''
+        ));
 
     if (isTvFastBoot) {
       setIntroPlaying(true);
@@ -320,15 +327,29 @@ export function PlayOnWelcomeSplash({
       }, 160);
     } else {
       // Wait two animation frames so the initial off-screen state paints before launching GPU keyframes
+      const fallbackTimer = window.setTimeout(() => {
+        if (!cancelled) {
+          setIntroPlaying(true);
+          setIntroDone(true);
+        }
+      }, 1800);
       raf1 = window.requestAnimationFrame(() => {
         raf2 = window.requestAnimationFrame(() => {
           if (cancelled) return;
           setIntroPlaying(true);
           introTimer = window.setTimeout(() => {
+            window.clearTimeout(fallbackTimer);
             if (!cancelled) setIntroDone(true);
           }, 1260);
         });
       });
+      return () => {
+        cancelled = true;
+        window.cancelAnimationFrame(raf1);
+        window.cancelAnimationFrame(raf2);
+        window.clearTimeout(fallbackTimer);
+        if (introTimer !== undefined) window.clearTimeout(introTimer);
+      };
     }
 
     return () => {
@@ -350,12 +371,13 @@ export function PlayOnWelcomeSplash({
   // If the splash is gating an Auth/Setup screen (where profile picker is hidden), auto-fade smoothly once ready.
   useEffect(() => {
     if (!open || !stageReady || showProfilePicker || autoCompleteFiredRef.current) return;
-    autoCompleteFiredRef.current = true;
     const timer = window.setTimeout(() => {
-      onComplete?.();
+      if (autoCompleteFiredRef.current) return;
+      autoCompleteFiredRef.current = true;
+      onCompleteRef.current?.();
     }, 280);
     return () => window.clearTimeout(timer);
-  }, [open, stageReady, showProfilePicker, onComplete]);
+  }, [open, stageReady, showProfilePicker]);
 
   // Focus the currently active profile bubble automatically for instant keyboard / TV remote Enter navigation.
   useEffect(() => {
@@ -454,11 +476,27 @@ export function PlayOnWelcomeSplash({
   return (
     <div
       key="playon-welcome-splash"
+      onClick={() => {
+        if (stageReady && !showProfilePicker && !autoCompleteFiredRef.current) {
+          autoCompleteFiredRef.current = true;
+          onCompleteRef.current?.();
+        }
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && pinTarget && !pinBusy) {
           setPinTarget(null);
           setPinInput('');
           setPinError('');
+          return;
+        }
+        if (
+          stageReady &&
+          !showProfilePicker &&
+          !autoCompleteFiredRef.current &&
+          (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape')
+        ) {
+          autoCompleteFiredRef.current = true;
+          onCompleteRef.current?.();
         }
       }}
       className={`fixed inset-0 z-[100] bg-[#090B10] flex flex-col items-center justify-center pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] overflow-y-auto select-none transition-[opacity,transform] duration-300 ease-out ${
