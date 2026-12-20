@@ -367,9 +367,7 @@ export function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo
     };
 
     const streams = parsed.streams || [];
-    const vStream =
-      streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic) ||
-      streams.find((s) => s.codec_type === 'video');
+    const vStream = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
     const aStreams = streams.filter((s) => s.codec_type === 'audio');
     const aStream = aStreams[0];
     const formatTags = parsed.format?.tags || {};
@@ -610,7 +608,10 @@ function enrichProbeWithEmbeddedAudioTags(
     !probed.genre ||
     !probed.year ||
     !probed.durationSec ||
-    !probed.bitrateKbps;
+    !probed.bitrateKbps ||
+    probed.title.length === 30 ||
+    probed.artistName.length === 30 ||
+    probed.albumName.length === 30;
   if (!needsFallback) return probed;
 
   let sizeBytes: number | undefined;
@@ -632,13 +633,19 @@ function enrichProbeWithEmbeddedAudioTags(
     embedded?.bitrateKbps ||
     estimateAudioBitrateKbps(sizeBytes, durationSec);
 
+  const pickFullTag = (primary?: string, fallback?: string): string | undefined => {
+    if (!primary) return fallback;
+    if (fallback && primary.length === 30 && fallback.length > 30) return fallback;
+    return primary;
+  };
+
   return {
     ...probed,
     durationSec,
     bitrateKbps,
-    title: probed.title || embedded?.title,
-    artistName: probed.artistName || embedded?.artistName,
-    albumName: probed.albumName || embedded?.albumName,
+    title: pickFullTag(probed.title, embedded?.title),
+    artistName: pickFullTag(probed.artistName, embedded?.artistName),
+    albumName: pickFullTag(probed.albumName, embedded?.albumName),
     genre: decodeId3Genre(probed.genre) || embedded?.genre,
     year: probed.year || embedded?.year,
   };

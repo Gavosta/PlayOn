@@ -134,6 +134,7 @@ import {
   estimateAudioBitrateKbps,
   extractEmbeddedAudioCover,
   findSidecarAudioCover,
+  readEmbeddedAudioTags,
 } from './server/audioMetadata.ts';
 import {
   DEFAULT_CATALOG_SYNC_SCHEDULE,
@@ -3063,34 +3064,17 @@ function applyBackfilledAudioMetadata(
 
   if (probed) {
     const nextArtist =
-      opts.fileChanged && probed.artistName
-        ? probed.artistName
-        : item.artistName || probed.artistName || opts.parsedArtistName;
+      probed.artistName || item.artistName || opts.parsedArtistName;
     if (nextArtist && item.artistName !== nextArtist) {
       setIfChanged('artistName', nextArtist);
     }
 
-    const nextAlbum =
-      opts.fileChanged && probed.albumName
-        ? probed.albumName
-        : item.collectionName || probed.albumName;
+    const nextAlbum = probed.albumName || item.collectionName;
     if (nextAlbum && item.collectionName !== nextAlbum) {
       setIfChanged('collectionName', nextAlbum);
     }
 
-    const rawStem = path.basename(item.filename || '', path.extname(item.filename || ''));
-    const parentDirName = item.sourcePath ? path.basename(path.dirname(item.sourcePath)) : '';
-    const normTitle = (item.title || '').trim().toLowerCase();
-    const normArtist = (item.artistName || probed.artistName || '').trim().toLowerCase();
-    const normParentDir = parentDirName.trim().toLowerCase();
-    const hasGenericTitle =
-      !item.title ||
-      item.title === item.filename ||
-      item.title === rawStem ||
-      /[_]{2,}/.test(item.title) ||
-      (Boolean(normArtist) && normTitle === normArtist) ||
-      (Boolean(normParentDir) && normTitle === normParentDir);
-    if (probed.title && (opts.fileChanged || hasGenericTitle) && item.title !== probed.title) {
+    if (probed.title && item.title !== probed.title) {
       setIfChanged('title', probed.title);
     }
 
@@ -3124,7 +3108,7 @@ function applyBackfilledAudioMetadata(
       setIfChanged('resolution', probed.resolution);
     }
 
-    if (probed.year && (!item.yearVerified || opts.fileChanged)) {
+    if (probed.year && (item.year !== probed.year || !item.yearVerified)) {
       setIfChanged('year', probed.year);
       setIfChanged('yearVerified', true);
     }
@@ -3142,6 +3126,11 @@ function applyBackfilledAudioMetadata(
     }
   }
 
+  const probedAudioGenre = sanitizeMusicGenreLabel(probed?.genre, {
+    sourceLabel: opts.sourceLabel ?? item.sourceLabel,
+    artistName: probed?.artistName || item.artistName,
+    collectionName: probed?.albumName || item.collectionName,
+  });
   const cleanedExistingGenre = opts.wasPollutedByNonGenrePath
     ? ''
     : sanitizeMusicGenreLabel(item.genre, {
@@ -3150,12 +3139,8 @@ function applyBackfilledAudioMetadata(
         collectionName: item.collectionName,
       });
   const nextAudioGenre =
+    probedAudioGenre ||
     cleanedExistingGenre ||
-    sanitizeMusicGenreLabel(probed?.genre, {
-      sourceLabel: opts.sourceLabel ?? item.sourceLabel,
-      artistName: probed?.artistName || item.artistName,
-      collectionName: probed?.albumName || item.collectionName,
-    }) ||
     sanitizeMusicGenreLabel(opts.dirGenre || opts.parsedGenre, {
       sourceLabel: opts.sourceLabel ?? item.sourceLabel,
       artistName: item.artistName,
@@ -3167,17 +3152,19 @@ function applyBackfilledAudioMetadata(
   }
 
   const label = opts.sourceLabel || item.sourceLabel || 'Bibliothèque';
-  if (
-    item.artistName &&
-    (!item.subtitle ||
-      /Fichier source intact$/i.test(item.subtitle) ||
-      /Import manuel/i.test(item.subtitle))
-  ) {
+  if (item.artistName) {
     const nextSubtitle = item.collectionName
       ? `${item.artistName} · ${item.collectionName}`
       : `${item.artistName} · ${label}`;
-    if (item.subtitle !== nextSubtitle) {
-      setIfChanged('subtitle', nextSubtitle);
+    if (
+      !item.subtitle ||
+      /Fichier source intact$/i.test(item.subtitle) ||
+      /Import manuel/i.test(item.subtitle) ||
+      updated
+    ) {
+      if (item.subtitle !== nextSubtitle) {
+        setIfChanged('subtitle', nextSubtitle);
+      }
     }
   }
 
@@ -3205,15 +3192,57 @@ const AUDIO_BACKFILL_PATCH_KEYS: Array<keyof MediaItem> = [
   'posterUrl',
 ];
 
-function getAudioAlbumCoverKey(item: Pick<MediaItem, 'sourcePath' | 'collectionName'>): string {
-  if (!item.sourcePath) return '';
-  const dirKey = normalizeHostPathKey(path.dirname(item.sourcePath));
-  const albumKey = (item.collectionName || '').trim().toLowerCase();
-  if (!dirKey) return '';
-  return albumKey ? `${dirKey}::${albumKey}` : `${dirKey}::*`;
+const GENERIC_ALBUM_COLLECTION_NAMES = new Set([
+  'single',
+  'singles',
+  'compilation',
+  'compilations',
+  'various',
+  'various artists',
+  'best of',
+  'greatest hits',
+  'hits',
+  'top',
+  'top 40',
+  'top 100',
+  'playlist',
+  'mix',
+  'divers',
+  'unknown',
+  'unknown album',
+  'inconnu',
+  'album inconnu',
+  'album',
+  'albums',
+  'musique',
+  'musiques',
+  'music',
+  'audio',
+  'extrait',
+  'demo',
+  'nouveautes',
+]);
+
+function isGenericAlbumCollectionName(name?: string | null): boolean {
+  const norm = normalizeDirectoryToken(String(name || ''));
+  return !norm || GENERIC_ALBUM_COLLECTION_NAMES.has(norm);
 }
 
-async function persistAudioCoverFromFile(filePath: string): Promise<string | null> {
+function getAudioAlbumCoverKey(
+  item: Pick<MediaItem, 'sourcePath' | 'collectionName' | 'artistName'>
+): string {
+  if (!item.sourcePath || isGenericAlbumCollectionName(item.collectionName)) return '';
+  const dirKey = normalizeHostPathKey(path.dirname(item.sourcePath));
+  const artistKey = normalizeDirectoryToken(item.artistName || '');
+  const albumKey = normalizeDirectoryToken(item.collectionName || '');
+  if (!dirKey || !artistKey || !albumKey) return '';
+  return `${dirKey}::${artistKey}::${albumKey}`;
+}
+
+async function persistAudioCoverFromFile(
+  filePath: string,
+  opts?: { allowFolderCover?: boolean }
+): Promise<string | null> {
   try {
     let data: Buffer | null = null;
     let ext: 'jpg' | 'png' | 'webp' | 'gif' = 'jpg';
@@ -3223,10 +3252,12 @@ async function persistAudioCoverFromFile(filePath: string): Promise<string | nul
       data = embedded.data;
       ext = embedded.ext;
     } else {
-      const sidecarPath = findSidecarAudioCover(filePath);
+      const sidecarPath = findSidecarAudioCover(filePath, {
+        allowFolderFallback: opts?.allowFolderCover === true,
+      });
       if (sidecarPath) {
         const stat = await fs.promises.stat(sidecarPath);
-        if (stat.isFile() && stat.size >= 12 && stat.size <= 10 * 1024 * 1024) {
+        if (stat.isFile() && stat.size >= 12 && stat.size <= 16 * 1024 * 1024) {
           data = await fs.promises.readFile(sidecarPath);
           const sidecarExt = path.extname(sidecarPath).toLowerCase();
           if (sidecarExt === '.png') ext = 'png';
@@ -3261,14 +3292,21 @@ function flushAudioMetadataBackfillPatches(
 ): number {
   if (patches.size === 0) return 0;
   const freshCatalog = readCatalog();
+  const replacedCoverUrls = new Set<string>();
   let appliedCount = 0;
   for (const freshItem of freshCatalog) {
     const patch = patches.get(freshItem.id);
     if (!patch || isManualMetadataLocked(freshItem)) continue;
+    if (patch.posterUrl && freshItem.posterUrl && patch.posterUrl !== freshItem.posterUrl) {
+      replacedCoverUrls.add(freshItem.posterUrl);
+    }
     Object.assign(freshItem, patch);
     appliedCount += 1;
   }
   if (appliedCount > 0) {
+    for (const oldUrl of replacedCoverUrls) {
+      cleanupReplacedCoverFile(oldUrl, freshCatalog, '__cleanup__');
+    }
     writeCatalog(freshCatalog, {
       skipWarmup: true,
       silentRevision: opts?.silentRevision ?? true,
@@ -3288,7 +3326,12 @@ async function backfillMissingAudioMetadataOnStartup(
     const snapshot = readCatalog();
     const siblingAlbumCovers = new Map<string, string>();
     for (const entry of snapshot) {
-      if (entry.mediaKind === 'audio' && entry.posterUrl && entry.collectionName) {
+      if (
+        entry.mediaKind === 'audio' &&
+        entry.posterUrl &&
+        entry.posterUrl.startsWith('/api/covers/audio-') &&
+        !isGenericAlbumCollectionName(entry.collectionName)
+      ) {
         const key = getAudioAlbumCoverKey(entry);
         if (key && !siblingAlbumCovers.has(key)) {
           siblingAlbumCovers.set(key, entry.posterUrl);
@@ -3305,16 +3348,6 @@ async function backfillMissingAudioMetadataOnStartup(
       if (item.mediaKind !== 'audio' || item.originType === 'url' || item.isSample) continue;
       if (isManualMetadataLocked(item)) continue;
 
-      const missingField =
-        !item.artistName ||
-        !item.collectionName ||
-        !item.genre ||
-        !item.bitrateKbps ||
-        !item.durationSec ||
-        (!item.year && !item.yearVerified);
-      const missingCover = !item.posterUrl;
-      if (!missingField && !missingCover) continue;
-
       const filePath = resolveMediaFilePath(item, folders);
       if (!filePath) continue;
 
@@ -3327,8 +3360,8 @@ async function backfillMissingAudioMetadataOnStartup(
       }
 
       const stamp = `${stat.size}:${Math.round(stat.mtimeMs)}`;
-      const needsTagProbe = missingField && audioTagProbeStampCache.get(item.id) !== stamp;
-      const needsCoverProbe = missingCover && audioCoverProbeStampCache.get(item.id) !== stamp;
+      const needsTagProbe = audioTagProbeStampCache.get(item.id) !== stamp;
+      const needsCoverProbe = audioCoverProbeStampCache.get(item.id) !== stamp;
       if (!needsTagProbe && !needsCoverProbe) {
         await new Promise<void>((resolve) => setImmediate(resolve));
         continue;
@@ -3338,7 +3371,33 @@ async function backfillMissingAudioMetadataOnStartup(
       let changed = false;
 
       if (needsTagProbe) {
-        const probed = await probeMediaFileAsync(filePath);
+        const embeddedTags = readEmbeddedAudioTags(filePath);
+        const missingDurationOrCodec = !item.durationSec || !item.bitrateKbps || !item.audioCodec;
+        const missingCoreTags =
+          !embeddedTags?.title ||
+          !embeddedTags?.artistName ||
+          !embeddedTags?.albumName ||
+          !embeddedTags?.genre ||
+          !embeddedTags?.year;
+        const probed =
+          missingDurationOrCodec || missingCoreTags
+            ? await probeMediaFileAsync(filePath)
+            : ({
+                durationSec: embeddedTags?.durationSec || item.durationSec || 0,
+                resolution: item.resolution || 'Audio HQ',
+                codec: embeddedTags?.codec || item.codec || path.extname(filePath).replace('.', '').toUpperCase(),
+                audioCodec: embeddedTags?.codec || item.audioCodec,
+                audioTracks: item.audioTracks || [],
+                container: item.container || path.extname(filePath).replace('.', '').toUpperCase(),
+                bitrateKbps: embeddedTags?.bitrateKbps || item.bitrateKbps,
+                isLosslessAudio: Boolean(embeddedTags?.isLosslessAudio ?? item.isLosslessAudio),
+                title: embeddedTags?.title,
+                artistName: embeddedTags?.artistName,
+                albumName: embeddedTags?.albumName,
+                genre: embeddedTags?.genre,
+                year: embeddedTags?.year,
+              } satisfies ProbedMediaInfo);
+
         const dirCtx = extractDirectoryMediaContext({
           sourcePath: filePath,
           sourceLabel: item.sourceLabel,
@@ -3359,17 +3418,22 @@ async function backfillMissingAudioMetadataOnStartup(
         audioTagProbeStampCache.set(item.id, stamp);
       }
 
-      if (needsCoverProbe && !item.posterUrl) {
-        const extractedUrl = await persistAudioCoverFromFile(filePath);
+      if (needsCoverProbe) {
+        const extractedUrl = await persistAudioCoverFromFile(filePath, {
+          allowFolderCover: false,
+        });
         const albumKey = getAudioAlbumCoverKey(item);
-        const resolvedCover =
-          extractedUrl || (item.collectionName && albumKey ? siblingAlbumCovers.get(albumKey) || '' : '');
-        if (resolvedCover) {
-          item.posterUrl = resolvedCover;
-          changed = true;
-          if (item.collectionName && albumKey && !siblingAlbumCovers.has(albumKey)) {
-            siblingAlbumCovers.set(albumKey, resolvedCover);
+        if (extractedUrl) {
+          if (item.posterUrl !== extractedUrl) {
+            item.posterUrl = extractedUrl;
+            changed = true;
           }
+          if (albumKey) {
+            siblingAlbumCovers.set(albumKey, extractedUrl);
+          }
+        } else if (!item.posterUrl && albumKey && siblingAlbumCovers.has(albumKey)) {
+          item.posterUrl = siblingAlbumCovers.get(albumKey) || '';
+          if (item.posterUrl) changed = true;
         }
         audioCoverProbeStampCache.set(item.id, stamp);
       }
@@ -3403,7 +3467,7 @@ async function backfillMissingAudioMetadataOnStartup(
 
     if (totalUpdatedCount > 0) {
       bumpCatalogRevision();
-      console.log(`[PlayOn] Backfilled embedded metadata/artwork for ${totalUpdatedCount} audio track(s).`);
+      console.log(`[PlayOn] Synced embedded metadata/artwork for ${totalUpdatedCount} audio track(s).`);
     }
   } catch (err) {
     console.warn('[PlayOn] Audio metadata startup backfill failed:', err);
@@ -3641,24 +3705,11 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
         });
         if (existingMatch.mediaKind === 'audio') {
           if (!isManualMetadataLocked(existingMatch)) {
-            const cleanedExisting = sanitizeMusicGenreLabel(existingMatch.genre, {
-              sourceLabel: folder.label,
-              artistName: existingMatch.artistName,
-              collectionName: existingMatch.collectionName,
-            });
-            const missingAudioMetadata =
-              !existingMatch.artistName ||
-              !existingMatch.collectionName ||
-              !existingMatch.bitrateKbps ||
-              !existingMatch.durationSec ||
-              !cleanedExisting ||
-              (!existingMatch.year && !existingMatch.yearVerified);
             const stamp = existingStat
               ? `${existingStat.size}:${Math.round(existingStat.mtimeMs)}`
               : '';
             const needsAudioProbe =
-              fileChanged ||
-              (missingAudioMetadata && (!stamp || audioTagProbeStampCache.get(existingMatch.id) !== stamp));
+              fileChanged || !stamp || audioTagProbeStampCache.get(existingMatch.id) !== stamp;
             if (needsAudioProbe) {
               if (reprobedForExisting === undefined) {
                 reprobedForExisting = await probeMediaFileAsync(fullFilePath);
@@ -3682,12 +3733,20 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
               itemUpdated = true;
             }
             if (
-              !existingMatch.posterUrl &&
-              (fileChanged || !stamp || audioCoverProbeStampCache.get(existingMatch.id) !== stamp)
+              fileChanged ||
+              !existingMatch.posterUrl ||
+              !stamp ||
+              audioCoverProbeStampCache.get(existingMatch.id) !== stamp
             ) {
-              const extractedCover = await persistAudioCoverFromFile(fullFilePath);
-              if (extractedCover) {
+              const extractedCover = await persistAudioCoverFromFile(fullFilePath, {
+                allowFolderCover: false,
+              });
+              if (extractedCover && existingMatch.posterUrl !== extractedCover) {
+                const previousCover = existingMatch.posterUrl;
                 existingMatch.posterUrl = extractedCover;
+                if (previousCover) {
+                  cleanupReplacedCoverFile(previousCover, catalog, existingMatch.id);
+                }
                 itemUpdated = true;
               }
               if (stamp) {
@@ -3745,8 +3804,10 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
           : audioMetadata?.genre || parsed.detectedGenre || undefined;
 
       const extractedAudioCover =
-        mediaKind === 'audio' ? await persistAudioCoverFromFile(fullFilePath) : null;
-      const explicitScannedYear = parsed.year || probed?.year;
+        mediaKind === 'audio'
+          ? await persistAudioCoverFromFile(fullFilePath, { allowFolderCover: false })
+          : null;
+      const explicitScannedYear = probed?.year || parsed.year;
       const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
         title: audioMetadata?.title || parsed.cleanTitle,
@@ -8484,7 +8545,18 @@ async function startServer() {
           visibility,
         };
 
-        if (req.headers['x-media-auto-enrich'] !== '0') {
+        const uploadedAudioCover =
+          mediaKind === 'audio'
+            ? await persistAudioCoverFromFile(destPath, { allowFolderCover: false })
+            : null;
+        if (uploadedAudioCover) {
+          newItem.posterUrl = uploadedAudioCover;
+        }
+
+        if (
+          req.headers['x-media-auto-enrich'] !== '0' &&
+          isAutomaticMetadataEnrichmentAllowed(newItem)
+        ) {
           try {
             newItem = await applyMetadataCandidateToItem(newItem, undefined, {
               preserveTitle: Boolean(rawTitle),

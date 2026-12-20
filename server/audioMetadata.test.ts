@@ -58,7 +58,8 @@ test('parses ID3v2.3 UTF-16LE tags like Windows Explorer MP3 properties', () => 
 
 test('decodes ID3v1 numeric genre codes and keeps explicit text genres', () => {
   assert.equal(decodeId3Genre('(17)'), 'Rock');
-  assert.equal(decodeId3Genre('7'), 'Hip-Hop');
+  assert.equal(decodeId3Genre('7'), 'Hip Hop');
+  assert.equal(decodeId3Genre('(7)Hip-Hop Francophone'), 'Hip Hop Francophone');
   assert.equal(decodeId3Genre('(7)Hip Hop Français'), 'Hip Hop Français');
   assert.equal(decodeId3Genre('Country'), 'Country');
 });

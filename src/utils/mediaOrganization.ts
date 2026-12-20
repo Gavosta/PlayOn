@@ -156,11 +156,11 @@ const CANONICAL_GENRES: Record<string, string> = {
   funk: 'Funk',
   reggae: 'Reggae',
   ska: 'Ska',
-  rap: 'Rap & Hip-Hop',
-  'hip-hop': 'Hip-Hop',
-  'hip hop': 'Hip-Hop',
-  'hip hop francophone': 'Hip-Hop Francophone',
-  'hip-hop francophone': 'Hip-Hop Francophone',
+  rap: 'Rap & Hip Hop',
+  'hip-hop': 'Hip Hop',
+  'hip hop': 'Hip Hop',
+  'hip hop francophone': 'Hip Hop Francophone',
+  'hip-hop francophone': 'Hip Hop Francophone',
   'country francophone': 'Country Francophone',
   francophone: 'Francophone',
   trap: 'Trap',
@@ -223,6 +223,7 @@ const CANONICAL_GENRES: Record<string, string> = {
 
 const NON_MUSIC_GENRE_TOKENS = new Set([
   'musique',
+  'musiques',
   'music',
   'audio',
   'audio hote',
@@ -398,8 +399,11 @@ export function isNonMusicGenreToken(
 ): boolean {
   const norm = normalizeDirectoryToken(String(value || ''));
   if (!norm) return true;
+  const compactNorm = norm.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
   if (GENERIC_ROOT_CONTAINERS.has(norm) || GENERIC_SOURCE_LABELS.has(norm)) return true;
-  if (NON_MUSIC_GENRE_TOKENS.has(norm)) return true;
+  if (NON_MUSIC_GENRE_TOKENS.has(norm) || (compactNorm && NON_MUSIC_GENRE_TOKENS.has(compactNorm))) {
+    return true;
+  }
   if (item?.sourceLabel && normalizeDirectoryToken(item.sourceLabel) === norm) return true;
   if (item?.artistName && normalizeDirectoryToken(item.artistName) === norm) return true;
   if (item?.collectionName && normalizeDirectoryToken(item.collectionName) === norm) return true;
@@ -410,6 +414,7 @@ export function preserveRawMusicGenre(raw: string): string {
   return String(raw || '')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/[_]+/g, ' ')
+    .replace(/\bhip\s*[-–—]\s*hop\b/gi, 'Hip Hop')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -425,7 +430,10 @@ export function sanitizeMusicGenreLabel(
   for (const segment of raw.split(/\s*[,;/|]\s*/)) {
     const preserved = preserveRawMusicGenre(segment);
     if (!preserved || isNonMusicGenreToken(preserved, item)) continue;
-    const dedupeKey = normalizeDirectoryToken(preserved);
+    const dedupeKey = normalizeDirectoryToken(preserved)
+      .replace(/[-–—]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!seen.has(dedupeKey)) {
       seen.add(dedupeKey);
       parts.push(preserved);

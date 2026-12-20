@@ -47,7 +47,7 @@ const ID3V1_GENRES: Record<number, string> = {
   4: 'Disco',
   5: 'Funk',
   6: 'Grunge',
-  7: 'Hip-Hop',
+  7: 'Hip Hop',
   8: 'Jazz',
   9: 'Metal',
   10: 'New Age',
@@ -191,7 +191,7 @@ const ID3V1_GENRES: Record<number, string> = {
 };
 
 const MAX_HEADER_READ_BYTES = 4 * 1024 * 1024;
-const MAX_COVER_READ_BYTES = 10 * 1024 * 1024;
+const MAX_COVER_READ_BYTES = 16 * 1024 * 1024;
 const MAX_OGG_READ_BYTES = 256 * 1024;
 const MAX_MP4_ILST_READ_BYTES = 512 * 1024;
 const MAX_MP4_COVR_READ_BYTES = 12 * 1024 * 1024;
@@ -218,6 +218,12 @@ function parseYear(value?: string | null): number | undefined {
   return Number.isFinite(num) && num >= 1900 && num <= 2100 ? num : undefined;
 }
 
+function normalizeHipHopSpelling(value: string): string {
+  return value.replace(/\bhip\s*[-–—]\s*hop\b/gi, (match) =>
+    match[0] === match[0].toLowerCase() ? 'hip hop' : 'Hip Hop'
+  );
+}
+
 export function decodeId3Genre(raw?: string | null): string | undefined {
   const cleaned = cleanTagString(raw);
   if (!cleaned) return undefined;
@@ -226,7 +232,7 @@ export function decodeId3Genre(raw?: string | null): string | undefined {
   const prefixMatch = cleaned.match(/^\((\d{1,3})\)\s*(.+)$/);
   if (prefixMatch) {
     const tail = cleanTagString(prefixMatch[2]);
-    if (tail && !/^\(\d{1,3}\)$/.test(tail)) return tail;
+    if (tail && !/^\(\d{1,3}\)$/.test(tail)) return normalizeHipHopSpelling(tail);
     const code = Number(prefixMatch[1]);
     return ID3V1_GENRES[code] || tail;
   }
@@ -238,7 +244,7 @@ export function decodeId3Genre(raw?: string | null): string | undefined {
     return ID3V1_GENRES[code] || undefined;
   }
 
-  return cleaned;
+  return normalizeHipHopSpelling(cleaned);
 }
 
 export function estimateAudioBitrateKbps(
@@ -1183,7 +1189,11 @@ const SIDECAR_COVER_BASENAMES = new Set([
 ]);
 const SIDECAR_COVER_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
-export function findSidecarAudioCover(filePath: string): string | null {
+export function findSidecarAudioCover(
+  filePath: string,
+  options?: { allowFolderFallback?: boolean }
+): string | null {
+  const allowFolderFallback = options?.allowFolderFallback !== false;
   try {
     const dir = path.dirname(filePath);
     const trackStem = path.basename(filePath, path.extname(filePath)).toLowerCase();
@@ -1199,10 +1209,11 @@ export function findSidecarAudioCover(filePath: string): string | null {
       if (stem === trackStem) {
         return fullPath;
       }
-      if (!folderCandidate && SIDECAR_COVER_BASENAMES.has(stem)) {
+      if (allowFolderFallback && !folderCandidate && SIDECAR_COVER_BASENAMES.has(stem)) {
         folderCandidate = fullPath;
       }
     }
+    if (!allowFolderFallback) return null;
     if (folderCandidate) return folderCandidate;
 
     const dirName = path.basename(dir);

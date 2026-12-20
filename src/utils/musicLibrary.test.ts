@@ -130,7 +130,7 @@ test('advances, stops or wraps a music queue according to repeat mode', () => {
   assert.equal(getNextMusicTrack(queue, 'missing', 'all'), null);
 });
 
-test('excludes Cellulaire and Plex from music genres and preserves exact Hip Hop spelling', () => {
+test('excludes Cellulaire, Plex, and Musique from music genres and normalizes Hip Hop spelling', () => {
   const catalog = [
     track('cell', 'Track 1', {
       sourcePath: 'D:\\Musique\\Cellulaire\\Country\\Luke Combs\\1 2 Many.mp3',
@@ -150,19 +150,23 @@ test('excludes Cellulaire and Plex from music genres and preserves exact Hip Hop
     }),
     track('hh1', 'Track 3', { genre: 'Hip Hop', artistName: 'Artist A' }),
     track('hh2', 'Track 4', { genre: 'Hip-Hop', artistName: 'Artist B' }),
+    track('hhfr', 'Track 5', { genre: 'Hip-Hop Francophone', artistName: 'Artist C' }),
+    track('mus', 'Track 6', { genre: 'Musique', artistName: 'Artist D' }),
   ];
 
   assert.equal(getMusicTrackGenre(catalog[0]), 'Country');
-  assert.equal(getMusicTrackGenre(catalog[1]), 'Hip-Hop');
+  assert.equal(getMusicTrackGenre(catalog[1]), 'Hip Hop');
   assert.equal(getMusicTrackGenre(catalog[2]), 'Hip Hop');
-  assert.equal(getMusicTrackGenre(catalog[3]), 'Hip-Hop');
-  assert.deepEqual(extractMusicGenres(catalog), ['Country', 'Hip Hop', 'Hip-Hop']);
-  assert.equal(groupMusicByArtist(catalog).length, 4);
+  assert.equal(getMusicTrackGenre(catalog[3]), 'Hip Hop');
+  assert.equal(getMusicTrackGenre(catalog[4]), 'Hip Hop Francophone');
+  assert.equal(getMusicTrackGenre(catalog[5]), '');
+  assert.deepEqual(extractMusicGenres(catalog), ['Country', 'Hip Hop', 'Hip Hop Francophone']);
+  assert.equal(groupMusicByArtist(catalog).length, 6);
   const albums = groupMusicByAlbum(catalog);
   assert.equal(albums.find((album) => album.name === 'Extrait')?.year, undefined);
   assert.equal(albums.find((album) => album.name === 'What You See Is What You Get')?.year, 2019);
   assert.deepEqual(
     groupMusicByGenre(catalog).map((genre) => genre.name),
-    ['Country', 'Hip Hop', 'Hip-Hop']
+    ['Country', 'Hip Hop', 'Hip Hop Francophone']
   );
 });
