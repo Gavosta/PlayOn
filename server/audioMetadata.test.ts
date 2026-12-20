@@ -6,6 +6,8 @@ import test from 'node:test';
 import {
   decodeId3Genre,
   estimateAudioBitrateKbps,
+  extractEmbeddedAudioCover,
+  findSidecarAudioCover,
   parseFlacHeaderBuffer,
   parseId3v1Buffer,
   parseId3v2Buffer,
@@ -159,4 +161,47 @@ test('estimates bitrate from file size and duration safely', () => {
   assert.equal(estimateAudioBitrateKbps(7_200_000, 180), 320);
   assert.equal(estimateAudioBitrateKbps(0, 180), undefined);
   assert.equal(estimateAudioBitrateKbps(7_200_000, 0), undefined);
+});
+
+test('extracts embedded ID3v2 APIC JPEG cover art and detects sidecar cover.jpg', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'playon-audio-cover-'));
+  try {
+    const fakeJpeg = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0xff, 0xd9,
+    ]);
+    const apicPayload = Buffer.concat([
+      Buffer.from([0x00]), // ISO-8859-1
+      Buffer.from('image/jpeg\0', 'latin1'),
+      Buffer.from([0x03]), // Front cover
+      Buffer.from('\0', 'latin1'), // Empty description
+      fakeJpeg,
+    ]);
+    const apicHeader = Buffer.alloc(10);
+    apicHeader.write('APIC', 0, 4, 'latin1');
+    apicHeader.writeUInt32BE(apicPayload.length, 4);
+    const frames = Buffer.concat([
+      apicHeader,
+      apicPayload,
+      buildId3v23TextFrame('TIT2', 'Bad Boy', true),
+    ]);
+    const tagHeader = Buffer.concat([
+      Buffer.from('ID3', 'latin1'),
+      Buffer.from([0x03, 0x00, 0x00]),
+      encodeSynchsafe(frames.length),
+    ]);
+    const mp3Path = path.join(tmpDir, 'Bad Boy.mp3');
+    fs.writeFileSync(mp3Path, Buffer.concat([tagHeader, frames, Buffer.alloc(512, 0)]));
+
+    const cover = extractEmbeddedAudioCover(mp3Path);
+    assert.ok(cover);
+    assert.equal(cover.ext, 'jpg');
+    assert.equal(cover.mime, 'image/jpeg');
+    assert.deepEqual(cover.data, fakeJpeg);
+
+    const sidecarPath = path.join(tmpDir, 'cover.jpg');
+    fs.writeFileSync(sidecarPath, fakeJpeg);
+    assert.equal(findSidecarAudioCover(mp3Path), sidecarPath);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

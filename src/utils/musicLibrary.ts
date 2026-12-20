@@ -125,3 +125,139 @@ export function filterAndSortMusicTracks(
   });
   return tracks;
 }
+
+export type MusicBrowseTab = 'tracks' | 'artists' | 'albums' | 'genres';
+
+export interface MusicArtistGroup {
+  key: string;
+  name: string;
+  trackCount: number;
+  albumCount: number;
+  coverUrls: string[];
+  tracks: MediaItem[];
+}
+
+export interface MusicAlbumGroup {
+  key: string;
+  name: string;
+  artistName: string;
+  year?: number;
+  trackCount: number;
+  coverUrl: string;
+  tracks: MediaItem[];
+}
+
+export interface MusicGenreGroup {
+  key: string;
+  name: string;
+  trackCount: number;
+  coverUrls: string[];
+  tracks: MediaItem[];
+}
+
+export function groupMusicByArtist(tracks: MediaItem[]): MusicArtistGroup[] {
+  const map = new Map<
+    string,
+    { name: string; albums: Set<string>; covers: Set<string>; tracks: MediaItem[] }
+  >();
+  for (const item of tracks) {
+    const name = (item.artistName || '').trim() || 'Artiste inconnu';
+    const key = normalizeSearchText(name) || 'artiste-inconnu';
+    let entry = map.get(key);
+    if (!entry) {
+      entry = { name, albums: new Set(), covers: new Set(), tracks: [] };
+      map.set(key, entry);
+    }
+    entry.tracks.push(item);
+    const album = (item.collectionName || '').trim();
+    if (album) entry.albums.add(normalizeSearchText(album));
+    if (item.posterUrl && entry.covers.size < 4) {
+      entry.covers.add(item.posterUrl);
+    }
+  }
+  const collator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
+  return Array.from(map.entries())
+    .map(([key, entry]) => ({
+      key,
+      name: entry.name,
+      trackCount: entry.tracks.length,
+      albumCount: entry.albums.size,
+      coverUrls: Array.from(entry.covers),
+      tracks: entry.tracks,
+    }))
+    .sort((a, b) => collator.compare(a.name, b.name));
+}
+
+export function groupMusicByAlbum(tracks: MediaItem[]): MusicAlbumGroup[] {
+  const map = new Map<
+    string,
+    { name: string; artistName: string; year?: number; coverUrl: string; tracks: MediaItem[] }
+  >();
+  for (const item of tracks) {
+    const name = (item.collectionName || '').trim() || 'Album inconnu';
+    const artistName = (item.artistName || '').trim();
+    const key = `${normalizeSearchText(name)}::${normalizeSearchText(artistName)}`;
+    let entry = map.get(key);
+    if (!entry) {
+      entry = {
+        name,
+        artistName,
+        year: item.yearVerified && item.year ? item.year : undefined,
+        coverUrl: item.posterUrl || '',
+        tracks: [],
+      };
+      map.set(key, entry);
+    }
+    entry.tracks.push(item);
+    if (!entry.coverUrl && item.posterUrl) entry.coverUrl = item.posterUrl;
+    if (!entry.year && item.yearVerified && item.year) entry.year = item.year;
+  }
+  const collator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
+  return Array.from(map.entries())
+    .map(([key, entry]) => ({
+      key,
+      name: entry.name,
+      artistName: entry.artistName,
+      year: entry.year,
+      trackCount: entry.tracks.length,
+      coverUrl: entry.coverUrl,
+      tracks: entry.tracks,
+    }))
+    .sort(
+      (a, b) =>
+        collator.compare(a.name, b.name) || collator.compare(a.artistName, b.artistName)
+    );
+}
+
+export function groupMusicByGenre(tracks: MediaItem[]): MusicGenreGroup[] {
+  const map = new Map<string, { name: string; covers: Set<string>; tracks: MediaItem[] }>();
+  for (const item of tracks) {
+    const resolved = getMusicTrackGenre(item);
+    if (!resolved) continue;
+    for (const part of resolved.split(/\s*,\s*/)) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const key = normalizeSearchText(cleaned);
+      if (!key) continue;
+      let entry = map.get(key);
+      if (!entry) {
+        entry = { name: cleaned, covers: new Set(), tracks: [] };
+        map.set(key, entry);
+      }
+      entry.tracks.push(item);
+      if (item.posterUrl && entry.covers.size < 4) {
+        entry.covers.add(item.posterUrl);
+      }
+    }
+  }
+  const collator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
+  return Array.from(map.entries())
+    .map(([key, entry]) => ({
+      key,
+      name: entry.name,
+      trackCount: entry.tracks.length,
+      coverUrls: Array.from(entry.covers),
+      tracks: entry.tracks,
+    }))
+    .sort((a, b) => collator.compare(a.name, b.name));
+}

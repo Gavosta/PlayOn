@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Check,
+  Disc3,
   ListMusic,
+  Mic2,
   Music2,
   Pencil,
   Play,
@@ -12,6 +15,7 @@ import {
   Repeat,
   Search,
   Shuffle,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +26,10 @@ import {
   extractMusicGenres,
   filterAndSortMusicTracks,
   getMusicTrackGenre,
+  groupMusicByAlbum,
+  groupMusicByArtist,
+  groupMusicByGenre,
+  type MusicBrowseTab,
   type MusicSortDirection,
 } from '../utils/musicLibrary';
 
@@ -161,6 +169,9 @@ export function MusicLibraryView({
   const [query, setQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState('');
   const [sortDirection, setSortDirection] = useState<MusicSortDirection>('asc');
+  const [browseTab, setBrowseTab] = useState<MusicBrowseTab>('tracks');
+  const [selectedArtistKey, setSelectedArtistKey] = useState<string | null>(null);
+  const [selectedAlbumKey, setSelectedAlbumKey] = useState<string | null>(null);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(new Set());
 
@@ -237,10 +248,49 @@ export function MusicLibraryView({
     [activePlaylist, allMusicTracks, getPlaylistTracks]
   );
 
-  const tracks = useMemo(
+  const baseFilteredTracks = useMemo(
     () => filterAndSortMusicTracks(sourceTracks, query, sortDirection, effectiveGenreFilter),
     [sourceTracks, query, sortDirection, effectiveGenreFilter]
   );
+
+  const artistGroups = useMemo(
+    () => groupMusicByArtist(baseFilteredTracks),
+    [baseFilteredTracks]
+  );
+  const albumGroups = useMemo(
+    () => groupMusicByAlbum(baseFilteredTracks),
+    [baseFilteredTracks]
+  );
+  const genreGroups = useMemo(
+    () => groupMusicByGenre(filterAndSortMusicTracks(sourceTracks, query, sortDirection, '')),
+    [sourceTracks, query, sortDirection]
+  );
+
+  const selectedArtistGroup = useMemo(
+    () =>
+      selectedArtistKey
+        ? artistGroups.find((group) => group.key === selectedArtistKey) || null
+        : null,
+    [artistGroups, selectedArtistKey]
+  );
+  const selectedAlbumGroup = useMemo(
+    () =>
+      selectedAlbumKey
+        ? albumGroups.find((group) => group.key === selectedAlbumKey) || null
+        : null,
+    [albumGroups, selectedAlbumKey]
+  );
+
+  const tracks = useMemo(() => {
+    if (selectedAlbumGroup) return selectedAlbumGroup.tracks;
+    if (selectedArtistGroup) return selectedArtistGroup.tracks;
+    return baseFilteredTracks;
+  }, [baseFilteredTracks, selectedAlbumGroup, selectedArtistGroup]);
+
+  const showGridMode =
+    !selectedArtistGroup &&
+    !selectedAlbumGroup &&
+    (browseTab === 'artists' || browseTab === 'albums' || browseTab === 'genres');
 
   const visibleTotalDurationSec = useMemo(
     () => tracks.reduce((sum, track) => sum + (Number(track.durationSec) || 0), 0),
@@ -694,6 +744,61 @@ export function MusicLibraryView({
           </button>
         </div>
       </div>
+
+      {/* Plex-style Organization Tabs */}
+      <nav
+        aria-label="Affichage de la bibliothèque musicale"
+        className="flex flex-wrap items-center gap-1.5 border-b border-white/[0.08] pb-3"
+      >
+        {(
+          [
+            { id: 'tracks', label: 'Morceaux', count: baseFilteredTracks.length, Icon: Music2 },
+            { id: 'artists', label: 'Artistes', count: artistGroups.length, Icon: Mic2 },
+            { id: 'albums', label: 'Albums', count: albumGroups.length, Icon: Disc3 },
+            { id: 'genres', label: 'Genres', count: genreGroups.length, Icon: Tag },
+          ] as const
+        ).map(({ id, label, count, Icon }) => {
+          const isActive = browseTab === id && !selectedArtistGroup && !selectedAlbumGroup;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setBrowseTab(id);
+                setSelectedArtistKey(null);
+                setSelectedAlbumKey(null);
+                if (id === 'genres') {
+                  setSelectedGenre('');
+                }
+              }}
+              aria-current={isActive ? 'page' : undefined}
+              className={`inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors ${
+                isActive
+                  ? 'bg-[#FB923C]/15 text-[#FDBA74]'
+                  : 'text-[#9AA3B2] hover:bg-white/[0.05] hover:text-[#F4F5F7]'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{label}</span>
+              <span className="font-mono text-xs opacity-70 tabular-nums">{count}</span>
+            </button>
+          );
+        })}
+
+        {(selectedArtistGroup || selectedAlbumGroup) && (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedArtistKey(null);
+              setSelectedAlbumKey(null);
+            }}
+            className="ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-white/10 px-3 text-xs font-medium text-[#D1D5DB] hover:border-[#FB923C]/40 hover:text-white"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            {selectedAlbumGroup ? 'Albums' : 'Artistes'}
+          </button>
+        )}
+      </nav>
 
       {/* Inline Feedback Messages */}
       {playlistError && (
@@ -1166,7 +1271,184 @@ export function MusicLibraryView({
             </div>
           )}
 
-          {/* Tracklist Container */}
+          {/* Active Artist / Album Drill-Down Banner */}
+          {(selectedArtistGroup || selectedAlbumGroup) && !editingPlaylist && (
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/[0.08] bg-[#11151E] p-4">
+              <div className="flex min-w-0 items-center gap-4">
+                <PlaylistArtwork
+                  covers={
+                    selectedAlbumGroup
+                      ? selectedAlbumGroup.coverUrl
+                        ? [getFastCoverUrl(selectedAlbumGroup.coverUrl, 'thumb')]
+                        : []
+                      : (selectedArtistGroup?.coverUrls || []).map((url) =>
+                          getFastCoverUrl(url, 'thumb')
+                        )
+                  }
+                  sizeClass="h-16 w-16"
+                />
+                <div className="min-w-0">
+                  <h2 className="truncate font-display text-xl font-bold text-[#F4F5F7]">
+                    {selectedAlbumGroup ? selectedAlbumGroup.name : selectedArtistGroup?.name}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#9AA3B2] tabular-nums">
+                    {[
+                      selectedAlbumGroup?.artistName,
+                      selectedAlbumGroup?.year ? String(selectedAlbumGroup.year) : '',
+                      `${tracks.length} morceau${tracks.length === 1 ? '' : 'x'}`,
+                      selectedArtistGroup && selectedArtistGroup.albumCount > 0
+                        ? `${selectedArtistGroup.albumCount} album${selectedArtistGroup.albumCount === 1 ? '' : 's'}`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => startPlayback(tracks, tracks[0]?.id || '')}
+                disabled={tracks.length === 0}
+                className="playon-btn-primary inline-flex min-h-10 items-center gap-2 rounded-xl px-4 text-sm disabled:opacity-40"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                Tout lire
+              </button>
+            </div>
+          )}
+
+          {/* Plex-style Artists / Albums / Genres Grid */}
+          {showGridMode ? (
+            <div className="rounded-2xl border border-white/[0.08] bg-[#11151E] p-4 sm:p-5">
+              {browseTab === 'artists' &&
+                (artistGroups.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">
+                    {artistGroups.map((artist) => (
+                      <button
+                        key={artist.key}
+                        type="button"
+                        onClick={() => {
+                          setSelectedArtistKey(artist.key);
+                          setSelectedAlbumKey(null);
+                        }}
+                        className="group flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0D1017]/60 p-3 text-left transition-colors hover:border-[#FB923C]/40 hover:bg-[#171C28]"
+                      >
+                        <div className="aspect-square w-full overflow-hidden rounded-lg">
+                          <PlaylistArtwork
+                            covers={artist.coverUrls.map((url) => getFastCoverUrl(url, 'thumb'))}
+                            sizeClass="h-full w-full"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-[#F4F5F7] group-hover:text-[#FDBA74]">
+                            {artist.name}
+                          </p>
+                          <p className="truncate text-xs text-[#9AA3B2] tabular-nums">
+                            {artist.trackCount} titre{artist.trackCount === 1 ? '' : 's'}
+                            {artist.albumCount > 0
+                              ? ` · ${artist.albumCount} album${artist.albumCount === 1 ? '' : 's'}`
+                              : ''}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="py-12 text-center text-sm text-[#9AA3B2]">Aucun artiste trouvé.</p>
+                ))}
+
+              {browseTab === 'albums' &&
+                (albumGroups.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">
+                    {albumGroups.map((album) => {
+                      const cover = getFastCoverUrl(album.coverUrl, 'thumb');
+                      return (
+                        <button
+                          key={album.key}
+                          type="button"
+                          onClick={() => {
+                            setSelectedAlbumKey(album.key);
+                            setSelectedArtistKey(null);
+                          }}
+                          className="group flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0D1017]/60 p-3 text-left transition-colors hover:border-[#FB923C]/40 hover:bg-[#171C28]"
+                        >
+                          <div className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg bg-[#171C28] text-[#FB923C]/80">
+                            <Disc3 className="h-10 w-10" />
+                            {cover && (
+                              <img
+                                src={cover}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                loading="lazy"
+                                onError={(event) => {
+                                  event.currentTarget.style.display = 'none';
+                                }}
+                                className="absolute inset-0 h-full w-full object-cover"
+                              />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-[#F4F5F7] group-hover:text-[#FDBA74]">
+                              {album.name}
+                            </p>
+                            <p className="truncate text-xs text-[#9AA3B2] tabular-nums">
+                              {[
+                                album.artistName,
+                                album.year ? String(album.year) : '',
+                                `${album.trackCount} titre${album.trackCount === 1 ? '' : 's'}`,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="py-12 text-center text-sm text-[#9AA3B2]">Aucun album trouvé.</p>
+                ))}
+
+              {browseTab === 'genres' &&
+                (genreGroups.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">
+                    {genreGroups.map((genre) => (
+                      <button
+                        key={genre.key}
+                        type="button"
+                        onClick={() => {
+                          setSelectedGenre(genre.name);
+                          setBrowseTab('tracks');
+                          setSelectedArtistKey(null);
+                          setSelectedAlbumKey(null);
+                        }}
+                        className="group flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0D1017]/60 p-3 text-left transition-colors hover:border-[#FB923C]/40 hover:bg-[#171C28]"
+                      >
+                        <div className="aspect-square w-full overflow-hidden rounded-lg">
+                          <PlaylistArtwork
+                            covers={genre.coverUrls.map((url) => getFastCoverUrl(url, 'thumb'))}
+                            sizeClass="h-full w-full"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-[#F4F5F7] group-hover:text-[#FDBA74]">
+                            {genre.name}
+                          </p>
+                          <p className="truncate text-xs text-[#9AA3B2] tabular-nums">
+                            {genre.trackCount} titre{genre.trackCount === 1 ? '' : 's'}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="py-12 text-center text-sm text-[#9AA3B2]">
+                    Aucun genre musical détecté.
+                  </p>
+                ))}
+            </div>
+          ) : (
+          /* Tracklist Container */
           <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#11151E]">
             {/* Tracklist Column Header */}
             <div className="hidden grid-cols-[36px_44px_minmax(0,2fr)_minmax(0,1.25fr)_minmax(0,1.25fr)_minmax(0,1fr)_78px_56px_44px] items-center gap-3 border-b border-white/[0.08] px-4 py-2.5 text-xs font-medium text-[#9AA3B2] md:grid">
@@ -1335,6 +1617,7 @@ export function MusicLibraryView({
               </div>
             )}
           </div>
+          )}
         </div>
       </div>
     </section>

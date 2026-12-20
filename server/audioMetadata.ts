@@ -13,6 +13,12 @@ export interface EmbeddedAudioTags {
   isLosslessAudio?: boolean;
 }
 
+export interface EmbeddedAudioCover {
+  data: Buffer;
+  ext: 'jpg' | 'png' | 'webp' | 'gif';
+  mime: string;
+}
+
 const AUDIO_FILE_EXTENSIONS = new Set([
   '.mp3',
   '.flac',
@@ -185,8 +191,10 @@ const ID3V1_GENRES: Record<number, string> = {
 };
 
 const MAX_HEADER_READ_BYTES = 4 * 1024 * 1024;
+const MAX_COVER_READ_BYTES = 10 * 1024 * 1024;
 const MAX_OGG_READ_BYTES = 256 * 1024;
 const MAX_MP4_ILST_READ_BYTES = 512 * 1024;
+const MAX_MP4_COVR_READ_BYTES = 12 * 1024 * 1024;
 
 export function isAudioFileExtension(filePath: string): boolean {
   return AUDIO_FILE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
@@ -680,7 +688,7 @@ export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | nul
     const ext = path.extname(filePath).toLowerCase();
     let result: EmbeddedAudioTags = {};
 
-    // ID3v2 header (MP3, WAV, etc.)
+    // ID3v2 header (MP3, WAV, etc.) — seek past large APIC frames so trailing text frames are still read
     if (magic[0] === 0x49 && magic[1] === 0x44 && magic[2] === 0x33 && magicBytes >= 10) {
       const id3Size = readSynchsafeInt(magic, 6);
       const readLen = Math.min(stat.size, 10 + id3Size, MAX_HEADER_READ_BYTES);
@@ -688,6 +696,12 @@ export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | nul
         const buf = Buffer.alloc(readLen);
         fs.readSync(fd, buf, 0, readLen, 0);
         result = mergeEmbeddedTags(result, parseId3v2Buffer(buf));
+      }
+      if (
+        10 + id3Size > MAX_HEADER_READ_BYTES &&
+        (!result.title || !result.artistName || !result.albumName || !result.genre || !result.year)
+      ) {
+        result = mergeEmbeddedTags(result, readId3v2TagsFromFd(fd, stat.size));
       }
     }
 
@@ -743,5 +757,468 @@ export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | nul
         // Ignore close errors
       }
     }
+  }
+}
+
+function detectImageFormatFromBytes(
+  data: Buffer
+): { ext: 'jpg' | 'png' | 'webp' | 'gif'; mime: string } | null {
+  if (!data || data.length < 12) return null;
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  if (
+    data[0] === 0x89 &&
+    data[1] === 0x50 &&
+    data[2] === 0x4e &&
+    data[3] === 0x47 &&
+    data[4] === 0x0d &&
+    data[5] === 0x0a &&
+    data[6] === 0x1a &&
+    data[7] === 0x0a
+  ) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  if (
+    data.subarray(0, 4).toString('latin1') === 'RIFF' &&
+    data.subarray(8, 12).toString('latin1') === 'WEBP'
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  const gifHead = data.subarray(0, 6).toString('latin1');
+  if (gifHead === 'GIF87a' || gifHead === 'GIF89a') {
+    return { ext: 'gif', mime: 'image/gif' };
+  }
+  return null;
+}
+
+function findTerminatedOffset(buf: Buffer, start: number, encoding: number): number {
+  if (encoding === 1 || encoding === 2) {
+    for (let i = start; i + 1 < buf.length; i += 2) {
+      if (buf[i] === 0x00 && buf[i + 1] === 0x00) {
+        return i + 2;
+      }
+    }
+    return -1;
+  }
+  const idx = buf.indexOf(0x00, start);
+  return idx >= 0 ? idx + 1 : -1;
+}
+
+function parseId3ApicPayload(payload: Buffer): { pictureType: number; cover: EmbeddedAudioCover } | null {
+  if (payload.length < 16) return null;
+  const encoding = payload[0];
+  const mimeEnd = payload.indexOf(0x00, 1);
+  if (mimeEnd < 0 || mimeEnd + 2 >= payload.length) return null;
+  const pictureType = payload[mimeEnd + 1];
+  const descEnd = findTerminatedOffset(payload, mimeEnd + 2, encoding);
+  if (descEnd < 0 || descEnd >= payload.length) return null;
+  const data = payload.subarray(descEnd);
+  if (data.length < 12 || data.length > MAX_COVER_READ_BYTES) return null;
+  const format = detectImageFormatFromBytes(data);
+  if (!format) return null;
+  return { pictureType, cover: { data: Buffer.from(data), ext: format.ext, mime: format.mime } };
+}
+
+function parseId3PicPayload(payload: Buffer): { pictureType: number; cover: EmbeddedAudioCover } | null {
+  if (payload.length < 16) return null;
+  const encoding = payload[0];
+  const pictureType = payload[4];
+  const descEnd = findTerminatedOffset(payload, 5, encoding);
+  if (descEnd < 0 || descEnd >= payload.length) return null;
+  const data = payload.subarray(descEnd);
+  if (data.length < 12 || data.length > MAX_COVER_READ_BYTES) return null;
+  const format = detectImageFormatFromBytes(data);
+  if (!format) return null;
+  return { pictureType, cover: { data: Buffer.from(data), ext: format.ext, mime: format.mime } };
+}
+
+function parseFlacPicturePayload(
+  payload: Buffer
+): { pictureType: number; cover: EmbeddedAudioCover } | null {
+  if (payload.length < 32) return null;
+  let pos = 0;
+  const pictureType = payload.readUInt32BE(pos);
+  pos += 4;
+  const mimeLen = payload.readUInt32BE(pos);
+  pos += 4;
+  if (pos + mimeLen + 4 > payload.length) return null;
+  pos += mimeLen;
+  const descLen = payload.readUInt32BE(pos);
+  pos += 4;
+  if (pos + descLen + 20 > payload.length) return null;
+  pos += descLen + 16; // skip width, height, depth, colors
+  const dataLen = payload.readUInt32BE(pos);
+  pos += 4;
+  if (dataLen < 12 || dataLen > MAX_COVER_READ_BYTES || pos + dataLen > payload.length) return null;
+  const data = payload.subarray(pos, pos + dataLen);
+  const format = detectImageFormatFromBytes(data);
+  if (!format) return null;
+  return { pictureType, cover: { data: Buffer.from(data), ext: format.ext, mime: format.mime } };
+}
+
+function readId3v2TagsFromFd(fd: number, fileSize: number): EmbeddedAudioTags | null {
+  const header = Buffer.alloc(10);
+  if (fs.readSync(fd, header, 0, 10, 0) < 10) return null;
+  if (header[0] !== 0x49 || header[1] !== 0x44 || header[2] !== 0x33) return null;
+  const majorVersion = header[3];
+  if (majorVersion < 2 || majorVersion > 4) return null;
+  const flags = header[5];
+  if ((flags & 0x80) !== 0) return null; // unsyncAll handled by buffer path
+  const hasExtendedHeader = (flags & 0x40) !== 0;
+  const tagSize = readSynchsafeInt(header, 6);
+  const tagEnd = Math.min(fileSize, 10 + tagSize);
+  let pos = 10;
+
+  if (hasExtendedHeader && majorVersion >= 3 && pos + 4 <= tagEnd) {
+    const extBuf = Buffer.alloc(4);
+    if (fs.readSync(fd, extBuf, 0, 4, pos) < 4) return null;
+    const extSize = majorVersion === 4 ? readSynchsafeInt(extBuf, 0) : extBuf.readUInt32BE(0);
+    pos += majorVersion === 4 ? Math.max(4, extSize) : 4 + Math.max(0, extSize);
+  }
+
+  const tags: EmbeddedAudioTags = {};
+  let albumArtist: string | undefined;
+  const frameHead = Buffer.alloc(10);
+  const textFrameIds = new Set(['TT2', 'TP1', 'TP2', 'TAL', 'TCO', 'TYE', 'TIT2', 'TPE1', 'TPE2', 'TALB', 'TCON', 'TYER', 'TDRC']);
+  let iterations = 0;
+
+  while (pos < tagEnd && iterations < 512) {
+    iterations += 1;
+    const headLen = majorVersion === 2 ? 6 : 10;
+    if (pos + headLen > tagEnd) break;
+    if (fs.readSync(fd, frameHead, 0, headLen, pos) < headLen) break;
+    const frameId =
+      majorVersion === 2
+        ? frameHead.subarray(0, 3).toString('latin1')
+        : frameHead.subarray(0, 4).toString('latin1');
+    if (majorVersion === 2 ? !/^[A-Z0-9]{3}$/.test(frameId) : !/^[A-Z0-9]{4}$/.test(frameId)) {
+      break;
+    }
+    const rawSize =
+      majorVersion === 2
+        ? (frameHead[3] << 16) | (frameHead[4] << 8) | frameHead[5]
+        : majorVersion === 4
+          ? readSynchsafeInt(frameHead, 4)
+          : frameHead.readUInt32BE(4);
+    const frameFlags2 = majorVersion === 4 ? frameHead[9] : 0;
+    pos += headLen;
+    if (rawSize <= 0 || pos + rawSize > tagEnd) break;
+
+    if (textFrameIds.has(frameId) && rawSize <= 64 * 1024) {
+      let payload: Buffer = Buffer.alloc(rawSize);
+      if (fs.readSync(fd, payload, 0, rawSize, pos) === rawSize) {
+        if (majorVersion === 4) {
+          if ((frameFlags2 & 0x01) !== 0 && payload.length > 4) payload = payload.subarray(4);
+          if ((frameFlags2 & 0x02) !== 0) payload = removeUnsyncBytes(payload);
+        }
+        if ((frameId === 'TIT2' || frameId === 'TT2') && !tags.title) tags.title = decodeId3TextFrame(payload);
+        else if ((frameId === 'TPE1' || frameId === 'TP1') && !tags.artistName) tags.artistName = decodeId3TextFrame(payload);
+        else if ((frameId === 'TPE2' || frameId === 'TP2') && !albumArtist) albumArtist = decodeId3TextFrame(payload);
+        else if ((frameId === 'TALB' || frameId === 'TAL') && !tags.albumName) tags.albumName = decodeId3TextFrame(payload);
+        else if ((frameId === 'TCON' || frameId === 'TCO') && !tags.genre) tags.genre = decodeId3Genre(decodeId3TextFrame(payload));
+        else if ((frameId === 'TYER' || frameId === 'TDRC' || frameId === 'TYE') && !tags.year) {
+          tags.year = parseYear(decodeId3TextFrame(payload));
+        }
+      }
+    }
+
+    pos += rawSize;
+  }
+
+  if (!tags.artistName && albumArtist) tags.artistName = albumArtist;
+  return hasAnyTag(tags) ? tags : null;
+}
+
+export function parseId3v2CoverFromBuffer(buf: Buffer): EmbeddedAudioCover | null {
+  if (buf.length < 10) return null;
+  if (buf[0] !== 0x49 || buf[1] !== 0x44 || buf[2] !== 0x33) return null;
+  const majorVersion = buf[3];
+  if (majorVersion < 2 || majorVersion > 4) return null;
+  const flags = buf[5];
+  const unsyncAll = (flags & 0x80) !== 0;
+  const hasExtendedHeader = (flags & 0x40) !== 0;
+  const tagSize = readSynchsafeInt(buf, 6);
+  if (tagSize <= 0) return null;
+
+  let body = buf.subarray(10, Math.min(buf.length, 10 + tagSize));
+  if (unsyncAll) body = removeUnsyncBytes(body);
+
+  let offset = 0;
+  if (hasExtendedHeader && majorVersion >= 3 && body.length >= 4) {
+    const extSize = majorVersion === 4 ? readSynchsafeInt(body, 0) : body.readUInt32BE(0);
+    offset += majorVersion === 4 ? Math.max(4, extSize) : 4 + Math.max(0, extSize);
+  }
+
+  let fallbackCover: EmbeddedAudioCover | null = null;
+  while (offset < body.length) {
+    const headLen = majorVersion === 2 ? 6 : 10;
+    if (offset + headLen > body.length) break;
+    const frameId =
+      majorVersion === 2
+        ? body.subarray(offset, offset + 3).toString('latin1')
+        : body.subarray(offset, offset + 4).toString('latin1');
+    if (majorVersion === 2 ? !/^[A-Z0-9]{3}$/.test(frameId) : !/^[A-Z0-9]{4}$/.test(frameId)) {
+      break;
+    }
+    const rawSize =
+      majorVersion === 2
+        ? (body[offset + 3] << 16) | (body[offset + 4] << 8) | body[offset + 5]
+        : majorVersion === 4
+          ? readSynchsafeInt(body, offset + 4)
+          : body.readUInt32BE(offset + 4);
+    const frameFlags2 = majorVersion === 4 ? body[offset + 9] : 0;
+    offset += headLen;
+    if (rawSize <= 0 || offset + rawSize > body.length) break;
+    let payload = body.subarray(offset, offset + rawSize);
+    offset += rawSize;
+
+    if (majorVersion === 2 && frameId === 'PIC') {
+      const parsed = parseId3PicPayload(payload);
+      if (parsed) {
+        if (parsed.pictureType === 3) return parsed.cover;
+        if (!fallbackCover) fallbackCover = parsed.cover;
+      }
+    } else if (majorVersion >= 3 && frameId === 'APIC') {
+      if (majorVersion === 4) {
+        if ((frameFlags2 & 0x01) !== 0 && payload.length > 4) payload = payload.subarray(4);
+        if ((frameFlags2 & 0x02) !== 0) payload = removeUnsyncBytes(payload);
+      }
+      const parsed = parseId3ApicPayload(payload);
+      if (parsed) {
+        if (parsed.pictureType === 3) return parsed.cover;
+        if (!fallbackCover) fallbackCover = parsed.cover;
+      }
+    }
+  }
+  return fallbackCover;
+}
+
+function readFlacCoverFromFd(fd: number, fileSize: number): EmbeddedAudioCover | null {
+  let offset = 4;
+  const header = Buffer.alloc(4);
+  let fallbackCover: EmbeddedAudioCover | null = null;
+  let iterations = 0;
+
+  while (offset + 4 <= fileSize && iterations < 128) {
+    iterations += 1;
+    if (fs.readSync(fd, header, 0, 4, offset) < 4) break;
+    const isLast = (header[0] & 0x80) !== 0;
+    const blockType = header[0] & 0x7f;
+    const blockLength = (header[1] << 16) | (header[2] << 8) | header[3];
+    offset += 4;
+    if (offset + blockLength > fileSize) break;
+
+    if (blockType === 6 && blockLength >= 32 && blockLength <= MAX_COVER_READ_BYTES) {
+      const payload = Buffer.alloc(blockLength);
+      if (fs.readSync(fd, payload, 0, blockLength, offset) === blockLength) {
+        const parsed = parseFlacPicturePayload(payload);
+        if (parsed) {
+          if (parsed.pictureType === 3) return parsed.cover;
+          if (!fallbackCover) fallbackCover = parsed.cover;
+        }
+      }
+    }
+
+    offset += blockLength;
+    if (isLast) break;
+  }
+  return fallbackCover;
+}
+
+function readOggCoverFromBuffer(buf: Buffer): EmbeddedAudioCover | null {
+  const marker = Buffer.from('METADATA_BLOCK_PICTURE=', 'latin1');
+  let searchFrom = 0;
+  let fallbackCover: EmbeddedAudioCover | null = null;
+
+  while (searchFrom < buf.length) {
+    const idx = buf.indexOf(marker, searchFrom);
+    if (idx < 0 || idx < 4) break;
+    const commentLen = buf.readUInt32LE(idx - 4);
+    const valueStart = idx + marker.length;
+    const valueLen = commentLen - marker.length;
+    if (valueLen > 16 && valueLen <= MAX_COVER_READ_BYTES * 2 && valueStart + valueLen <= buf.length) {
+      const b64 = buf.subarray(valueStart, valueStart + valueLen).toString('latin1').trim();
+      if (/^[A-Za-z0-9+/=\r\n]+$/.test(b64)) {
+        const raw = Buffer.from(b64, 'base64');
+        const parsed = parseFlacPicturePayload(raw);
+        if (parsed) {
+          if (parsed.pictureType === 3) return parsed.cover;
+          if (!fallbackCover) fallbackCover = parsed.cover;
+        }
+      }
+    }
+    searchFrom = idx + marker.length;
+  }
+  return fallbackCover;
+}
+
+function readMp4CoverFromFd(fd: number, fileSize: number): EmbeddedAudioCover | null {
+  const header = Buffer.alloc(16);
+  const MAX_MP4_ATOM_ITERATIONS = 4096;
+
+  const findChildAtom = (
+    start: number,
+    end: number,
+    targetType: string
+  ): { contentStart: number; atomEnd: number } | null => {
+    let pos = start;
+    let iterations = 0;
+    while (pos + 8 <= end && iterations < MAX_MP4_ATOM_ITERATIONS) {
+      iterations += 1;
+      if (fs.readSync(fd, header, 0, 8, pos) < 8) return null;
+      let size = header.readUInt32BE(0);
+      const type = header.subarray(4, 8).toString('latin1');
+      let headerSize = 8;
+      if (size === 1) {
+        if (pos + 16 > end) return null;
+        if (fs.readSync(fd, header, 8, 8, pos + 8) < 8) return null;
+        size = header.readUInt32BE(8) * 0x100000000 + header.readUInt32BE(12);
+        headerSize = 16;
+      } else if (size === 0) {
+        size = end - pos;
+      }
+      if (!Number.isFinite(size) || size < headerSize || pos + size > end) return null;
+      if (type === targetType) {
+        return { contentStart: pos + headerSize, atomEnd: pos + size };
+      }
+      pos += size;
+    }
+    return null;
+  };
+
+  const moov = findChildAtom(0, fileSize, 'moov');
+  if (!moov) return null;
+  const udta = findChildAtom(moov.contentStart, moov.atomEnd, 'udta');
+  if (!udta) return null;
+  const meta = findChildAtom(udta.contentStart, udta.atomEnd, 'meta');
+  if (!meta) return null;
+  const ilst = findChildAtom(meta.contentStart + 4, meta.atomEnd, 'ilst');
+  if (!ilst) return null;
+  const covr = findChildAtom(ilst.contentStart, ilst.atomEnd, 'covr');
+  if (!covr) return null;
+  const dataAtom = findChildAtom(covr.contentStart, covr.atomEnd, 'data');
+  if (!dataAtom) return null;
+
+  const dataLen = dataAtom.atomEnd - (dataAtom.contentStart + 8);
+  if (dataLen < 12 || dataLen > MAX_MP4_COVR_READ_BYTES) return null;
+  const dataBuf = Buffer.alloc(dataLen);
+  if (fs.readSync(fd, dataBuf, 0, dataLen, dataAtom.contentStart + 8) !== dataLen) return null;
+  const format = detectImageFormatFromBytes(dataBuf);
+  if (!format) return null;
+  return { data: dataBuf, ext: format.ext, mime: format.mime };
+}
+
+export function extractEmbeddedAudioCover(filePath: string): EmbeddedAudioCover | null {
+  if (!isAudioFileExtension(filePath)) return null;
+  let fd: number | null = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size < 32) return null;
+    fd = fs.openSync(filePath, 'r');
+    const magic = Buffer.alloc(12);
+    const magicBytes = fs.readSync(fd, magic, 0, Math.min(12, stat.size), 0);
+    if (magicBytes < 4) return null;
+    const ext = path.extname(filePath).toLowerCase();
+
+    if (magic[0] === 0x49 && magic[1] === 0x44 && magic[2] === 0x33 && magicBytes >= 10) {
+      const id3Size = readSynchsafeInt(magic, 6);
+      const readLen = Math.min(stat.size, 10 + id3Size, MAX_COVER_READ_BYTES);
+      if (readLen > 10) {
+        const buf = Buffer.alloc(readLen);
+        fs.readSync(fd, buf, 0, readLen, 0);
+        return parseId3v2CoverFromBuffer(buf);
+      }
+      return null;
+    }
+
+    if (magic.subarray(0, 4).toString('latin1') === 'fLaC') {
+      return readFlacCoverFromFd(fd, stat.size);
+    }
+
+    if (magic.subarray(0, 4).toString('latin1') === 'OggS') {
+      const readLen = Math.min(stat.size, 2 * 1024 * 1024);
+      const buf = Buffer.alloc(readLen);
+      fs.readSync(fd, buf, 0, readLen, 0);
+      return readOggCoverFromBuffer(buf);
+    }
+
+    if (
+      magicBytes >= 8 &&
+      (magic.subarray(4, 8).toString('latin1') === 'ftyp' ||
+        ext === '.m4a' ||
+        ext === '.mp4' ||
+        ext === '.alac')
+    ) {
+      return readMp4CoverFromFd(fd, stat.size);
+    }
+
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+}
+
+const SIDECAR_COVER_BASENAMES = new Set([
+  'cover',
+  'folder',
+  'album',
+  'front',
+  'artwork',
+  'albumart',
+  'albumartsmall',
+]);
+const SIDECAR_COVER_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+
+export function findSidecarAudioCover(filePath: string): string | null {
+  try {
+    const dir = path.dirname(filePath);
+    const trackStem = path.basename(filePath, path.extname(filePath)).toLowerCase();
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    let folderCandidate: string | null = null;
+
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!SIDECAR_COVER_EXTS.has(ext)) continue;
+      const stem = path.basename(entry.name, ext).toLowerCase();
+      const fullPath = path.join(dir, entry.name);
+      if (stem === trackStem) {
+        return fullPath;
+      }
+      if (!folderCandidate && SIDECAR_COVER_BASENAMES.has(stem)) {
+        folderCandidate = fullPath;
+      }
+    }
+    if (folderCandidate) return folderCandidate;
+
+    const dirName = path.basename(dir);
+    if (/^(?:disc|disk|cd)\s*\d+$/i.test(dirName)) {
+      const parentDir = path.dirname(dir);
+      if (parentDir && parentDir !== dir) {
+        const parentEntries = fs.readdirSync(parentDir, { withFileTypes: true });
+        for (const entry of parentEntries) {
+          if (!entry.isFile()) continue;
+          const ext = path.extname(entry.name).toLowerCase();
+          if (!SIDECAR_COVER_EXTS.has(ext)) continue;
+          const stem = path.basename(entry.name, ext).toLowerCase();
+          if (SIDECAR_COVER_BASENAMES.has(stem)) {
+            return path.join(parentDir, entry.name);
+          }
+        }
+      }
+    }
+
+    return null;
+  } catch {
+    return null;
   }
 }

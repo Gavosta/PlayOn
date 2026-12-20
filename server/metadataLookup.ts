@@ -415,11 +415,24 @@ export function parseMediaFromPath(
 
   if (mediaKind === 'audio') {
     const cleanedTrack = parsedFile.cleanTitle.replace(/^\d{1,3}\s*[-–.]\s*/, '').trim();
-    const artistRaw = parentDir ? extractTitleAndYear(parentDir).title : undefined;
-    const cleanTitle =
-      isGenericFile || siblingMediaCount <= 1
-        ? dirTitle || cleanedTrack || parsedFile.cleanTitle
-        : cleanedTrack || dirTitle || parsedFile.cleanTitle;
+    const artistTitleMatch = cleanedTrack.match(/^([^–-]+?)\s+[-–]\s+(.+)$/);
+    const filenameArtist = artistTitleMatch?.[1]?.trim();
+    const filenameTitle = artistTitleMatch?.[2]?.trim();
+    const folderArtist =
+      parentDir && !GENERIC_WRAPPER_DIR_REGEX.test(parentDir.trim())
+        ? extractTitleAndYear(parentDir).title
+        : undefined;
+    const isFolderGenericOrAlbum =
+      !dirTitle ||
+      GENERIC_WRAPPER_DIR_REGEX.test(dirTitle.trim()) ||
+      /^(?:musique|music|audio|chansons?|albums?|singles?|cellulaire|plex)$/i.test(dirTitle.trim());
+    const cleanTitle = isGenericFile
+      ? (!isFolderGenericOrAlbum ? dirTitle : '') || cleanedTrack || parsedFile.cleanTitle
+      : filenameTitle || cleanedTrack || dirTitle || parsedFile.cleanTitle;
+    const resolvedArtist =
+      filenameArtist ||
+      (siblingMediaCount > 1 && !isFolderGenericOrAlbum ? dirTitle : folderArtist) ||
+      (!isFolderGenericOrAlbum ? dirTitle : undefined);
     const finalContext = extractDirectoryMediaContext({
       sourcePath: fullFilePath,
       rootFolderPath,
@@ -430,7 +443,7 @@ export function parseMediaFromPath(
     return {
       cleanTitle,
       year: dirInfo.year || parsedFile.year || folderYear,
-      artistName: artistRaw || (siblingMediaCount > 1 ? dirTitle : undefined),
+      artistName: resolvedArtist,
       detectedCategory:
         tempContext.categoryFromPath ||
         parsedFile.detectedCategory ||

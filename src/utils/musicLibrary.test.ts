@@ -8,6 +8,9 @@ import {
   filterMediaLibraryCatalog,
   getMusicTrackGenre,
   getNextMusicTrack,
+  groupMusicByAlbum,
+  groupMusicByArtist,
+  groupMusicByGenre,
 } from './musicLibrary';
 
 function track(id: string, title: string, details: Partial<MediaItem> = {}): MediaItem {
@@ -125,4 +128,39 @@ test('advances, stops or wraps a music queue according to repeat mode', () => {
   assert.equal(getNextMusicTrack(queue, 'b', 'off'), null);
   assert.equal(getNextMusicTrack(queue, 'b', 'all')?.id, 'a');
   assert.equal(getNextMusicTrack(queue, 'missing', 'all'), null);
+});
+
+test('excludes Cellulaire and Plex from music genres and unifies Hip Hop variants', () => {
+  const catalog = [
+    track('cell', 'Track 1', {
+      sourcePath: 'D:\\Musique\\Cellulaire\\Country\\Luke Combs\\1 2 Many.mp3',
+      genre: 'Cellulaire',
+      artistName: 'Luke Combs',
+      collectionName: 'What You See Is What You Get',
+      year: 2019,
+      yearVerified: true,
+    }),
+    track('plex', 'Track 2', {
+      sourcePath: 'D:\\Plex\\Hip-Hop\\Bad Boy.mp3',
+      genre: 'Plex',
+      artistName: '2BeingBang',
+      collectionName: 'Extrait',
+      year: 2026,
+      yearVerified: false,
+    }),
+    track('hh1', 'Track 3', { genre: 'Hip Hop', artistName: 'Artist A' }),
+    track('hh2', 'Track 4', { genre: 'Hip-Hop', artistName: 'Artist B' }),
+  ];
+
+  assert.equal(getMusicTrackGenre(catalog[0]), 'Country');
+  assert.equal(getMusicTrackGenre(catalog[1]), 'Hip-Hop');
+  assert.deepEqual(extractMusicGenres(catalog), ['Country', 'Hip-Hop']);
+  assert.equal(groupMusicByArtist(catalog).length, 4);
+  const albums = groupMusicByAlbum(catalog);
+  assert.equal(albums.find((album) => album.name === 'Extrait')?.year, undefined);
+  assert.equal(albums.find((album) => album.name === 'What You See Is What You Get')?.year, 2019);
+  assert.deepEqual(
+    groupMusicByGenre(catalog).map((genre) => genre.name),
+    ['Country', 'Hip-Hop']
+  );
 });
