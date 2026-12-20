@@ -1046,6 +1046,43 @@ export function DlnaPlayerOverlay({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [expanded, session]);
 
+  // Measure the mobile bottom nav bar so the DLNA player docks flush with zero gap
+  useEffect(() => {
+    if (!session || typeof window === 'undefined') return;
+    const root = document.documentElement;
+    const updateBottomNavHeight = () => {
+      const nav = document.querySelector<HTMLElement>(
+        'nav[aria-label="Navigation mobile inférieure"]'
+      );
+      if (!nav) {
+        root.style.setProperty('--playon-bottom-nav-h', '0px');
+        return;
+      }
+      const height = Math.floor(nav.getBoundingClientRect().height);
+      root.style.setProperty('--playon-bottom-nav-h', `${Math.max(0, height)}px`);
+    };
+
+    updateBottomNavHeight();
+    const nav = document.querySelector<HTMLElement>(
+      'nav[aria-label="Navigation mobile inférieure"]'
+    );
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' && nav
+        ? new ResizeObserver(updateBottomNavHeight)
+        : null;
+    if (resizeObserver && nav) {
+      resizeObserver.observe(nav);
+    }
+    window.addEventListener('resize', updateBottomNavHeight);
+    window.addEventListener('orientationchange', updateBottomNavHeight);
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', updateBottomNavHeight);
+      window.removeEventListener('orientationchange', updateBottomNavHeight);
+      root.style.removeProperty('--playon-bottom-nav-h');
+    };
+  }, [Boolean(session)]);
+
   const handleRequestNotificationPermission = useCallback(async () => {
     const nativeBridge = getNativeDlnaBridge();
     if (nativeBridge && typeof nativeBridge.requestNotificationPermission === 'function') {
@@ -1392,7 +1429,7 @@ export function DlnaPlayerOverlay({
       <div
         role="region"
         aria-label="Lecteur TV réduit"
-        className="fixed bottom-[calc(3.75rem+env(safe-area-inset-bottom))] md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:w-[410px] z-[90] rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-[#FB923C]/35 shadow-2xl overflow-hidden"
+        className="fixed bottom-[var(--playon-bottom-nav-h,max(52px,calc(47px+env(safe-area-inset-bottom))))] md:bottom-5 left-0 right-0 md:left-auto md:right-5 md:w-[410px] z-[90] rounded-t-2xl rounded-b-none md:rounded-2xl bg-[#11151E]/98 backdrop-blur-xl border-t border-x-0 border-b-0 md:border border-[#FB923C]/35 shadow-2xl overflow-hidden"
       >
         {session.protocol !== 'lg-webos' && session.durationSec > 0 && (
           <div className="h-[3px] w-full bg-white/10">
@@ -1505,7 +1542,7 @@ export function DlnaPlayerOverlay({
       <div
         role="region"
         aria-labelledby="dlna-notif-title"
-        className="fixed bottom-[calc(3.9rem+env(safe-area-inset-bottom))] md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:w-[410px] z-[90] rounded-3xl bg-[#11151E]/98 backdrop-blur-xl border border-[#FB923C]/35 shadow-2xl overflow-hidden max-h-[82dvh] flex flex-col"
+        className="fixed bottom-[var(--playon-bottom-nav-h,max(52px,calc(47px+env(safe-area-inset-bottom))))] md:bottom-5 left-0 right-0 md:left-auto md:right-5 md:w-[410px] z-[90] rounded-t-3xl rounded-b-none md:rounded-3xl bg-[#11151E]/98 backdrop-blur-xl border-t border-x-0 border-b-0 md:border border-[#FB923C]/35 shadow-2xl overflow-hidden max-h-[82dvh] flex flex-col"
       >
         <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
           <button
