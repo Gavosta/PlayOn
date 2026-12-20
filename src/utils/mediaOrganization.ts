@@ -404,7 +404,13 @@ export function isNonMusicGenreToken(
   if (NON_MUSIC_GENRE_TOKENS.has(norm) || (compactNorm && NON_MUSIC_GENRE_TOKENS.has(compactNorm))) {
     return true;
   }
-  if (item?.sourceLabel && normalizeDirectoryToken(item.sourceLabel) === norm) return true;
+  if (
+    item?.sourceLabel &&
+    !isKnownGenreSegment(String(value || '')) &&
+    normalizeDirectoryToken(item.sourceLabel) === norm
+  ) {
+    return true;
+  }
   if (item?.artistName && normalizeDirectoryToken(item.artistName) === norm) return true;
   if (item?.collectionName && normalizeDirectoryToken(item.collectionName) === norm) return true;
   return false;

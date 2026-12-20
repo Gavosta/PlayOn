@@ -147,6 +147,7 @@ import {
   type ProbedMediaInfo,
 } from './server/transcoder.ts';
 import {
+  decodeId3Genre,
   estimateAudioBitrateKbps,
   extractEmbeddedAudioCover,
   findSidecarAudioCover,
@@ -1077,7 +1078,9 @@ function resolveHostFolderClassification(
   const isAudio = item.mediaKind === 'audio';
   if (!item.sourcePath) {
     const fallbackFolder = findMatchingHostFolder(undefined, item.sourceFolderId, folders);
-    const cleanedAudioGenre = isAudio ? sanitizeMusicGenreLabel(item.genre, item) : undefined;
+    const cleanedAudioGenre = isAudio
+      ? sanitizeMusicGenreLabel(decodeId3Genre(item.genre), item)
+      : undefined;
     return {
       category: fallbackFolder?.defaultCategory || item.category,
       genre: isAudio ? cleanedAudioGenre || undefined : undefined,
@@ -1104,7 +1107,7 @@ function resolveHostFolderClassification(
       mediaKind: item.mediaKind,
     });
     if (isAudio) {
-      const preservedAudioGenre = sanitizeMusicGenreLabel(item.genre, {
+      const preservedAudioGenre = sanitizeMusicGenreLabel(decodeId3Genre(item.genre), {
         sourceLabel: matchedFolder.label || item.sourceLabel,
         artistName: item.artistName,
         collectionName: item.collectionName,
@@ -1133,7 +1136,7 @@ function resolveHostFolderClassification(
     mediaKind: item.mediaKind,
   });
   if (isAudio) {
-    const preservedAudioGenre = sanitizeMusicGenreLabel(item.genre, item);
+    const preservedAudioGenre = sanitizeMusicGenreLabel(decodeId3Genre(item.genre), item);
     const folderMusicGenre = sanitizeMusicGenreLabel(dirCtx.genre, item);
     return {
       category: dirCtx.categoryFromPath || item.category,
@@ -1207,7 +1210,7 @@ function readCatalog(): MediaItem[] {
           nextCategory = hostClass.category;
           nextGenre = hostClass.genre;
         } else if (item.mediaKind === 'audio' || item.category === 'Musique') {
-          const cleaned = sanitizeMusicGenreLabel(item.genre, {
+          const cleaned = sanitizeMusicGenreLabel(decodeId3Genre(item.genre), {
             sourceLabel,
             artistName: item.artistName,
             collectionName: item.collectionName,
@@ -3261,9 +3264,9 @@ async function applyMetadataCandidateToItem(
 
   const nextGenre =
     item.mediaKind === 'audio'
-      ? sanitizeMusicGenreLabel(item.genre, item) ||
-        sanitizeMusicGenreLabel(chosen.genre, item) ||
-        hostClass?.genre ||
+      ? sanitizeMusicGenreLabel(decodeId3Genre(item.genre), item) ||
+        sanitizeMusicGenreLabel(decodeId3Genre(chosen.genre), item) ||
+        sanitizeMusicGenreLabel(decodeId3Genre(hostClass?.genre), item) ||
         undefined
       : hostClass
         ? hostClass.genre
@@ -3379,6 +3382,7 @@ function getCatalogItemCanonicalPathKey(
 }
 
 const audioTagProbeStampCache = new Map<string, string>();
+const streamBridgeGenreFallbackCache = new Map<string, { stamp: string; genre: string }>();
 
 function applyBackfilledAudioMetadata(
   item: MediaItem,
@@ -3465,14 +3469,14 @@ function applyBackfilledAudioMetadata(
     }
   }
 
-  const probedAudioGenre = sanitizeMusicGenreLabel(probed?.genre, {
+  const probedAudioGenre = sanitizeMusicGenreLabel(decodeId3Genre(probed?.genre), {
     sourceLabel: opts.sourceLabel ?? item.sourceLabel,
     artistName: probed?.artistName || item.artistName,
     collectionName: probed?.albumName || item.collectionName,
   });
   const cleanedExistingGenre = opts.wasPollutedByNonGenrePath
     ? ''
-    : sanitizeMusicGenreLabel(item.genre, {
+    : sanitizeMusicGenreLabel(decodeId3Genre(item.genre), {
         sourceLabel: opts.sourceLabel ?? item.sourceLabel,
         artistName: item.artistName,
         collectionName: item.collectionName,
@@ -3711,12 +3715,20 @@ async function backfillMissingAudioMetadataOnStartup(
 
       if (needsTagProbe) {
         const embeddedTags = readEmbeddedAudioTags(filePath);
+        const embeddedGenre = decodeId3Genre(embeddedTags?.genre);
+        const hasValidEmbeddedGenre = Boolean(
+          sanitizeMusicGenreLabel(embeddedGenre, {
+            sourceLabel: item.sourceLabel,
+            artistName: embeddedTags?.artistName || item.artistName,
+            collectionName: embeddedTags?.albumName || item.collectionName,
+          })
+        );
         const missingDurationOrCodec = !item.durationSec || !item.bitrateKbps || !item.audioCodec;
         const missingCoreTags =
           !embeddedTags?.title ||
           !embeddedTags?.artistName ||
           !embeddedTags?.albumName ||
-          !embeddedTags?.genre ||
+          !hasValidEmbeddedGenre ||
           !embeddedTags?.year;
         const probed =
           missingDurationOrCodec || missingCoreTags
@@ -3733,7 +3745,7 @@ async function backfillMissingAudioMetadataOnStartup(
                 title: embeddedTags?.title,
                 artistName: embeddedTags?.artistName,
                 albumName: embeddedTags?.albumName,
-                genre: embeddedTags?.genre,
+                genre: embeddedGenre,
                 year: embeddedTags?.year,
               } satisfies ProbedMediaInfo);
 
@@ -4047,8 +4059,19 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
             const stamp = existingStat
               ? `${existingStat.size}:${Math.round(existingStat.mtimeMs)}`
               : '';
+            const missingValidAudioGenre = !sanitizeMusicGenreLabel(
+              decodeId3Genre(existingMatch.genre),
+              {
+                sourceLabel: folder.label,
+                artistName: existingMatch.artistName,
+                collectionName: existingMatch.collectionName,
+              }
+            );
             const needsAudioProbe =
-              fileChanged || !stamp || audioTagProbeStampCache.get(existingMatch.id) !== stamp;
+              fileChanged ||
+              missingValidAudioGenre ||
+              !stamp ||
+              audioTagProbeStampCache.get(existingMatch.id) !== stamp;
             if (needsAudioProbe) {
               if (reprobedForExisting === undefined) {
                 reprobedForExisting = await probeMediaFileAsync(fullFilePath);
@@ -11793,6 +11816,7 @@ async function startServer() {
     }
     touchStreamBridgeKeyLastUsed(auth.owner.id, Date.now());
     const settings = readSettings();
+    const hostFolders = readHostFolders();
     const collator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
     const catalog = readCatalog()
       .filter(
@@ -11802,9 +11826,44 @@ async function startServer() {
           canUserAccessMediaItem(auth.caller, item, settings)
       )
       .map((item) => {
-        const directGenre = sanitizeMusicGenreLabel(item.genre, item);
+        const directGenre = sanitizeMusicGenreLabel(decodeId3Genre(item.genre), item);
+        let embeddedFallbackGenre = '';
+        if (!directGenre) {
+          const resolvedFile = resolveMediaFilePath(item, hostFolders);
+          if (resolvedFile) {
+            try {
+              const stat = fs.statSync(resolvedFile);
+              if (stat.isFile()) {
+                const stamp = `${resolvedFile}:${stat.size}:${Math.round(stat.mtimeMs)}`;
+                const cached = streamBridgeGenreFallbackCache.get(item.id);
+                if (cached && cached.stamp === stamp) {
+                  embeddedFallbackGenre = cached.genre;
+                } else {
+                  const embedded = readEmbeddedAudioTags(resolvedFile);
+                  embeddedFallbackGenre = sanitizeMusicGenreLabel(
+                    decodeId3Genre(embedded?.genre),
+                    {
+                      sourceLabel: item.sourceLabel,
+                      artistName: embedded?.artistName || item.artistName,
+                      collectionName: embedded?.albumName || item.collectionName,
+                    }
+                  );
+                  if (streamBridgeGenreFallbackCache.size > 5000) {
+                    streamBridgeGenreFallbackCache.clear();
+                  }
+                  streamBridgeGenreFallbackCache.set(item.id, {
+                    stamp,
+                    genre: embeddedFallbackGenre,
+                  });
+                }
+              }
+            } catch {
+              // Ignore unreadable file during catalog export
+            }
+          }
+        }
         const dirGenre =
-          !directGenre && item.sourcePath
+          !directGenre && !embeddedFallbackGenre && item.sourcePath
             ? sanitizeMusicGenreLabel(
                 extractDirectoryMediaContext({
                   sourcePath: item.sourcePath,
@@ -11817,7 +11876,7 @@ async function startServer() {
                 item
               )
             : '';
-        const cleanGenre = directGenre || dirGenre || '';
+        const cleanGenre = directGenre || embeddedFallbackGenre || dirGenre || '';
         return {
           id: item.id,
           title: item.title,

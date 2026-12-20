@@ -169,4 +169,12 @@ test('excludes Cellulaire, Plex, and Musique from music genres and normalizes Hi
     groupMusicByGenre(catalog).map((genre) => genre.name),
     ['Country', 'Hip Hop', 'Hip Hop Francophone']
   );
+
+  const countryFolderTrack = track('cf1', 'Alabama', {
+    sourceLabel: 'Country',
+    sourcePath: 'D:\\Country\\Riley Green\\Alabama.mp3',
+    genre: 'Country',
+    artistName: 'Riley Green',
+  });
+  assert.equal(getMusicTrackGenre(countryFolderTrack), 'Country');
 });

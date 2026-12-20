@@ -192,9 +192,61 @@ const ID3V1_GENRES: Record<number, string> = {
 
 const MAX_HEADER_READ_BYTES = 4 * 1024 * 1024;
 const MAX_COVER_READ_BYTES = 16 * 1024 * 1024;
-const MAX_OGG_READ_BYTES = 256 * 1024;
-const MAX_MP4_ILST_READ_BYTES = 512 * 1024;
+const MAX_OGG_READ_BYTES = 1024 * 1024;
 const MAX_MP4_COVR_READ_BYTES = 12 * 1024 * 1024;
+const MAX_MP4_TEXT_ATOM_BYTES = 64 * 1024;
+
+const GENERIC_GENRE_PLACEHOLDERS = new Set([
+  'musique',
+  'musiques',
+  'music',
+  'audio',
+  'other',
+  'autre',
+  'unknown',
+  'inconnu',
+  'misc',
+  'genre',
+]);
+
+function isGenericGenrePlaceholder(value?: string | null): boolean {
+  if (!value) return true;
+  const norm = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  return !norm || GENERIC_GENRE_PLACEHOLDERS.has(norm);
+}
+
+function preferGenreValue(current?: string, candidate?: string): string | undefined {
+  if (!candidate) return current;
+  if (!current) return candidate;
+  if (isGenericGenrePlaceholder(current) && !isGenericGenrePlaceholder(candidate)) {
+    return candidate;
+  }
+  return current;
+}
+
+function dedupeAndJoinGenres(values: Array<string | undefined>): string | undefined {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const val of values) {
+    const cleaned = cleanTagString(val);
+    if (!cleaned) continue;
+    const key = cleaned
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  if (out.length === 0) return undefined;
+  const nonGeneric = out.filter((g) => !isGenericGenrePlaceholder(g));
+  return (nonGeneric.length > 0 ? nonGeneric : out).join(', ');
+}
 
 export function isAudioFileExtension(filePath: string): boolean {
   return AUDIO_FILE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
@@ -228,20 +280,60 @@ export function decodeId3Genre(raw?: string | null): string | undefined {
   const cleaned = cleanTagString(raw);
   if (!cleaned) return undefined;
 
-  // Pattern "(17)Rock" or "(7)Hip-Hop Français" -> prefer explicit text if present
-  const prefixMatch = cleaned.match(/^\((\d{1,3})\)\s*(.+)$/);
-  if (prefixMatch) {
-    const tail = cleanTagString(prefixMatch[2]);
-    if (tail && !/^\(\d{1,3}\)$/.test(tail)) return normalizeHipHopSpelling(tail);
-    const code = Number(prefixMatch[1]);
-    return ID3V1_GENRES[code] || tail;
+  // Handle single ID3v2.3 prefix "(7)Hip-Hop Francophone" -> prefer explicit text tail
+  const singlePrefixMatch = cleaned.match(/^\((\d{1,3})\)\s*([^()]+)$/);
+  if (singlePrefixMatch) {
+    const tail = cleanTagString(singlePrefixMatch[2]);
+    if (tail) return normalizeHipHopSpelling(tail);
+    const code = Number(singlePrefixMatch[1]);
+    return ID3V1_GENRES[code] || undefined;
   }
 
-  // Pattern "(17)" or "17" -> map numeric ID3v1 code
+  // Single numeric code "(17)" or "17"
   const codeOnly = cleaned.match(/^\(?(\d{1,3})\)?$/);
   if (codeOnly) {
     const code = Number(codeOnly[1]);
     return ID3V1_GENRES[code] || undefined;
+  }
+
+  // Multi-value / concatenated ID3v2.3/v2.4 tokens: "(2), (17)", "(2)(17)", "(2)(17)Rock", "17;1"
+  if (/\(\s*(?:\d{1,3}|RX|CR)\s*\)/i.test(cleaned) || /[,;|]/.test(cleaned)) {
+    const decodedTokens: string[] = [];
+    const chunks = cleaned
+      .replace(/\)\s*(?=\()/g, '), ')
+      .split(/\s*[,;|]\s*/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+
+    for (const chunk of chunks) {
+      if (/^\(\s*(?:RX|CR)\s*\)$/i.test(chunk)) continue;
+      // Check "(code)Text" inside a multi-value chunk
+      const prefixChunk = chunk.match(/^\((\d{1,3})\)\s*([^()]+)$/);
+      if (prefixChunk) {
+        const tail = cleanTagString(prefixChunk[2]);
+        if (tail) {
+          decodedTokens.push(normalizeHipHopSpelling(tail));
+          continue;
+        }
+        const mapped = ID3V1_GENRES[Number(prefixChunk[1])];
+        if (mapped) decodedTokens.push(mapped);
+        continue;
+      }
+      const numChunk = chunk.match(/^\(?(\d{1,3})\)?$/);
+      if (numChunk) {
+        const mapped = ID3V1_GENRES[Number(numChunk[1])];
+        if (mapped) decodedTokens.push(mapped);
+        continue;
+      }
+      // Strip leading (RX)/(CR) refinement tags if attached to text
+      const stripped = cleanTagString(chunk.replace(/^(?:\(\s*(?:RX|CR)\s*\)\s*)+/i, ''));
+      if (stripped) {
+        decodedTokens.push(normalizeHipHopSpelling(stripped));
+      }
+    }
+
+    const joined = dedupeAndJoinGenres(decodedTokens);
+    if (joined) return joined;
   }
 
   return normalizeHipHopSpelling(cleaned);
@@ -265,6 +357,129 @@ function readSynchsafeInt(buf: Buffer, offset: number): number {
     ((buf[offset + 2] & 0x7f) << 7) |
     (buf[offset + 3] & 0x7f)
   );
+}
+
+function isPlausibleId3v2FrameBoundary(head: Buffer): boolean {
+  if (head.length < 4) return false;
+  if (head[0] === 0 && head[1] === 0 && head[2] === 0 && head[3] === 0) return true;
+  const id = head.subarray(0, 4).toString('latin1');
+  return /^[A-Za-z0-9 ]{4}$/.test(id) && id.trim().length >= 3;
+}
+
+function resolveId3v24FrameSizeFromBuffer(
+  body: Buffer,
+  offset: number
+): number {
+  const syncSize = readSynchsafeInt(body, offset + 4);
+  const beSize = body.readUInt32BE(offset + 4);
+  if (syncSize === beSize) return syncSize;
+
+  const afterHeader = offset + 10;
+  const syncValid =
+    syncSize >= 0 &&
+    afterHeader + syncSize <= body.length &&
+    (afterHeader + syncSize === body.length ||
+      isPlausibleId3v2FrameBoundary(body.subarray(afterHeader + syncSize, afterHeader + syncSize + 4)));
+  if (syncValid) return syncSize;
+
+  const beValid =
+    beSize >= 0 &&
+    afterHeader + beSize <= body.length &&
+    (afterHeader + beSize === body.length ||
+      isPlausibleId3v2FrameBoundary(body.subarray(afterHeader + beSize, afterHeader + beSize + 4)));
+  if (beValid) return beSize;
+
+  return syncSize;
+}
+
+function resolveId3v24FrameSizeFromFd(
+  fd: number,
+  frameHead: Buffer,
+  pos: number,
+  tagEnd: number
+): number {
+  const syncSize = readSynchsafeInt(frameHead, 4);
+  const beSize = frameHead.readUInt32BE(4);
+  if (syncSize === beSize) return syncSize;
+
+  const afterHeader = pos + 10;
+  const probe = Buffer.alloc(4);
+  const check = (size: number): boolean => {
+    if (size < 0 || afterHeader + size > tagEnd) return false;
+    if (afterHeader + size === tagEnd) return true;
+    const read = fs.readSync(fd, probe, 0, 4, afterHeader + size);
+    return read === 4 && isPlausibleId3v2FrameBoundary(probe);
+  };
+
+  if (check(syncSize)) return syncSize;
+  if (check(beSize)) return beSize;
+  return syncSize;
+}
+
+function decodeBufferById3Encoding(raw: Buffer, encoding: number): string {
+  if (encoding === 0x00) {
+    return raw.toString('latin1');
+  }
+  if (encoding === 0x01) {
+    if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
+      return decodeUtf16Be(raw.subarray(2));
+    }
+    if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
+      return raw.subarray(2).toString('utf16le');
+    }
+    return raw.toString('utf16le');
+  }
+  if (encoding === 0x02) {
+    return decodeUtf16Be(raw);
+  }
+  if (encoding === 0x03) {
+    return raw.toString('utf8');
+  }
+  return raw.toString('utf8');
+}
+
+function decodeUtf16Be(body: Buffer): string {
+  const len = body.length - (body.length % 2);
+  if (len <= 0) return '';
+  const swapped = Buffer.allocUnsafe(len);
+  for (let i = 0; i + 1 < len; i += 2) {
+    swapped[i] = body[i + 1];
+    swapped[i + 1] = body[i];
+  }
+  return swapped.toString('utf16le');
+}
+
+function decodeId3TxxxFrame(
+  payload: Buffer
+): { description: string; value: string } | null {
+  if (payload.length < 3) return null;
+  const encoding = payload[0];
+  const raw = payload.subarray(1);
+  let sepIndex = -1;
+  let sepLen = 1;
+
+  if (encoding === 0x01 || encoding === 0x02) {
+    sepLen = 2;
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      if (raw[i] === 0x00 && raw[i + 1] === 0x00) {
+        sepIndex = i;
+        break;
+      }
+    }
+  } else {
+    sepIndex = raw.indexOf(0x00);
+  }
+
+  if (sepIndex < 0 || sepIndex + sepLen >= raw.length) return null;
+  const desc = cleanTagString(decodeBufferById3Encoding(raw.subarray(0, sepIndex), encoding));
+  const valueRaw = decodeBufferById3Encoding(raw.subarray(sepIndex + sepLen), encoding);
+  const parts = valueRaw
+    .split('\u0000')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const value = cleanTagString(parts.join(', '));
+  if (!desc || !value) return null;
+  return { description: desc.toLowerCase(), value };
 }
 
 function removeUnsyncBytes(buf: Buffer): Buffer {
@@ -368,15 +583,18 @@ export function parseId3v2Buffer(buf: Buffer): EmbeddedAudioTags | null {
       else if (frameId === 'TP1' && !tags.artistName) tags.artistName = decodeId3TextFrame(payload);
       else if (frameId === 'TP2' && !albumArtist) albumArtist = decodeId3TextFrame(payload);
       else if (frameId === 'TAL' && !tags.albumName) tags.albumName = decodeId3TextFrame(payload);
-      else if (frameId === 'TCO' && !tags.genre) tags.genre = decodeId3Genre(decodeId3TextFrame(payload));
-      else if (frameId === 'TYE' && !tags.year) tags.year = parseYear(decodeId3TextFrame(payload));
+      else if (frameId === 'TCO') {
+        tags.genre = preferGenreValue(tags.genre, decodeId3Genre(decodeId3TextFrame(payload)));
+      } else if (frameId === 'TYE' && !tags.year) tags.year = parseYear(decodeId3TextFrame(payload));
     } else {
       if (offset + 10 > body.length) break;
-      const frameId = body.subarray(offset, offset + 4).toString('latin1');
-      if (!/^[A-Z0-9]{4}$/.test(frameId)) break;
+      const rawFrameId = body.subarray(offset, offset + 4).toString('latin1');
+      if (rawFrameId === '\x00\x00\x00\x00') break;
+      if (!/^[A-Za-z0-9 ]{4}$/.test(rawFrameId) || rawFrameId.trim().length < 3) break;
+      const frameId = rawFrameId.toUpperCase().trim();
       const rawSize =
         majorVersion === 4
-          ? readSynchsafeInt(body, offset + 4)
+          ? resolveId3v24FrameSizeFromBuffer(body, offset)
           : body.readUInt32BE(offset + 4);
       const frameFlags2 = body[offset + 9];
       offset += 10;
@@ -404,8 +622,26 @@ export function parseId3v2Buffer(buf: Buffer): EmbeddedAudioTags | null {
       else if (frameId === 'TPE1' && !tags.artistName) tags.artistName = decodeId3TextFrame(payload);
       else if (frameId === 'TPE2' && !albumArtist) albumArtist = decodeId3TextFrame(payload);
       else if (frameId === 'TALB' && !tags.albumName) tags.albumName = decodeId3TextFrame(payload);
-      else if (frameId === 'TCON' && !tags.genre) tags.genre = decodeId3Genre(decodeId3TextFrame(payload));
-      else if ((frameId === 'TYER' || frameId === 'TDRC') && !tags.year) {
+      else if (frameId === 'TCON') {
+        tags.genre = preferGenreValue(tags.genre, decodeId3Genre(decodeId3TextFrame(payload)));
+      } else if (frameId === 'TXXX') {
+        const txxx = decodeId3TxxxFrame(payload);
+        if (txxx) {
+          if (
+            txxx.description === 'genre' ||
+            txxx.description === 'genres' ||
+            txxx.description === 'music_genre' ||
+            txxx.description === 'music genre'
+          ) {
+            tags.genre = preferGenreValue(tags.genre, decodeId3Genre(txxx.value));
+          } else if (
+            !albumArtist &&
+            (txxx.description === 'album artist' || txxx.description === 'albumartist')
+          ) {
+            albumArtist = txxx.value;
+          }
+        }
+      } else if ((frameId === 'TYER' || frameId === 'TDRC') && !tags.year) {
         tags.year = parseYear(decodeId3TextFrame(payload));
       }
     }
@@ -444,6 +680,7 @@ function parseVorbisCommentBlock(buf: Buffer, offset: number): EmbeddedAudioTags
   if (count > 5000) return null;
 
   const tags: EmbeddedAudioTags = {};
+  const genres: string[] = [];
   let albumArtist: string | undefined;
 
   for (let i = 0; i < count && pos + 4 <= buf.length; i += 1) {
@@ -460,13 +697,25 @@ function parseVorbisCommentBlock(buf: Buffer, offset: number): EmbeddedAudioTags
 
     if (key === 'TITLE' && !tags.title) tags.title = value;
     else if ((key === 'ARTIST' || key === 'PERFORMER') && !tags.artistName) tags.artistName = value;
-    else if ((key === 'ALBUMARTIST' || key === 'ALBUM ARTIST') && !albumArtist) albumArtist = value;
-    else if (key === 'ALBUM' && !tags.albumName) tags.albumName = value;
-    else if (key === 'GENRE' && !tags.genre) tags.genre = decodeId3Genre(value);
-    else if ((key === 'DATE' || key === 'YEAR' || key === 'ORIGINALDATE') && !tags.year) {
+    else if (
+      (key === 'ALBUMARTIST' || key === 'ALBUM ARTIST' || key === 'ALBUM_ARTIST') &&
+      !albumArtist
+    ) {
+      albumArtist = value;
+    } else if (key === 'ALBUM' && !tags.albumName) tags.albumName = value;
+    else if (key === 'GENRE') {
+      const decoded = decodeId3Genre(value);
+      if (decoded) genres.push(decoded);
+    } else if (
+      (key === 'DATE' || key === 'YEAR' || key === 'ORIGINALDATE' || key === 'ORIGINALYEAR') &&
+      !tags.year
+    ) {
       tags.year = parseYear(value);
     }
   }
+
+  const joinedGenre = dedupeAndJoinGenres(genres);
+  if (joinedGenre) tags.genre = joinedGenre;
 
   if (!tags.artistName && albumArtist) {
     tags.artistName = albumArtist;
@@ -532,9 +781,50 @@ export function parseOggTagsBuffer(buf: Buffer): EmbeddedAudioTags | null {
   return null;
 }
 
+function decodeMp4DataPayload(
+  atomType: string,
+  dataType: number,
+  valueBuf: Buffer
+): string | undefined {
+  const typeIndicator = dataType & 0x00ffffff;
+  if (atomType === 'gnre' && (typeIndicator === 0 || typeIndicator === 1)) {
+    if (valueBuf.length >= 2) {
+      return ID3V1_GENRES[valueBuf.readUInt16BE(0) - 1];
+    }
+    if (valueBuf.length === 1) {
+      return ID3V1_GENRES[valueBuf[0] - 1];
+    }
+  }
+  if (typeIndicator === 2) {
+    return cleanTagString(decodeUtf16Be(valueBuf));
+  }
+  if (typeIndicator === 1 || typeIndicator === 0) {
+    return cleanTagString(valueBuf.toString('utf8'));
+  }
+  return undefined;
+}
+
+function applyMp4AtomValue(
+  tags: EmbeddedAudioTags,
+  genres: string[],
+  state: { albumArtist?: string },
+  atomType: string,
+  value: string
+): void {
+  if (atomType === '\xa9nam' && !tags.title) tags.title = value;
+  else if (atomType === '\xa9ART' && !tags.artistName) tags.artistName = value;
+  else if (atomType === 'aART' && !state.albumArtist) state.albumArtist = value;
+  else if (atomType === '\xa9alb' && !tags.albumName) tags.albumName = value;
+  else if (atomType === '\xa9gen' || atomType === 'gnre') {
+    const decoded = decodeId3Genre(value);
+    if (decoded) genres.push(decoded);
+  } else if (atomType === '\xa9day' && !tags.year) tags.year = parseYear(value);
+}
+
 function parseMp4IlstBuffer(buf: Buffer): EmbeddedAudioTags | null {
   const tags: EmbeddedAudioTags = {};
-  let albumArtist: string | undefined;
+  const genres: string[] = [];
+  const state: { albumArtist?: string } = {};
 
   let offset = 0;
   while (offset + 8 <= buf.length) {
@@ -542,7 +832,53 @@ function parseMp4IlstBuffer(buf: Buffer): EmbeddedAudioTags | null {
     if (atomSize < 8 || offset + atomSize > buf.length) break;
     const atomType = buf.subarray(offset + 4, offset + 8).toString('latin1');
 
-    // Look for child "data" atom inside ilst item atom
+    if (atomType === '----') {
+      let mean = '';
+      let name = '';
+      const values: string[] = [];
+      let childOffset = offset + 8;
+      while (childOffset + 8 <= offset + atomSize) {
+        const childSize = buf.readUInt32BE(childOffset);
+        if (childSize < 12 || childOffset + childSize > offset + atomSize) break;
+        const childType = buf.subarray(childOffset + 4, childOffset + 8).toString('latin1');
+        if (childType === 'mean') {
+          mean = cleanTagString(buf.subarray(childOffset + 12, childOffset + childSize).toString('utf8')) || '';
+        } else if (childType === 'name') {
+          name = cleanTagString(buf.subarray(childOffset + 12, childOffset + childSize).toString('utf8')) || '';
+        } else if (childType === 'data' && childSize >= 16) {
+          const dataType = buf.readUInt32BE(childOffset + 8);
+          const decoded = decodeMp4DataPayload(
+            '----',
+            dataType,
+            buf.subarray(childOffset + 16, childOffset + childSize)
+          );
+          if (decoded) values.push(decoded);
+        }
+        childOffset += childSize;
+      }
+      const normName = name.toLowerCase();
+      if (values.length > 0 && (!mean || mean.toLowerCase().includes('itunes'))) {
+        if (
+          normName === 'genre' ||
+          normName === 'genres' ||
+          normName === 'music_genre' ||
+          normName === 'music genre'
+        ) {
+          for (const val of values) {
+            const decoded = decodeId3Genre(val);
+            if (decoded) genres.push(decoded);
+          }
+        } else if (
+          !state.albumArtist &&
+          (normName === 'albumartist' || normName === 'album artist' || normName === 'album_artist')
+        ) {
+          state.albumArtist = values[0];
+        }
+      }
+      offset += atomSize;
+      continue;
+    }
+
     let childOffset = offset + 8;
     while (childOffset + 8 <= offset + atomSize) {
       const childSize = buf.readUInt32BE(childOffset);
@@ -551,23 +887,11 @@ function parseMp4IlstBuffer(buf: Buffer): EmbeddedAudioTags | null {
       if (childType === 'data') {
         const dataType = buf.readUInt32BE(childOffset + 8);
         const valueBuf = buf.subarray(childOffset + 16, childOffset + childSize);
-        if (dataType === 1 || dataType === 0) {
-          if (atomType === 'gnre' && valueBuf.length >= 2 && !tags.genre) {
-            const genreIdx = valueBuf.readUInt16BE(0) - 1;
-            tags.genre = ID3V1_GENRES[genreIdx];
-          } else {
-            const text = cleanTagString(valueBuf.toString('utf8'));
-            if (text) {
-              if (atomType === '\xa9nam' && !tags.title) tags.title = text;
-              else if (atomType === '\xa9ART' && !tags.artistName) tags.artistName = text;
-              else if (atomType === 'aART' && !albumArtist) albumArtist = text;
-              else if (atomType === '\xa9alb' && !tags.albumName) tags.albumName = text;
-              else if (atomType === '\xa9gen' && !tags.genre) tags.genre = decodeId3Genre(text);
-              else if (atomType === '\xa9day' && !tags.year) tags.year = parseYear(text);
-            }
-          }
+        const decoded = decodeMp4DataPayload(atomType, dataType, valueBuf);
+        if (decoded) {
+          applyMp4AtomValue(tags, genres, state, atomType, decoded);
         }
-        break;
+        if (atomType !== '\xa9gen' && atomType !== 'gnre') break;
       }
       childOffset += childSize;
     }
@@ -575,8 +899,10 @@ function parseMp4IlstBuffer(buf: Buffer): EmbeddedAudioTags | null {
     offset += atomSize;
   }
 
-  if (!tags.artistName && albumArtist) {
-    tags.artistName = albumArtist;
+  const joinedGenre = dedupeAndJoinGenres(genres);
+  if (joinedGenre) tags.genre = joinedGenre;
+  if (!tags.artistName && state.albumArtist) {
+    tags.artistName = state.albumArtist;
   }
 
   return hasAnyTag(tags) ? tags : null;
@@ -584,8 +910,31 @@ function parseMp4IlstBuffer(buf: Buffer): EmbeddedAudioTags | null {
 
 function readMp4AtomTags(fd: number, fileSize: number): EmbeddedAudioTags | null {
   const header = Buffer.alloc(16);
-
   const MAX_MP4_ATOM_ITERATIONS = 4096;
+  const TARGET_ILST_ATOMS = new Set(['\xa9nam', '\xa9ART', 'aART', '\xa9alb', '\xa9gen', 'gnre', '\xa9day', '----']);
+
+  const readAtomBounds = (
+    pos: number,
+    end: number
+  ): { type: string; contentStart: number; atomEnd: number } | null => {
+    if (pos + 8 > end) return null;
+    const headRead = fs.readSync(fd, header, 0, 8, pos);
+    if (headRead < 8) return null;
+    let size = header.readUInt32BE(0);
+    const type = header.subarray(4, 8).toString('latin1');
+    let headerSize = 8;
+    if (size === 1) {
+      if (pos + 16 > end) return null;
+      const extRead = fs.readSync(fd, header, 8, 8, pos + 8);
+      if (extRead < 8) return null;
+      size = header.readUInt32BE(8) * 0x100000000 + header.readUInt32BE(12);
+      headerSize = 16;
+    } else if (size === 0) {
+      size = end - pos;
+    }
+    if (!Number.isFinite(size) || size < headerSize || pos + size > end) return null;
+    return { type, contentStart: pos + headerSize, atomEnd: pos + size };
+  };
 
   const findChildAtom = (
     start: number,
@@ -596,27 +945,12 @@ function readMp4AtomTags(fd: number, fileSize: number): EmbeddedAudioTags | null
     let iterations = 0;
     while (pos + 8 <= end && iterations < MAX_MP4_ATOM_ITERATIONS) {
       iterations += 1;
-      const headRead = fs.readSync(fd, header, 0, 8, pos);
-      if (headRead < 8) return null;
-      let size = header.readUInt32BE(0);
-      const type = header.subarray(4, 8).toString('latin1');
-      let headerSize = 8;
-      if (size === 1) {
-        if (pos + 16 > end) return null;
-        const extRead = fs.readSync(fd, header, 8, 8, pos + 8);
-        if (extRead < 8) return null;
-        const hi = header.readUInt32BE(8);
-        const lo = header.readUInt32BE(12);
-        size = hi * 0x100000000 + lo;
-        headerSize = 16;
-      } else if (size === 0) {
-        size = end - pos;
+      const atom = readAtomBounds(pos, end);
+      if (!atom) return null;
+      if (atom.type === targetType) {
+        return { contentStart: atom.contentStart, atomEnd: atom.atomEnd };
       }
-      if (!Number.isFinite(size) || size < headerSize || pos + size > end) return null;
-      if (type === targetType) {
-        return { contentStart: pos + headerSize, atomEnd: pos + size };
-      }
-      pos += size;
+      pos = atom.atomEnd;
     }
     return null;
   };
@@ -624,18 +958,114 @@ function readMp4AtomTags(fd: number, fileSize: number): EmbeddedAudioTags | null
   const moov = findChildAtom(0, fileSize, 'moov');
   if (!moov) return null;
   const udta = findChildAtom(moov.contentStart, moov.atomEnd, 'udta');
-  if (!udta) return null;
-  const meta = findChildAtom(udta.contentStart, udta.atomEnd, 'meta');
+  const meta =
+    (udta ? findChildAtom(udta.contentStart, udta.atomEnd, 'meta') : null) ||
+    findChildAtom(moov.contentStart, moov.atomEnd, 'meta');
   if (!meta) return null;
-  // meta atom starts with a 4-byte version/flags header
-  const ilst = findChildAtom(meta.contentStart + 4, meta.atomEnd, 'ilst');
+  // Standard meta atom has a 4-byte version/flags header; fall back without it if needed
+  const ilst =
+    findChildAtom(meta.contentStart + 4, meta.atomEnd, 'ilst') ||
+    findChildAtom(meta.contentStart, meta.atomEnd, 'ilst');
   if (!ilst) return null;
 
-  const ilstSize = Math.min(ilst.atomEnd - ilst.contentStart, MAX_MP4_ILST_READ_BYTES);
-  if (ilstSize <= 0) return null;
-  const ilstBuf = Buffer.alloc(ilstSize);
-  fs.readSync(fd, ilstBuf, 0, ilstSize, ilst.contentStart);
-  return parseMp4IlstBuffer(ilstBuf);
+  // Walk ilst child atoms directly on fd so oversized covr atoms never truncate trailing tags
+  const tags: EmbeddedAudioTags = {};
+  const genres: string[] = [];
+  const state: { albumArtist?: string } = {};
+  let pos = ilst.contentStart;
+  let iterations = 0;
+
+  while (pos + 8 <= ilst.atomEnd && iterations < MAX_MP4_ATOM_ITERATIONS) {
+    iterations += 1;
+    const itemAtom = readAtomBounds(pos, ilst.atomEnd);
+    if (!itemAtom) break;
+
+    if (itemAtom.type === '----') {
+      let mean = '';
+      let name = '';
+      const values: string[] = [];
+      let childPos = itemAtom.contentStart;
+      let childIter = 0;
+      while (childPos + 8 <= itemAtom.atomEnd && childIter < 64) {
+        childIter += 1;
+        const child = readAtomBounds(childPos, itemAtom.atomEnd);
+        if (!child) break;
+        const dataLen = child.atomEnd - child.contentStart;
+        if (
+          (child.type === 'mean' || child.type === 'name') &&
+          dataLen >= 4 &&
+          dataLen <= 4096
+        ) {
+          const textBuf = Buffer.alloc(dataLen);
+          if (fs.readSync(fd, textBuf, 0, dataLen, child.contentStart) === dataLen) {
+            const parsed = cleanTagString(textBuf.subarray(4).toString('utf8')) || '';
+            if (child.type === 'mean') mean = parsed;
+            else name = parsed;
+          }
+        } else if (child.type === 'data' && dataLen >= 9 && dataLen <= MAX_MP4_TEXT_ATOM_BYTES) {
+          const dataBuf = Buffer.alloc(dataLen);
+          if (fs.readSync(fd, dataBuf, 0, dataLen, child.contentStart) === dataLen) {
+            const dataType = dataBuf.readUInt32BE(0);
+            const decoded = decodeMp4DataPayload('----', dataType, dataBuf.subarray(8));
+            if (decoded) values.push(decoded);
+          }
+        }
+        childPos = child.atomEnd;
+      }
+      const normName = name.toLowerCase();
+      if (values.length > 0 && (!mean || mean.toLowerCase().includes('itunes'))) {
+        if (
+          normName === 'genre' ||
+          normName === 'genres' ||
+          normName === 'music_genre' ||
+          normName === 'music genre'
+        ) {
+          for (const val of values) {
+            const decoded = decodeId3Genre(val);
+            if (decoded) genres.push(decoded);
+          }
+        } else if (
+          !state.albumArtist &&
+          (normName === 'albumartist' || normName === 'album artist' || normName === 'album_artist')
+        ) {
+          state.albumArtist = values[0];
+        }
+      }
+    } else if (TARGET_ILST_ATOMS.has(itemAtom.type)) {
+      let childPos = itemAtom.contentStart;
+      let childIter = 0;
+      while (childPos + 8 <= itemAtom.atomEnd && childIter < 64) {
+        childIter += 1;
+        const child = readAtomBounds(childPos, itemAtom.atomEnd);
+        if (!child) break;
+        if (child.type === 'data') {
+          const dataLen = child.atomEnd - child.contentStart;
+          if (dataLen >= 9 && dataLen <= MAX_MP4_TEXT_ATOM_BYTES) {
+            const dataBuf = Buffer.alloc(dataLen);
+            if (fs.readSync(fd, dataBuf, 0, dataLen, child.contentStart) === dataLen) {
+              const dataType = dataBuf.readUInt32BE(0);
+              const valueBuf = dataBuf.subarray(8);
+              const decoded = decodeMp4DataPayload(itemAtom.type, dataType, valueBuf);
+              if (decoded) {
+                applyMp4AtomValue(tags, genres, state, itemAtom.type, decoded);
+              }
+            }
+          }
+          if (itemAtom.type !== '\xa9gen' && itemAtom.type !== 'gnre') break;
+        }
+        childPos = child.atomEnd;
+      }
+    }
+
+    pos = itemAtom.atomEnd;
+  }
+
+  const joinedGenre = dedupeAndJoinGenres(genres);
+  if (joinedGenre) tags.genre = joinedGenre;
+  if (!tags.artistName && state.albumArtist) {
+    tags.artistName = state.albumArtist;
+  }
+  return hasAnyTag(tags) ? tags : null;
 }
 
 function hasAnyTag(tags: EmbeddedAudioTags | null | undefined): boolean {
@@ -667,17 +1097,340 @@ export function mergeEmbeddedTags(
       : fallback?.bitrateKbps && fallback.bitrateKbps > 0
         ? fallback.bitrateKbps
         : undefined;
+  const mergedGenre =
+    primary?.genre && !isGenericGenrePlaceholder(primary.genre)
+      ? primary.genre
+      : fallback?.genre && !isGenericGenrePlaceholder(fallback.genre)
+        ? fallback.genre
+        : primary?.genre || fallback?.genre;
   return {
     title: primary?.title || fallback?.title,
     artistName: primary?.artistName || fallback?.artistName,
     albumName: primary?.albumName || fallback?.albumName,
-    genre: primary?.genre || fallback?.genre,
+    genre: mergedGenre,
     year: primary?.year || fallback?.year,
     durationSec,
     bitrateKbps,
     codec: primary?.codec || fallback?.codec,
     isLosslessAudio: primary?.isLosslessAudio ?? fallback?.isLosslessAudio,
   };
+}
+
+function parseWavTagsFromFd(fd: number, fileSize: number): EmbeddedAudioTags | null {
+  const chunkHead = Buffer.alloc(8);
+  let pos = 12;
+  let iterations = 0;
+  let byteRate = 0;
+  let dataSize = 0;
+  let tags: EmbeddedAudioTags = { codec: 'WAV', isLosslessAudio: true };
+
+  while (pos + 8 <= fileSize && iterations < 512) {
+    iterations += 1;
+    if (fs.readSync(fd, chunkHead, 0, 8, pos) < 8) break;
+    const chunkId = chunkHead.subarray(0, 4).toString('latin1');
+    const chunkSize = chunkHead.readUInt32LE(4);
+    const contentStart = pos + 8;
+    const contentEnd = Math.min(fileSize, contentStart + chunkSize);
+
+    if (chunkId === 'fmt ' && chunkSize >= 16) {
+      const fmtBuf = Buffer.alloc(16);
+      if (fs.readSync(fd, fmtBuf, 0, 16, contentStart) === 16) {
+        const audioFormat = fmtBuf.readUInt16LE(0);
+        byteRate = fmtBuf.readUInt32LE(8);
+        if (audioFormat !== 1 && audioFormat !== 3 && audioFormat !== 0xfffe) {
+          tags.isLosslessAudio = false;
+        }
+      }
+    } else if (chunkId === 'data') {
+      dataSize = chunkSize;
+    } else if (chunkId === 'LIST' && chunkSize >= 4 && chunkSize <= MAX_HEADER_READ_BYTES) {
+      const formBuf = Buffer.alloc(4);
+      if (fs.readSync(fd, formBuf, 0, 4, contentStart) === 4 && formBuf.toString('latin1') === 'INFO') {
+        const infoLen = Math.min(chunkSize - 4, 256 * 1024);
+        const infoBuf = Buffer.alloc(infoLen);
+        if (fs.readSync(fd, infoBuf, 0, infoLen, contentStart + 4) === infoLen) {
+          let subPos = 0;
+          const infoTags: EmbeddedAudioTags = {};
+          while (subPos + 8 <= infoBuf.length) {
+            const subId = infoBuf.subarray(subPos, subPos + 4).toString('latin1');
+            const subSize = infoBuf.readUInt32LE(subPos + 4);
+            subPos += 8;
+            if (subPos + subSize > infoBuf.length) break;
+            const rawVal = cleanTagString(infoBuf.subarray(subPos, subPos + subSize).toString('latin1'));
+            if (rawVal) {
+              if (subId === 'INAM' && !infoTags.title) infoTags.title = rawVal;
+              else if (subId === 'IART' && !infoTags.artistName) infoTags.artistName = rawVal;
+              else if (subId === 'IPRD' && !infoTags.albumName) infoTags.albumName = rawVal;
+              else if (subId === 'IGNR') {
+                infoTags.genre = preferGenreValue(infoTags.genre, decodeId3Genre(rawVal));
+              } else if (subId === 'ICRD' && !infoTags.year) infoTags.year = parseYear(rawVal);
+            }
+            subPos += subSize + (subSize & 1);
+          }
+          tags = mergeEmbeddedTags(tags, infoTags);
+        }
+      }
+    } else if (
+      (chunkId === 'id3 ' || chunkId === 'ID3 ') &&
+      chunkSize >= 10 &&
+      chunkSize <= MAX_COVER_READ_BYTES
+    ) {
+      const id3Buf = Buffer.alloc(chunkSize);
+      if (fs.readSync(fd, id3Buf, 0, chunkSize, contentStart) === chunkSize) {
+        const parsedId3 = parseId3v2Buffer(id3Buf);
+        if (parsedId3) {
+          // Prefer rich embedded ID3v2 tags over basic LIST/INFO tags
+          tags = mergeEmbeddedTags(parsedId3, tags);
+        }
+      }
+    }
+
+    const paddedSize = chunkSize + (chunkSize & 1);
+    const nextPos = contentStart + paddedSize;
+    if (nextPos <= pos || contentEnd > fileSize) break;
+    pos = nextPos;
+  }
+
+  if (!tags.durationSec && byteRate > 0 && dataSize > 0) {
+    tags.durationSec = Math.round(dataSize / byteRate);
+  }
+
+  return hasAnyTag(tags) ? tags : null;
+}
+
+const ASF_HEADER_GUID_HEX = '3026b2758e66cf11a6d900aa0062ce6c';
+const ASF_FILE_PROPS_GUID_HEX = 'a1dcab8c47a9cf118ee400c00c205365';
+const ASF_CONTENT_DESC_GUID_HEX = '3326b2758e66cf11a6d900aa0062ce6c';
+const ASF_EXT_CONTENT_DESC_GUID_HEX = '40a4d0d207e3d21197f000a0c95ea850';
+
+function readUint64LE(buf: Buffer, offset: number): number {
+  const lo = buf.readUInt32LE(offset);
+  const hi = buf.readUInt32LE(offset + 4);
+  return hi * 0x100000000 + lo;
+}
+
+function parseAsfTagsFromFd(fd: number, fileSize: number): EmbeddedAudioTags | null {
+  const headerPrefix = Buffer.alloc(30);
+  if (fs.readSync(fd, headerPrefix, 0, 30, 0) < 30) return null;
+  if (headerPrefix.subarray(0, 16).toString('hex') !== ASF_HEADER_GUID_HEX) return null;
+
+  const headerSize = readUint64LE(headerPrefix, 16);
+  const headerObjCount = headerPrefix.readUInt32LE(24);
+  if (!Number.isFinite(headerSize) || headerSize < 30 || headerObjCount > 256) return null;
+
+  const headerEnd = Math.min(fileSize, headerSize);
+  let pos = 30;
+  const objHead = Buffer.alloc(24);
+  const tags: EmbeddedAudioTags = { codec: 'WMA' };
+  const genres: string[] = [];
+  let albumArtist: string | undefined;
+
+  for (let i = 0; i < headerObjCount && pos + 24 <= headerEnd; i += 1) {
+    if (fs.readSync(fd, objHead, 0, 24, pos) < 24) break;
+    const guid = objHead.subarray(0, 16).toString('hex');
+    const objSize = readUint64LE(objHead, 16);
+    if (!Number.isFinite(objSize) || objSize < 24 || pos + objSize > headerEnd) break;
+    const contentStart = pos + 24;
+    const contentLen = objSize - 24;
+
+    if (guid === ASF_FILE_PROPS_GUID_HEX && contentLen >= 64) {
+      const buf = Buffer.alloc(64);
+      if (fs.readSync(fd, buf, 0, 64, contentStart) === 64) {
+        const playDuration100ns = readUint64LE(buf, 40);
+        const prerollMs = readUint64LE(buf, 56);
+        const durationSec = Math.round(playDuration100ns / 1e7 - prerollMs / 1000);
+        if (Number.isFinite(durationSec) && durationSec > 0) {
+          tags.durationSec = durationSec;
+        }
+      }
+    } else if (guid === ASF_CONTENT_DESC_GUID_HEX && contentLen >= 10 && contentLen <= 256 * 1024) {
+      const buf = Buffer.alloc(contentLen);
+      if (fs.readSync(fd, buf, 0, contentLen, contentStart) === contentLen) {
+        const titleLen = buf.readUInt16LE(0);
+        const authorLen = buf.readUInt16LE(2);
+        let p = 10;
+        if (p + titleLen <= buf.length) {
+          const title = cleanTagString(buf.subarray(p, p + titleLen).toString('utf16le'));
+          if (title && !tags.title) tags.title = title;
+        }
+        p += titleLen;
+        if (p + authorLen <= buf.length) {
+          const author = cleanTagString(buf.subarray(p, p + authorLen).toString('utf16le'));
+          if (author && !tags.artistName) tags.artistName = author;
+        }
+      }
+    } else if (
+      guid === ASF_EXT_CONTENT_DESC_GUID_HEX &&
+      contentLen >= 2 &&
+      contentLen <= MAX_HEADER_READ_BYTES
+    ) {
+      const buf = Buffer.alloc(contentLen);
+      if (fs.readSync(fd, buf, 0, contentLen, contentStart) === contentLen) {
+        const count = buf.readUInt16LE(0);
+        let p = 2;
+        for (let d = 0; d < count && p + 2 <= buf.length; d += 1) {
+          const nameLen = buf.readUInt16LE(p);
+          p += 2;
+          if (p + nameLen + 4 > buf.length) break;
+          const name = (cleanTagString(buf.subarray(p, p + nameLen).toString('utf16le')) || '').toLowerCase();
+          p += nameLen;
+          const valType = buf.readUInt16LE(p);
+          const valLen = buf.readUInt16LE(p + 2);
+          p += 4;
+          if (p + valLen > buf.length) break;
+          const valBuf = buf.subarray(p, p + valLen);
+          p += valLen;
+
+          let strVal: string | undefined;
+          if (valType === 0) {
+            strVal = cleanTagString(valBuf.toString('utf16le'));
+          } else if (valType === 3 && valLen >= 4) {
+            strVal = String(valBuf.readUInt32LE(0));
+          } else if (valType === 5 && valLen >= 2) {
+            strVal = String(valBuf.readUInt16LE(0));
+          }
+          if (!strVal) continue;
+
+          if ((name === 'wm/genre' || name === 'wm/genreid' || name === 'genre')) {
+            const decoded = decodeId3Genre(strVal);
+            if (decoded) genres.push(decoded);
+          } else if (name === 'wm/albumtitle' && !tags.albumName) {
+            tags.albumName = strVal;
+          } else if (name === 'wm/albumartist' && !albumArtist) {
+            albumArtist = strVal;
+          } else if ((name === 'wm/year' || name === 'wm/originalreleaseyear') && !tags.year) {
+            tags.year = parseYear(strVal);
+          } else if (name === 'title' && !tags.title) {
+            tags.title = strVal;
+          } else if (name === 'author' && !tags.artistName) {
+            tags.artistName = strVal;
+          }
+        }
+      }
+    }
+
+    pos += objSize;
+  }
+
+  const joinedGenre = dedupeAndJoinGenres(genres);
+  if (joinedGenre) tags.genre = joinedGenre;
+  if (!tags.artistName && albumArtist) tags.artistName = albumArtist;
+  return hasAnyTag(tags) ? tags : null;
+}
+
+function parseAiffTagsFromFd(fd: number, fileSize: number): EmbeddedAudioTags | null {
+  const chunkHead = Buffer.alloc(8);
+  let pos = 12;
+  let iterations = 0;
+  let tags: EmbeddedAudioTags = { codec: 'AIFF', isLosslessAudio: true };
+
+  while (pos + 8 <= fileSize && iterations < 512) {
+    iterations += 1;
+    if (fs.readSync(fd, chunkHead, 0, 8, pos) < 8) break;
+    const chunkId = chunkHead.subarray(0, 4).toString('latin1');
+    const chunkSize = chunkHead.readUInt32BE(4);
+    const contentStart = pos + 8;
+    const contentEnd = Math.min(fileSize, contentStart + chunkSize);
+
+    if (
+      (chunkId === 'ID3 ' || chunkId === 'id3 ') &&
+      chunkSize >= 10 &&
+      chunkSize <= MAX_COVER_READ_BYTES
+    ) {
+      const id3Buf = Buffer.alloc(chunkSize);
+      if (fs.readSync(fd, id3Buf, 0, chunkSize, contentStart) === chunkSize) {
+        const parsedId3 = parseId3v2Buffer(id3Buf);
+        if (parsedId3) tags = mergeEmbeddedTags(parsedId3, tags);
+      }
+    } else if (chunkId === 'NAME' && chunkSize > 0 && chunkSize <= 4096 && !tags.title) {
+      const buf = Buffer.alloc(chunkSize);
+      if (fs.readSync(fd, buf, 0, chunkSize, contentStart) === chunkSize) {
+        tags.title = cleanTagString(buf.toString('latin1'));
+      }
+    } else if (chunkId === 'AUTH' && chunkSize > 0 && chunkSize <= 4096 && !tags.artistName) {
+      const buf = Buffer.alloc(chunkSize);
+      if (fs.readSync(fd, buf, 0, chunkSize, contentStart) === chunkSize) {
+        tags.artistName = cleanTagString(buf.toString('latin1'));
+      }
+    }
+
+    const paddedSize = chunkSize + (chunkSize & 1);
+    const nextPos = contentStart + paddedSize;
+    if (nextPos <= pos || contentEnd > fileSize) break;
+    pos = nextPos;
+  }
+
+  return hasAnyTag(tags) ? tags : null;
+}
+
+function readApev2TagsFromFd(fd: number, fileSize: number): EmbeddedAudioTags | null {
+  const tryReadFooterAt = (footerPos: number): EmbeddedAudioTags | null => {
+    if (footerPos < 0 || footerPos + 32 > fileSize) return null;
+    const footer = Buffer.alloc(32);
+    if (fs.readSync(fd, footer, 0, 32, footerPos) < 32) return null;
+    if (footer.subarray(0, 8).toString('latin1') !== 'APETAGEX') return null;
+
+    const tagSize = footer.readUInt32LE(12); // includes footer, excludes header
+    const itemCount = footer.readUInt32LE(16);
+    if (tagSize < 32 || tagSize > MAX_HEADER_READ_BYTES || itemCount === 0 || itemCount > 1000) {
+      return null;
+    }
+    const itemsSize = tagSize - 32;
+    const itemsStart = footerPos - itemsSize;
+    if (itemsStart < 0 || itemsSize <= 0) return null;
+
+    const buf = Buffer.alloc(itemsSize);
+    if (fs.readSync(fd, buf, 0, itemsSize, itemsStart) !== itemsSize) return null;
+
+    const tags: EmbeddedAudioTags = {};
+    const genres: string[] = [];
+    let albumArtist: string | undefined;
+    let p = 0;
+
+    for (let i = 0; i < itemCount && p + 8 <= buf.length; i += 1) {
+      const valueLen = buf.readUInt32LE(p);
+      const flags = buf.readUInt32LE(p + 4);
+      p += 8;
+      const keyEnd = buf.indexOf(0x00, p);
+      if (keyEnd < 0) break;
+      const key = buf.subarray(p, keyEnd).toString('latin1').trim().toLowerCase();
+      p = keyEnd + 1;
+      if (p + valueLen > buf.length) break;
+      const valBuf = buf.subarray(p, p + valueLen);
+      p += valueLen;
+
+      // Item type bits 1..2: 0 = UTF-8 text
+      const itemType = (flags >> 1) & 0x03;
+      if (itemType !== 0) continue;
+      const parts = valBuf
+        .toString('utf8')
+        .split('\u0000')
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (parts.length === 0) continue;
+      const value = cleanTagString(parts.join(', '));
+      if (!value) continue;
+
+      if (key === 'title' && !tags.title) tags.title = value;
+      else if (key === 'artist' && !tags.artistName) tags.artistName = value;
+      else if ((key === 'album artist' || key === 'albumartist') && !albumArtist) albumArtist = value;
+      else if (key === 'album' && !tags.albumName) tags.albumName = value;
+      else if (key === 'genre') {
+        for (const part of parts) {
+          const decoded = decodeId3Genre(part);
+          if (decoded) genres.push(decoded);
+        }
+      } else if ((key === 'year' || key === 'date') && !tags.year) tags.year = parseYear(value);
+    }
+
+    const joinedGenre = dedupeAndJoinGenres(genres);
+    if (joinedGenre) tags.genre = joinedGenre;
+    if (!tags.artistName && albumArtist) tags.artistName = albumArtist;
+    return hasAnyTag(tags) ? tags : null;
+  };
+
+  // APEv2 may appear right before EOF or right before a trailing 128-byte ID3v1 block
+  return tryReadFooterAt(fileSize - 32) || tryReadFooterAt(fileSize - 128 - 32);
 }
 
 export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | null {
@@ -688,8 +1441,8 @@ export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | nul
     if (!stat.isFile() || stat.size < 16) return null;
 
     fd = fs.openSync(filePath, 'r');
-    const magic = Buffer.alloc(12);
-    const magicBytes = fs.readSync(fd, magic, 0, Math.min(12, stat.size), 0);
+    const magic = Buffer.alloc(16);
+    const magicBytes = fs.readSync(fd, magic, 0, Math.min(16, stat.size), 0);
     if (magicBytes < 4) return null;
 
     const ext = path.extname(filePath).toLowerCase();
@@ -697,6 +1450,8 @@ export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | nul
 
     // ID3v2 header (MP3, WAV, etc.) — seek past large APIC frames so trailing text frames are still read
     if (magic[0] === 0x49 && magic[1] === 0x44 && magic[2] === 0x33 && magicBytes >= 10) {
+      const id3Flags = magic[5];
+      const unsyncAll = (id3Flags & 0x80) !== 0;
       const id3Size = readSynchsafeInt(magic, 6);
       const readLen = Math.min(stat.size, 10 + id3Size, MAX_HEADER_READ_BYTES);
       if (readLen > 10) {
@@ -709,9 +1464,17 @@ export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | nul
         !result.artistName ||
         !result.albumName ||
         !result.genre ||
+        isGenericGenrePlaceholder(result.genre) ||
         !result.year
       ) {
-        result = mergeEmbeddedTags(result, readId3v2TagsFromFd(fd, stat.size));
+        if (unsyncAll && 10 + id3Size > MAX_HEADER_READ_BYTES && 10 + id3Size <= MAX_COVER_READ_BYTES) {
+          const fullLen = Math.min(stat.size, 10 + id3Size);
+          const fullBuf = Buffer.alloc(fullLen);
+          fs.readSync(fd, fullBuf, 0, fullLen, 0);
+          result = mergeEmbeddedTags(result, parseId3v2Buffer(fullBuf));
+        } else {
+          result = mergeEmbeddedTags(result, readId3v2TagsFromFd(fd, stat.size));
+        }
       }
     }
 
@@ -731,6 +1494,30 @@ export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | nul
       result = mergeEmbeddedTags(result, parseOggTagsBuffer(buf));
     }
 
+    // WAV RIFF/WAVE (LIST/INFO and embedded id3/ID3 chunks)
+    if (
+      magicBytes >= 12 &&
+      magic.subarray(0, 4).toString('latin1') === 'RIFF' &&
+      magic.subarray(8, 12).toString('latin1') === 'WAVE'
+    ) {
+      result = mergeEmbeddedTags(result, parseWavTagsFromFd(fd, stat.size));
+    }
+
+    // AIFF / AIFC (embedded ID3 chunk and NAME/AUTH)
+    if (
+      magicBytes >= 12 &&
+      magic.subarray(0, 4).toString('latin1') === 'FORM' &&
+      (magic.subarray(8, 12).toString('latin1') === 'AIFF' ||
+        magic.subarray(8, 12).toString('latin1') === 'AIFC')
+    ) {
+      result = mergeEmbeddedTags(result, parseAiffTagsFromFd(fd, stat.size));
+    }
+
+    // WMA / ASF (Windows Explorer native WM/Genre, Content Description, Extended Content Description)
+    if (magicBytes >= 16 && magic.subarray(0, 16).toString('hex') === ASF_HEADER_GUID_HEX) {
+      result = mergeEmbeddedTags(result, parseAsfTagsFromFd(fd, stat.size));
+    }
+
     // MP4 / M4A / ALAC container
     if (
       magicBytes >= 8 &&
@@ -742,10 +1529,28 @@ export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | nul
       result = mergeEmbeddedTags(result, readMp4AtomTags(fd, stat.size));
     }
 
+    // APEv2 trailer fallback (MP3, APE, WV, MKA — very common with MP3Tag / foobar2000)
+    if (
+      stat.size >= 32 &&
+      (!result.title ||
+        !result.artistName ||
+        !result.albumName ||
+        !result.genre ||
+        isGenericGenrePlaceholder(result.genre) ||
+        !result.year)
+    ) {
+      result = mergeEmbeddedTags(result, readApev2TagsFromFd(fd, stat.size));
+    }
+
     // ID3v1 / ID3v1.1 trailer fallback (very common on older MP3s)
     if (
       stat.size >= 128 &&
-      (!result.title || !result.artistName || !result.albumName || !result.genre || !result.year)
+      (!result.title ||
+        !result.artistName ||
+        !result.albumName ||
+        !result.genre ||
+        isGenericGenrePlaceholder(result.genre) ||
+        !result.year)
     ) {
       const tail = Buffer.alloc(128);
       fs.readSync(fd, tail, 0, 128, stat.size - 128);
@@ -890,7 +1695,22 @@ function readId3v2TagsFromFd(fd: number, fileSize: number): EmbeddedAudioTags | 
   const tags: EmbeddedAudioTags = {};
   let albumArtist: string | undefined;
   const frameHead = Buffer.alloc(10);
-  const textFrameIds = new Set(['TT2', 'TP1', 'TP2', 'TAL', 'TCO', 'TYE', 'TIT2', 'TPE1', 'TPE2', 'TALB', 'TCON', 'TYER', 'TDRC']);
+  const textFrameIds = new Set([
+    'TT2',
+    'TP1',
+    'TP2',
+    'TAL',
+    'TCO',
+    'TYE',
+    'TIT2',
+    'TPE1',
+    'TPE2',
+    'TALB',
+    'TCON',
+    'TXXX',
+    'TYER',
+    'TDRC',
+  ]);
   let iterations = 0;
 
   while (pos < tagEnd && iterations < 512) {
@@ -898,18 +1718,22 @@ function readId3v2TagsFromFd(fd: number, fileSize: number): EmbeddedAudioTags | 
     const headLen = majorVersion === 2 ? 6 : 10;
     if (pos + headLen > tagEnd) break;
     if (fs.readSync(fd, frameHead, 0, headLen, pos) < headLen) break;
-    const frameId =
+    const rawFrameId =
       majorVersion === 2
         ? frameHead.subarray(0, 3).toString('latin1')
         : frameHead.subarray(0, 4).toString('latin1');
-    if (majorVersion === 2 ? !/^[A-Z0-9]{3}$/.test(frameId) : !/^[A-Z0-9]{4}$/.test(frameId)) {
-      break;
+    if (majorVersion === 2) {
+      if (!/^[A-Z0-9]{3}$/.test(rawFrameId)) break;
+    } else {
+      if (rawFrameId === '\x00\x00\x00\x00') break;
+      if (!/^[A-Za-z0-9 ]{4}$/.test(rawFrameId) || rawFrameId.trim().length < 3) break;
     }
+    const frameId = majorVersion === 2 ? rawFrameId : rawFrameId.toUpperCase().trim();
     const rawSize =
       majorVersion === 2
         ? (frameHead[3] << 16) | (frameHead[4] << 8) | frameHead[5]
         : majorVersion === 4
-          ? readSynchsafeInt(frameHead, 4)
+          ? resolveId3v24FrameSizeFromFd(fd, frameHead, pos, tagEnd)
           : frameHead.readUInt32BE(4);
     const frameFlags2 = majorVersion === 4 ? frameHead[9] : 0;
     pos += headLen;
@@ -927,8 +1751,26 @@ function readId3v2TagsFromFd(fd: number, fileSize: number): EmbeddedAudioTags | 
         else if ((frameId === 'TPE1' || frameId === 'TP1') && !tags.artistName) tags.artistName = decodeId3TextFrame(payload);
         else if ((frameId === 'TPE2' || frameId === 'TP2') && !albumArtist) albumArtist = decodeId3TextFrame(payload);
         else if ((frameId === 'TALB' || frameId === 'TAL') && !tags.albumName) tags.albumName = decodeId3TextFrame(payload);
-        else if ((frameId === 'TCON' || frameId === 'TCO') && !tags.genre) tags.genre = decodeId3Genre(decodeId3TextFrame(payload));
-        else if ((frameId === 'TYER' || frameId === 'TDRC' || frameId === 'TYE') && !tags.year) {
+        else if (frameId === 'TCON' || frameId === 'TCO') {
+          tags.genre = preferGenreValue(tags.genre, decodeId3Genre(decodeId3TextFrame(payload)));
+        } else if (frameId === 'TXXX') {
+          const txxx = decodeId3TxxxFrame(payload);
+          if (txxx) {
+            if (
+              txxx.description === 'genre' ||
+              txxx.description === 'genres' ||
+              txxx.description === 'music_genre' ||
+              txxx.description === 'music genre'
+            ) {
+              tags.genre = preferGenreValue(tags.genre, decodeId3Genre(txxx.value));
+            } else if (
+              !albumArtist &&
+              (txxx.description === 'album artist' || txxx.description === 'albumartist')
+            ) {
+              albumArtist = txxx.value;
+            }
+          }
+        } else if ((frameId === 'TYER' || frameId === 'TDRC' || frameId === 'TYE') && !tags.year) {
           tags.year = parseYear(decodeId3TextFrame(payload));
         }
       }
@@ -976,7 +1818,7 @@ export function parseId3v2CoverFromBuffer(buf: Buffer): EmbeddedAudioCover | nul
       majorVersion === 2
         ? (body[offset + 3] << 16) | (body[offset + 4] << 8) | body[offset + 5]
         : majorVersion === 4
-          ? readSynchsafeInt(body, offset + 4)
+          ? resolveId3v24FrameSizeFromBuffer(body, offset)
           : body.readUInt32BE(offset + 4);
     const frameFlags2 = majorVersion === 4 ? body[offset + 9] : 0;
     offset += headLen;

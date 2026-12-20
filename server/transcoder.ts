@@ -32,6 +32,7 @@ import {
   getVideoQualityPreset,
   isVideoTranscodeQuality,
 } from '../src/utils/transcodePresets.ts';
+import { sanitizeMusicGenreLabel } from '../src/utils/mediaOrganization.ts';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MODULE_ROOT = path.resolve(MODULE_DIR, '..');
@@ -600,12 +601,18 @@ function enrichProbeWithEmbeddedAudioTags(
   ext: string
 ): ProbedMediaInfo | null {
   if (!isAudioFileExtension(filePath)) return probed;
+  const decodedProbedGenre = decodeId3Genre(probed?.genre);
+  const probedGenreContext = {
+    artistName: probed?.artistName,
+    collectionName: probed?.albumName,
+  };
+  const validProbedGenre = sanitizeMusicGenreLabel(decodedProbedGenre, probedGenreContext);
   const needsFallback =
     !probed ||
     !probed.title ||
     !probed.artistName ||
     !probed.albumName ||
-    !probed.genre ||
+    !validProbedGenre ||
     !probed.year ||
     !probed.durationSec ||
     !probed.bitrateKbps ||
@@ -639,14 +646,28 @@ function enrichProbeWithEmbeddedAudioTags(
     return primary;
   };
 
+  const resolvedTitle = pickFullTag(probed.title, embedded?.title);
+  const resolvedArtist = pickFullTag(probed.artistName, embedded?.artistName);
+  const resolvedAlbum = pickFullTag(probed.albumName, embedded?.albumName);
+  const finalGenreContext = {
+    artistName: resolvedArtist,
+    collectionName: resolvedAlbum,
+  };
+  const decodedEmbeddedGenre = decodeId3Genre(embedded?.genre);
+  const validEmbeddedGenre = sanitizeMusicGenreLabel(decodedEmbeddedGenre, finalGenreContext);
+  const finalGenre =
+    sanitizeMusicGenreLabel(decodedProbedGenre, finalGenreContext) ||
+    validEmbeddedGenre ||
+    undefined;
+
   return {
     ...probed,
     durationSec,
     bitrateKbps,
-    title: pickFullTag(probed.title, embedded?.title),
-    artistName: pickFullTag(probed.artistName, embedded?.artistName),
-    albumName: pickFullTag(probed.albumName, embedded?.albumName),
-    genre: decodeId3Genre(probed.genre) || embedded?.genre,
+    title: resolvedTitle,
+    artistName: resolvedArtist,
+    albumName: resolvedAlbum,
+    genre: finalGenre,
     year: probed.year || embedded?.year,
   };
 }
