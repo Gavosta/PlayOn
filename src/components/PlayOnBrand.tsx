@@ -656,7 +656,7 @@ export function PlayOnWelcomeSplash({
                 </span>
               </div>
 
-              <p className="relative text-[10px] sm:text-[11px] font-mono tracking-widest uppercase text-[#9AA3B2] text-center">
+              <p className="relative min-h-[16px] leading-4 text-[10px] sm:text-[11px] font-mono tracking-widest uppercase text-[#9AA3B2] text-center">
                 {subtitle}
               </p>
 
@@ -671,7 +671,7 @@ export function PlayOnWelcomeSplash({
             </div>
 
             {/* Profile Selection Zone directly beneath the loading bar */}
-            <div className="w-full mt-5 sm:mt-8 min-h-[168px] sm:min-h-[216px] flex flex-col items-center justify-start">
+            <div className="w-full mt-5 sm:mt-8 min-h-[188px] sm:min-h-[224px] flex flex-col items-center justify-start">
               {!stageReady ? (
                 <div
                   key="splash-loading-label"

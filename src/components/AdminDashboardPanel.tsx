@@ -48,6 +48,14 @@ const WIDGET_COL_SPAN: Record<DashboardWidgetId, string> = {
   'storage-disks': 'col-span-1 sm:col-span-2 xl:col-span-12',
 };
 
+const WIDGET_MIN_HEIGHT: Record<DashboardWidgetId, string> = {
+  download: 'min-h-[176px]',
+  upload: 'min-h-[176px]',
+  uptime: 'min-h-[176px]',
+  ram: 'min-h-[224px]',
+  'storage-disks': 'min-h-[196px]',
+};
+
 const WIDGET_LABELS: Record<DashboardWidgetId, string> = {
   download: 'Débit Download',
   upload: 'Débit Upload',
@@ -353,22 +361,7 @@ export function AdminDashboardPanel({
       ? 'Windows à distance'
       : 'Application';
 
-  if (loading && !stats) {
-    return (
-      <div className="space-y-4">
-        <div className="h-12 rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-4">
-          {[1, 2, 3].map((idx) => (
-            <div
-              key={idx}
-              className={`${idx === 3 ? 'col-span-1 sm:col-span-2 xl:col-span-4' : 'col-span-1 xl:col-span-4'} h-32 rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse`}
-            />
-          ))}
-          <div className="col-span-1 sm:col-span-2 xl:col-span-12 h-28 rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse" />
-        </div>
-      </div>
-    );
-  }
+  const isInitialLoading = loading && !stats;
 
   if (error && !stats) {
     return (
@@ -394,6 +387,76 @@ export function AdminDashboardPanel({
     ramUsedPct >= 90 ? 'text-[#FCA5A5]' : ramUsedPct >= 75 ? 'text-[#FDE047]' : 'text-[#22C55E]';
 
   const renderWidgetBody = (widgetId: DashboardWidgetId) => {
+    if (isInitialLoading) {
+      if (widgetId === 'download' || widgetId === 'upload' || widgetId === 'uptime') {
+        return (
+          <div className="space-y-3 animate-pulse" aria-hidden="true">
+            <div className="flex items-center justify-between gap-2">
+              <div className="h-4 w-28 rounded-md bg-white/[0.07]" />
+              <div className="w-8 h-8 rounded-xl bg-white/[0.07]" />
+            </div>
+            <div className="space-y-1.5">
+              <div className="h-8 w-32 rounded-md bg-white/[0.09]" />
+              <div className="h-4 w-24 rounded-md bg-white/[0.06]" />
+            </div>
+            <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between">
+              <div className="h-4 w-24 rounded-md bg-white/[0.06]" />
+              <div className="h-4 w-20 rounded-md bg-white/[0.06]" />
+            </div>
+          </div>
+        );
+      }
+
+      if (widgetId === 'ram') {
+        return (
+          <div className="space-y-4 animate-pulse" aria-hidden="true">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-white/[0.07]" />
+                <div className="space-y-1.5">
+                  <div className="h-4 w-40 rounded-md bg-white/[0.09]" />
+                  <div className="h-3.5 w-56 rounded-md bg-white/[0.06]" />
+                </div>
+              </div>
+              <div className="flex flex-col items-end space-y-1.5">
+                <div className="h-7 w-20 rounded-md bg-white/[0.09]" />
+                <div className="h-4 w-28 rounded-md bg-white/[0.06]" />
+              </div>
+            </div>
+            <div className="w-full h-2.5 rounded-md bg-[#090B10] border border-white/[0.06]" />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1 border-t border-white/[0.06]">
+              {[1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  className="rounded-xl bg-[#090B10] border border-white/[0.06] px-3.5 py-2.5 space-y-1.5"
+                >
+                  <div className="h-3.5 w-20 rounded bg-white/[0.06]" />
+                  <div className="h-5 w-24 rounded bg-white/[0.08]" />
+                  <div className="h-3.5 w-32 rounded bg-white/[0.05]" />
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-4 animate-pulse" aria-hidden="true">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-white/[0.07]" />
+              <div className="space-y-1.5">
+                <div className="h-4 w-56 rounded-md bg-white/[0.09]" />
+                <div className="h-3.5 w-72 max-w-[60vw] rounded-md bg-white/[0.06]" />
+              </div>
+            </div>
+            <div className="h-4 w-44 rounded-md bg-white/[0.06]" />
+          </div>
+          <div className="rounded-xl bg-[#090B10] border border-white/[0.06] h-[88px]" />
+        </div>
+      );
+    }
+
     switch (widgetId) {
       case 'download':
         return (
@@ -706,7 +769,7 @@ export function AdminDashboardPanel({
   return (
     <div className="space-y-4">
       {/* Toolbar: explicit reorder button for Apps, Windows Host & Windows à distance */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#11151E] border border-white/[0.08] px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#11151E] border border-white/[0.08] px-4 py-3 min-h-[68px]">
         <div className="min-w-0">
           <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7]">
             Tableau de bord · {environmentLabel}
@@ -768,7 +831,7 @@ export function AdminDashboardPanel({
               key={widgetId}
               data-dashboard-widget-id={widgetId}
               onPointerDown={(e) => handleWidgetPointerDown(widgetId, e)}
-              className={`${WIDGET_COL_SPAN[widgetId]} rounded-2xl border p-5 transition-all duration-150 ${
+              className={`${WIDGET_COL_SPAN[widgetId]} ${WIDGET_MIN_HEIGHT[widgetId]} rounded-2xl border p-5 transition-colors duration-150 ${
                 isBeingDragged
                   ? 'bg-[#171C28] border-[#FB923C] ring-2 ring-[#FB923C]/60 scale-[1.01] shadow-2xl shadow-[#FB923C]/15 z-20 cursor-grabbing'
                   : isReorderMode

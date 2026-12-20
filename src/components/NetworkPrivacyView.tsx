@@ -1133,79 +1133,6 @@ export function NetworkPrivacyView({
         </div>
       )}
 
-      {/* HTTPS Server Confirmation Banner */}
-      {isAdmin && confirmedHttpsUrl && (
-        <div className="rounded-2xl px-4 py-3 bg-[#11151E] border border-[#22C55E]/35 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <ShieldCheck className="w-4 h-4 text-[#22C55E] shrink-0" />
-            <div className="min-w-0 text-xs">
-              <span className="font-semibold text-[#22C55E]">Serveur HTTPS prêt : </span>
-              <span className="font-mono text-[#F4F5F7] break-all">{confirmedHttpsUrl}</span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <a
-              href={confirmedHttpsUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#22C55E]/50 hover:text-[#22C55E]"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-[#22C55E]" />
-              <span>Ouvrir</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => copyText(confirmedHttpsUrl)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#22C55E]/50 cursor-pointer"
-            >
-              {copiedUrl === confirmedHttpsUrl ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                  <span className="text-[#22C55E]">Copié</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5 text-[#9AA3B2]" />
-                  <span>Copier</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {isAdmin &&
-        !confirmedHttpsUrl &&
-        liveTunnel?.running && (
-          <div className="rounded-2xl px-4 py-3 bg-[#11151E] border border-[#FB923C]/35 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0 text-xs">
-              <Loader2 className="w-4 h-4 text-[#FB923C] animate-spin shrink-0" />
-              <span className="text-[#F4F5F7]">
-                <strong className="text-[#FDBA74]">
-                  Activation du serveur HTTPS sécurisé en cours…
-                </strong>{' '}
-                Le lien HTTPS apparaîtra automatiquement dès la connexion.
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => void refreshLiveTunnel()}
-                className="text-xs font-medium text-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap"
-              >
-                Vérifier
-              </button>
-              <button
-                type="button"
-                onClick={() => selectHostTab('network')}
-                className="text-xs font-medium text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer whitespace-nowrap"
-              >
-                Réseau →
-              </button>
-            </div>
-          </div>
-        )}
-
       {/* Clean Sub-Navigation — mobile touch swipe + left/right scroll cues */}
       <div className="relative min-w-0 w-full max-w-full">
         {canScrollTabsLeft && (
@@ -1400,10 +1327,23 @@ export function NetworkPrivacyView({
 
       <Suspense
         fallback={
-          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 flex items-center gap-3 text-xs text-[#9AA3B2]">
-            <Loader2 className="w-4 h-4 animate-spin text-[#FB923C]" />
-            <span>Chargement de la section…</span>
-          </div>
+          hostTab === 'dashboard' ? (
+            <div className="space-y-4">
+              <div className="min-h-[68px] rounded-2xl bg-[#11151E] border border-white/[0.08] px-4 py-3 animate-pulse" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-4">
+                <div className="col-span-1 xl:col-span-4 min-h-[176px] rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse" />
+                <div className="col-span-1 xl:col-span-4 min-h-[176px] rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse" />
+                <div className="col-span-1 sm:col-span-2 xl:col-span-4 min-h-[176px] rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse" />
+                <div className="col-span-1 sm:col-span-2 xl:col-span-12 min-h-[224px] rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse" />
+                <div className="col-span-1 sm:col-span-2 xl:col-span-12 min-h-[196px] rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse" />
+              </div>
+            </div>
+          ) : (
+            <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 min-h-[200px] flex items-center gap-3 text-xs text-[#9AA3B2]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#FB923C]" />
+              <span>Chargement de la section…</span>
+            </div>
+          )
         }
       >
         {hostTab === 'dashboard' && (
@@ -1918,6 +1858,79 @@ export function NetworkPrivacyView({
         </div>
       )}
       </Suspense>
+
+      {/* HTTPS Server Confirmation Banner — placed below tab content to prevent above-the-fold CLS */}
+      {isAdmin && confirmedHttpsUrl && (
+        <div className="rounded-2xl px-4 py-3 bg-[#11151E] border border-[#22C55E]/35 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-[#22C55E] shrink-0" />
+            <div className="min-w-0 text-xs">
+              <span className="font-semibold text-[#22C55E]">Serveur HTTPS prêt : </span>
+              <span className="font-mono text-[#F4F5F7] break-all">{confirmedHttpsUrl}</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href={confirmedHttpsUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#22C55E]/50 hover:text-[#22C55E]"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-[#22C55E]" />
+              <span>Ouvrir</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => copyText(confirmedHttpsUrl)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#22C55E]/50 cursor-pointer"
+            >
+              {copiedUrl === confirmedHttpsUrl ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                  <span className="text-[#22C55E]">Copié</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-[#9AA3B2]" />
+                  <span>Copier</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isAdmin &&
+        !confirmedHttpsUrl &&
+        liveTunnel?.running && (
+          <div className="rounded-2xl px-4 py-3 bg-[#11151E] border border-[#FB923C]/35 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 text-xs">
+              <Loader2 className="w-4 h-4 text-[#FB923C] animate-spin shrink-0" />
+              <span className="text-[#F4F5F7]">
+                <strong className="text-[#FDBA74]">
+                  Activation du serveur HTTPS sécurisé en cours…
+                </strong>{' '}
+                Le lien HTTPS apparaîtra automatiquement dès la connexion.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void refreshLiveTunnel()}
+                className="text-xs font-medium text-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap"
+              >
+                Vérifier
+              </button>
+              <button
+                type="button"
+                onClick={() => selectHostTab('network')}
+                className="text-xs font-medium text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer whitespace-nowrap"
+              >
+                Réseau →
+              </button>
+            </div>
+          </div>
+        )}
     </div>
   );
 }
