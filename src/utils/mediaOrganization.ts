@@ -406,18 +406,32 @@ export function isNonMusicGenreToken(
   return false;
 }
 
+export function preserveRawMusicGenre(raw: string): string {
+  return String(raw || '')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function sanitizeMusicGenreLabel(
   rawGenre?: string | null,
   item?: Pick<MediaItem, 'sourceLabel' | 'artistName' | 'collectionName'>
 ): string {
   const raw = String(rawGenre || '').trim();
   if (!raw) return '';
-  const parts = raw
-    .split(/\s*[,;/|]\s*/)
-    .map((part) => formatGenreLabel(part))
-    .filter((part) => part && !isNonMusicGenreToken(part, item));
-  if (parts.length === 0) return '';
-  return Array.from(new Set(parts)).join(', ');
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const segment of raw.split(/\s*[,;/|]\s*/)) {
+    const preserved = preserveRawMusicGenre(segment);
+    if (!preserved || isNonMusicGenreToken(preserved, item)) continue;
+    const dedupeKey = normalizeDirectoryToken(preserved);
+    if (!seen.has(dedupeKey)) {
+      seen.add(dedupeKey);
+      parts.push(preserved);
+    }
+  }
+  return parts.join(', ');
 }
 
 export function isGenreOrCategoryDirectory(segment: string): boolean {

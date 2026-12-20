@@ -1512,12 +1512,18 @@ export default function App() {
       }
     };
     const onFocus = () => {
-      checkCatalogVersion(15_000).catch(() => {});
+      const sseConnected = Boolean(
+        (window as Window & { __playonSseConnected?: boolean }).__playonSseConnected
+      );
+      checkCatalogVersion(sseConnected ? 60_000 : 30_000).catch(() => {});
       syncUserStateIfIdle();
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        checkCatalogVersion(15_000).catch(() => {});
+        const sseConnected = Boolean(
+          (window as Window & { __playonSseConnected?: boolean }).__playonSseConnected
+        );
+        checkCatalogVersion(sseConnected ? 60_000 : 30_000).catch(() => {});
         syncUserStateIfIdle();
       }
     };
@@ -3937,7 +3943,7 @@ export default function App() {
               </Suspense>
             )}
 
-            {activeTab === 'music' && (
+            {activeTab === 'music' && clientPermissions.canAccessMusic && (
               <Suspense fallback={<AppChunkFallback label="Chargement de la musique…" />}>
                 <LazyMusicLibraryView
                   catalog={catalog}

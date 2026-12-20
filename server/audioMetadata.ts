@@ -374,7 +374,8 @@ export function parseId3v2Buffer(buf: Buffer): EmbeddedAudioTags | null {
           : body.readUInt32BE(offset + 4);
       const frameFlags2 = body[offset + 9];
       offset += 10;
-      if (rawSize <= 0) break;
+      if (rawSize === 0) continue;
+      if (rawSize < 0) break;
       if (offset + rawSize > body.length) {
         // Truncated header read (common when huge embedded APIC cover precedes text frames)
         break;
@@ -698,8 +699,11 @@ export function readEmbeddedAudioTags(filePath: string): EmbeddedAudioTags | nul
         result = mergeEmbeddedTags(result, parseId3v2Buffer(buf));
       }
       if (
-        10 + id3Size > MAX_HEADER_READ_BYTES &&
-        (!result.title || !result.artistName || !result.albumName || !result.genre || !result.year)
+        !result.title ||
+        !result.artistName ||
+        !result.albumName ||
+        !result.genre ||
+        !result.year
       ) {
         result = mergeEmbeddedTags(result, readId3v2TagsFromFd(fd, stat.size));
       }
@@ -903,7 +907,8 @@ function readId3v2TagsFromFd(fd: number, fileSize: number): EmbeddedAudioTags | 
           : frameHead.readUInt32BE(4);
     const frameFlags2 = majorVersion === 4 ? frameHead[9] : 0;
     pos += headLen;
-    if (rawSize <= 0 || pos + rawSize > tagEnd) break;
+    if (rawSize === 0) continue;
+    if (rawSize < 0 || pos + rawSize > tagEnd) break;
 
     if (textFrameIds.has(frameId) && rawSize <= 64 * 1024) {
       let payload: Buffer = Buffer.alloc(rawSize);

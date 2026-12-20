@@ -1846,6 +1846,8 @@ export function HostUsersApprovalPanel({
                             return (
                               <div className="inline-flex items-center gap-1.5">
                                 <input
+                                  id={`user-access-days-${user.id}`}
+                                  name={`user-access-days-${user.id}`}
                                   type="number"
                                   min={1}
                                   max={3650}

@@ -550,7 +550,9 @@ export function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo
         'wm/author'
       ),
       albumName: readTag('album', 'talb', '©alb', 'album_title', 'wm/albumtitle'),
-      genre: decodeId3Genre(readTag('genre', 'tcon', '©gen', 'wm/genre')),
+      genre: decodeId3Genre(
+        readTag('genre', 'tcon', 'tco', 'tag:genre', '©gen', 'wm/genre', 'wm/genreid')
+      ),
       year:
         metadataYear && metadataYear >= 1900 && metadataYear <= 2100
           ? metadataYear

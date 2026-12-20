@@ -22,7 +22,7 @@ const MAX_RAM_ENTRIES = 800;
 const MAX_RAM_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_RAM_ENTRY = 512 * 1024;
 const SMALL_ORIGINAL_SKIP_RESIZE_BYTES = 42 * 1024;
-const MAX_CONCURRENT_THUMB_JOBS = 3;
+const MAX_CONCURRENT_THUMB_JOBS = 4;
 const MAX_DISK_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_DISK_CACHE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const STALE_CACHE_TEMP_AGE_MS = 60 * 60 * 1000;
@@ -44,6 +44,8 @@ const persistentCoverCaches = new Map<string, PersistentCoverCacheState>();
 const inFlightResizes = new Map<string, Promise<string | null>>();
 const inFlightExtDownloads = new Map<string, Promise<string | null>>();
 const failedExtCache = new Map<string, number>();
+const failedThumbCache = new Map<string, number>();
+const FAILED_THUMB_TTL_MS = 10 * 60 * 1000;
 const FAILED_EXT_TTL_MS = 15 * 60 * 1000;
 const MAX_FAILED_EXT_ENTRIES = 500;
 const FALLBACK_EXT_COVER_SVG = Buffer.from(
@@ -63,9 +65,9 @@ const FALLBACK_EXT_COVER_SVG = Buffer.from(
 let activeThumbJobs = 0;
 const thumbWaitQueue: Array<() => void> = [];
 
-let cachedFfmpegBin: string | null | undefined;
+let cachedFfmpegBin: string | null = null;
 function resolveFfmpegCached(): string | null {
-  if (cachedFfmpegBin === undefined) {
+  if (!cachedFfmpegBin) {
     cachedFfmpegBin = getFfmpegBinaryPath();
   }
   return cachedFfmpegBin;
@@ -344,6 +346,10 @@ async function ensureResizedThumb(
   if (!ffmpegBin) return null;
 
   const flightKey = `${safeKey}__w${targetWidth}`;
+  const failedUntil = failedThumbCache.get(flightKey);
+  if (failedUntil && failedUntil > Date.now()) return null;
+  if (failedUntil) failedThumbCache.delete(flightKey);
+
   const existingFlight = inFlightResizes.get(flightKey);
   if (existingFlight) return existingFlight;
 
@@ -362,7 +368,7 @@ async function ensureResizedThumb(
           '-i',
           sourcePath,
           '-vf',
-          `scale='min(${targetWidth},iw)':-2:flags=lanczos`,
+          `scale='min(${targetWidth},iw)':-2:flags=lanczos,format=yuvj420p`,
           '-frames:v',
           '1',
           '-q:v',
@@ -371,15 +377,18 @@ async function ensureResizedThumb(
           'image2',
           tmpPath,
         ],
-        { timeout: 12000, windowsHide: true }
+        { timeout: 20000, windowsHide: true }
       );
       if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0) {
         fs.renameSync(tmpPath, thumbPath);
         registerPersistentCacheFile(coversDir, thumbPath);
+        failedThumbCache.delete(flightKey);
         return thumbPath;
       }
+      failedThumbCache.set(flightKey, Date.now() + FAILED_THUMB_TTL_MS);
       return null;
     } catch {
+      failedThumbCache.set(flightKey, Date.now() + FAILED_THUMB_TTL_MS);
       try {
         if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
       } catch {
@@ -658,7 +667,11 @@ export async function serveLocalCover(
         return;
       }
     }
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    const fellBackToUnresizedLargeFile = Boolean(width) && fileToServe === resolved && stat.size > MAX_SINGLE_RAM_ENTRY;
+    res.setHeader(
+      'Cache-Control',
+      fellBackToUnresizedLargeFile ? 'public, max-age=300' : 'public, max-age=31536000, immutable'
+    );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.sendFile(fileToServe);
   } catch {

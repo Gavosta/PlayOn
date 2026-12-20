@@ -3997,6 +3997,8 @@ export function TvReceiverScreen({
                         Code à 4 chiffres (optionnel)
                       </span>
                       <input
+                        id="tv-party-custom-code"
+                        name="tv-party-custom-code"
                         type="text"
                         inputMode="numeric"
                         maxLength={4}
@@ -4015,6 +4017,8 @@ export function TvReceiverScreen({
                       <div className="relative">
                         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9AA3B2]" />
                         <input
+                          id="tv-party-media-search"
+                          name="tv-party-media-search"
                           type="text"
                           value={partyMediaSearch}
                           onChange={(event) => setPartyMediaSearch(event.target.value)}
@@ -4255,6 +4259,8 @@ export function TvReceiverScreen({
                       <label className="block space-y-1">
                         <span className="text-xs text-[#9AA3B2]">Code du salon</span>
                         <input
+                          id="tv-party-room-code"
+                          name="tv-party-room-code"
                           type="text"
                           inputMode="numeric"
                           value={partyRoomCode}

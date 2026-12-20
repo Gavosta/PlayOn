@@ -664,6 +664,8 @@ export function QuickCastModal({
 
             <form onSubmit={handleProbeTvIp} className="flex items-center gap-2">
               <input
+                id="quickcast-manual-tv-ip"
+                name="quickcast-manual-tv-ip"
                 type="text"
                 inputMode="decimal"
                 value={manualTvIp}

@@ -781,23 +781,11 @@ function resolveHostFolderClassification(
       mediaKind: item.mediaKind,
     });
     if (isAudio) {
-      const pathDirTokens = new Set(
-        path
-          .dirname(resolvedFile)
-          .split(/[\\/]+/)
-          .filter((seg) => Boolean(seg) && !isKnownGenreSegment(seg))
-          .map((seg) => normalizeDirectoryToken(seg))
-      );
-      const rawCleanGenre = sanitizeMusicGenreLabel(item.genre, {
+      const preservedAudioGenre = sanitizeMusicGenreLabel(item.genre, {
         sourceLabel: matchedFolder.label || item.sourceLabel,
         artistName: item.artistName,
         collectionName: item.collectionName,
       });
-      const existingWasNonGenrePath =
-        rawCleanGenre &&
-        !isKnownGenreSegment(rawCleanGenre) &&
-        pathDirTokens.has(normalizeDirectoryToken(rawCleanGenre));
-      const preservedAudioGenre = existingWasNonGenrePath ? '' : rawCleanGenre;
       const folderMusicGenre = sanitizeMusicGenreLabel(dirCtx.genre || parsed.detectedGenre, {
         sourceLabel: matchedFolder.label || item.sourceLabel,
         artistName: item.artistName,
@@ -3268,7 +3256,8 @@ async function persistAudioCoverFromFile(filePath: string): Promise<string | nul
 }
 
 function flushAudioMetadataBackfillPatches(
-  patches: Map<string, Partial<MediaItem>>
+  patches: Map<string, Partial<MediaItem>>,
+  opts?: { silentRevision?: boolean }
 ): number {
   if (patches.size === 0) return 0;
   const freshCatalog = readCatalog();
@@ -3280,7 +3269,10 @@ function flushAudioMetadataBackfillPatches(
     appliedCount += 1;
   }
   if (appliedCount > 0) {
-    writeCatalog(freshCatalog, { skipWarmup: true });
+    writeCatalog(freshCatalog, {
+      skipWarmup: true,
+      silentRevision: opts?.silentRevision ?? true,
+    });
   }
   patches.clear();
   return appliedCount;
@@ -3306,7 +3298,7 @@ async function backfillMissingAudioMetadataOnStartup(
 
     const pendingPatches = new Map<string, Partial<MediaItem>>();
     let totalUpdatedCount = 0;
-    const BATCH_FLUSH_SIZE = 20;
+    const BATCH_FLUSH_SIZE = 120;
 
     for (const item of snapshot) {
       if (shouldStop?.()) break;
@@ -3347,9 +3339,18 @@ async function backfillMissingAudioMetadataOnStartup(
 
       if (needsTagProbe) {
         const probed = await probeMediaFileAsync(filePath);
+        const dirCtx = extractDirectoryMediaContext({
+          sourcePath: filePath,
+          sourceLabel: item.sourceLabel,
+          title: item.title,
+          seriesName: item.seriesName,
+          filename: item.filename,
+          mediaKind: 'audio',
+        });
         if (
           applyBackfilledAudioMetadata(item, probed, {
             sourceLabel: item.sourceLabel,
+            dirGenre: dirCtx.genre,
             fileSizeBytes: stat.size,
           })
         ) {
@@ -3383,7 +3384,9 @@ async function backfillMissingAudioMetadataOnStartup(
         if (Object.keys(patch).length > 0) {
           pendingPatches.set(item.id, patch);
           if (pendingPatches.size >= BATCH_FLUSH_SIZE) {
-            totalUpdatedCount += flushAudioMetadataBackfillPatches(pendingPatches);
+            totalUpdatedCount += flushAudioMetadataBackfillPatches(pendingPatches, {
+              silentRevision: true,
+            });
           }
         }
       }
@@ -3393,10 +3396,13 @@ async function backfillMissingAudioMetadataOnStartup(
     }
 
     if (pendingPatches.size > 0) {
-      totalUpdatedCount += flushAudioMetadataBackfillPatches(pendingPatches);
+      totalUpdatedCount += flushAudioMetadataBackfillPatches(pendingPatches, {
+        silentRevision: true,
+      });
     }
 
     if (totalUpdatedCount > 0) {
+      bumpCatalogRevision();
       console.log(`[PlayOn] Backfilled embedded metadata/artwork for ${totalUpdatedCount} audio track(s).`);
     }
   } catch (err) {
@@ -3635,37 +3641,23 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
         });
         if (existingMatch.mediaKind === 'audio') {
           if (!isManualMetadataLocked(existingMatch)) {
-            const pathDirTokens = new Set(
-              path
-                .dirname(fullFilePath)
-                .split(/[\\/]+/)
-                .filter((seg) => Boolean(seg) && !isKnownGenreSegment(seg))
-                .map((seg) => normalizeDirectoryToken(seg))
-            );
             const cleanedExisting = sanitizeMusicGenreLabel(existingMatch.genre, {
               sourceLabel: folder.label,
               artistName: existingMatch.artistName,
               collectionName: existingMatch.collectionName,
             });
-            const wasPollutedByNonGenrePath = Boolean(
-              cleanedExisting &&
-                !isKnownGenreSegment(cleanedExisting) &&
-                pathDirTokens.has(normalizeDirectoryToken(cleanedExisting))
-            );
             const missingAudioMetadata =
               !existingMatch.artistName ||
               !existingMatch.collectionName ||
               !existingMatch.bitrateKbps ||
               !existingMatch.durationSec ||
               !cleanedExisting ||
-              wasPollutedByNonGenrePath ||
               (!existingMatch.year && !existingMatch.yearVerified);
             const stamp = existingStat
               ? `${existingStat.size}:${Math.round(existingStat.mtimeMs)}`
               : '';
             const needsAudioProbe =
               fileChanged ||
-              wasPollutedByNonGenrePath ||
               (missingAudioMetadata && (!stamp || audioTagProbeStampCache.get(existingMatch.id) !== stamp));
             if (needsAudioProbe) {
               if (reprobedForExisting === undefined) {
@@ -3682,7 +3674,7 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
                 parsedArtistName: parsed.artistName,
                 parsedGenre: parsed.detectedGenre,
                 dirGenre: dirCtx.genre,
-                wasPollutedByNonGenrePath,
+                wasPollutedByNonGenrePath: false,
                 fileSizeBytes: existingStat?.size,
                 fileChanged,
               })
@@ -6236,19 +6228,34 @@ async function startServer() {
   });
 
   // Admin: Full PlayOn Users Overview (Invite Code + Household Names + History + Now Playing + Devices)
-  app.get('/api/admin/users-overview', requireAdmin, (_req, res) => {
+  app.get('/api/admin/users-overview', requireAdmin, (req, res) => {
+    const summaryOnly = req.query.summary === '1' || req.query.summary === 'true';
     const settings = readSettings();
     const users = readUsers().filter((u) => u.approvalStatus !== 'pending_approval');
-    const invites = readInvites();
-    const allProfiles = readFamilyProfiles();
-    const progressStore = readProgressStore();
-    const catalogMap = new Map(readCatalog().map((item) => [item.id, item]));
-    const allDevices = readDevices();
-    const watchStats = readWatchStats();
+    const invites = summaryOnly ? [] : readInvites();
+    const allProfiles = summaryOnly ? [] : readFamilyProfiles();
+    const progressStore = summaryOnly ? {} : readProgressStore();
+    const catalogMap = summaryOnly ? new Map() : new Map(readCatalog().map((item) => [item.id, item]));
+    const allDevices = summaryOnly ? [] : readDevices();
+    const watchStats = summaryOnly ? {} : readWatchStats();
     const activeSessions = getActiveLivePlaybackSessions();
     const nowMs = Date.now();
 
     const overviews: AdminPlayOnUserOverview[] = users.map((u) => {
+      const nowPlaying = activeSessions.filter((s) => s.userId === u.id);
+      if (summaryOnly) {
+        return {
+          user: toPublicUser(u),
+          inviteCode: null,
+          householdProfiles: [],
+          history: [],
+          historyCount: 0,
+          totalWatchSeconds: 0,
+          nowPlaying,
+          devices: [],
+        };
+      }
+
       const linkedInvite =
         invites.find((inv) => inv.userId === u.id || (u.inviteCodeId && inv.id === u.inviteCodeId)) ||
         null;
@@ -6283,7 +6290,6 @@ async function startServer() {
       const trackedWatchSec = watchStats[u.id]?.totalWatchSeconds || 0;
       const totalWatchSeconds = Math.max(trackedWatchSec, baselineProgressSec);
 
-      const nowPlaying = activeSessions.filter((s) => s.userId === u.id);
       const devices = allDevices
         .filter((d) => d.userId === u.id)
         .map((d) => ({
@@ -8223,13 +8229,13 @@ async function startServer() {
     pruneMissingHostMediaIfDue();
     const catalog = readCatalog();
 
+    const canAccessMusic = hasClientPermission(user, 'canAccessMusic');
     const visible = catalog.filter(
       (item) =>
         canUserAccessMediaItem(user, item, settings) &&
         !(
-          item.mediaKind === 'audio' &&
-          item.category === 'Musique' &&
-          !hasClientPermission(user, 'canAccessMusic')
+          !canAccessMusic &&
+          (item.mediaKind === 'audio' || item.category === 'Musique')
         )
     );
 
@@ -8294,8 +8300,7 @@ async function startServer() {
       return;
     }
     if (
-      mediaItem.category === 'Musique' &&
-      mediaItem.mediaKind === 'audio' &&
+      (mediaItem.category === 'Musique' || mediaItem.mediaKind === 'audio') &&
       !hasClientPermission(user, 'canAccessMusic')
     ) {
       res.status(403).json({ error: 'L’accès à la musique est désactivé pour ce compte.' });
@@ -9927,6 +9932,13 @@ async function startServer() {
 
   app.get('/api/covers/:filename', (req, res) => {
     const filename = String(req.params.filename || '');
+    if (filename.startsWith('audio-')) {
+      const user = getAuthenticatedUser(req);
+      if (user && !hasClientPermission(user, 'canAccessMusic')) {
+        res.status(403).end();
+        return;
+      }
+    }
     void serveLocalCover(COVERS_DIR, filename, req, res).catch(() => {
       if (!res.headersSent) res.status(404).end();
     });
@@ -10097,6 +10109,13 @@ async function startServer() {
     }
     if (!canUserAccessMediaItem(caller, item, settings)) {
       res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    if (
+      (item.category === 'Musique' || item.mediaKind === 'audio') &&
+      !hasClientPermission(caller, 'canAccessMusic')
+    ) {
+      res.status(403).json({ error: 'Music access disabled by administrator for this account' });
       return;
     }
 
@@ -10509,8 +10528,7 @@ async function startServer() {
       return null;
     }
     if (
-      item.category === 'Musique' &&
-      item.mediaKind === 'audio' &&
+      (item.category === 'Musique' || item.mediaKind === 'audio') &&
       !hasClientPermission(caller, 'canAccessMusic')
     ) {
       res.status(403).send('Music access disabled by administrator for this account');
@@ -14190,8 +14208,14 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
       }
       activeStaticHandler(req, res, next);
     });
-    app.use(['/assets', '/src'], (_req, res) => {
-      res.status(404).setHeader('Cache-Control', 'no-store').type('text/plain').send('Asset not found');
+    app.use(['/assets', '/src'], (req, res) => {
+      const lowerPath = req.path.toLowerCase();
+      const mime = lowerPath.endsWith('.css')
+        ? 'text/css'
+        : lowerPath.endsWith('.js') || lowerPath.endsWith('.mjs')
+          ? 'application/javascript'
+          : 'text/plain';
+      res.status(404).setHeader('Cache-Control', 'no-store').type(mime).send('/* Asset not found */');
     });
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {

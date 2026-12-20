@@ -25,6 +25,12 @@ interface DownloadsViewProps {
   authToken?: string | null;
 }
 
+const RELEASES_CACHE_TTL_MS = 60_000;
+const releasesClientCache = new Map<
+  string,
+  { ts: number; map: Partial<Record<ClientTarget, ReleaseArtifactInfo>> }
+>();
+
 interface AppInstallSpec {
   target: ClientTarget;
   title: string;
@@ -111,9 +117,16 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
 
   useEffect(() => {
     let active = true;
+    const origin = getPlayOnServerOrigin();
+    const cacheKey = `${endpointMode}::${origin}`;
+    const cached = releasesClientCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < RELEASES_CACHE_TTL_MS) {
+      setReleaseMap(cached.map);
+      return;
+    }
     const params = new URLSearchParams({
       endpoint: endpointMode,
-      origin: getPlayOnServerOrigin(),
+      origin,
     });
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -125,6 +138,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
         for (const rel of relData.releases) {
           nextMap[rel.target] = rel;
         }
+        releasesClientCache.set(cacheKey, { ts: Date.now(), map: nextMap });
         setReleaseMap(nextMap);
       })
       .catch(() => {});

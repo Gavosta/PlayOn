@@ -205,3 +205,22 @@ test('extracts embedded ID3v2 APIC JPEG cover art and detects sidecar cover.jpg'
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('continues past zero-size ID3v2 frames to read TCON and preserves Hip Hop verbatim', () => {
+  const emptyFrame = Buffer.alloc(10, 0);
+  emptyFrame.write('COMM', 0, 4, 'latin1');
+  const frames = Buffer.concat([
+    buildId3v23TextFrame('TIT2', 'Keep Genre', true),
+    emptyFrame,
+    buildId3v23TextFrame('TCON', 'Hip Hop', true),
+  ]);
+  const tagHeader = Buffer.concat([
+    Buffer.from('ID3', 'latin1'),
+    Buffer.from([0x03, 0x00, 0x00]),
+    encodeSynchsafe(frames.length),
+  ]);
+
+  const parsed = parseId3v2Buffer(Buffer.concat([tagHeader, frames]));
+  assert.equal(parsed?.title, 'Keep Genre');
+  assert.equal(parsed?.genre, 'Hip Hop');
+});

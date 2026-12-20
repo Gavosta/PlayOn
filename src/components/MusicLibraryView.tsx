@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -23,15 +23,21 @@ import type { MediaItem, MusicPlaylist, MusicRepeatMode } from '../types/media';
 import { getFastCoverUrl } from '../utils/format';
 import {
   buildMusicPlaybackQueue,
-  extractMusicGenres,
-  filterAndSortMusicTracks,
   getMusicTrackGenre,
-  groupMusicByAlbum,
-  groupMusicByArtist,
-  groupMusicByGenre,
+  type MusicAlbumGroup,
+  type MusicArtistGroup,
   type MusicBrowseTab,
+  type MusicGenreGroup,
   type MusicSortDirection,
 } from '../utils/musicLibrary';
+import { normalizeSearchText } from '../utils/search';
+
+const INITIAL_TRACK_LIMIT = 80;
+const TRACK_LIMIT_STEP = 80;
+const INITIAL_GRID_LIMIT = 60;
+const GRID_LIMIT_STEP = 60;
+const FR_COLLATOR = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
+const FR_GENRE_COLLATOR = new Intl.Collator('fr', { sensitivity: 'base' });
 
 interface MusicLibraryViewProps {
   catalog: MediaItem[];
@@ -118,6 +124,7 @@ function PlaylistArtwork({
             alt=""
             referrerPolicy="no-referrer"
             loading="lazy"
+            decoding="async"
             onError={(event) => {
               event.currentTarget.style.visibility = 'hidden';
             }}
@@ -138,6 +145,7 @@ function PlaylistArtwork({
           alt=""
           referrerPolicy="no-referrer"
           loading="lazy"
+          decoding="async"
           onError={(event) => {
             event.currentTarget.style.display = 'none';
           }}
@@ -155,6 +163,113 @@ function PlaylistArtwork({
   );
 }
 
+interface MusicTrackRowProps {
+  track: MediaItem;
+  coverUrl: string;
+  trackGenre: string;
+  isChecked: boolean;
+  onToggleSelect: (trackId: string) => void;
+  onPlayTrack: (trackId: string) => void;
+}
+
+const MusicTrackRow = memo(function MusicTrackRow({
+  track,
+  coverUrl,
+  trackGenre,
+  isChecked,
+  onToggleSelect,
+  onPlayTrack,
+}: MusicTrackRowProps) {
+  const mobileMeta = [
+    track.artistName,
+    track.collectionName,
+    trackGenre,
+    track.durationSec ? formatTrackDuration(track.durationSec) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <li
+      className={`group grid grid-cols-[32px_42px_minmax(0,1fr)_42px] items-center gap-3 px-3 py-2.5 transition-colors [contain-intrinsic-size:auto_60px] [content-visibility:auto] hover:bg-white/[0.03] md:grid-cols-[36px_44px_minmax(0,2fr)_minmax(0,1.25fr)_minmax(0,1.25fr)_minmax(0,1fr)_78px_56px_44px] md:px-4 ${
+        isChecked ? 'bg-[#FB923C]/[0.06]' : ''
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => onToggleSelect(track.id)}
+        aria-label={`${isChecked ? 'Retirer' : 'Ajouter'} ${track.title} ${
+          isChecked ? 'de' : 'à'
+        } la sélection`}
+        aria-pressed={isChecked}
+        className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
+          isChecked
+            ? 'border-[#FB923C] bg-[#FB923C]/20 text-[#FDBA74]'
+            : 'border-white/15 text-transparent hover:border-white/35 group-hover:text-white/25'
+        }`}
+      >
+        <Check className="h-3.5 w-3.5" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onPlayTrack(track.id)}
+        aria-label={`Lire ${track.title}`}
+        className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#090B10] text-[#FB923C]/85"
+      >
+        <Music2 className="h-4.5 w-4.5" />
+        {coverUrl && (
+          <img
+            src={coverUrl}
+            alt=""
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            decoding="async"
+            onError={(event) => {
+              event.currentTarget.style.display = 'none';
+            }}
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        )}
+      </button>
+
+      <div className="min-w-0">
+        <p className="truncate text-sm font-semibold text-[#F4F5F7]">
+          {track.title || track.filename}
+        </p>
+        {mobileMeta && (
+          <p className="mt-0.5 truncate text-xs text-[#9AA3B2] md:hidden">{mobileMeta}</p>
+        )}
+      </div>
+
+      <span className="hidden truncate text-sm text-[#D1D5DB] md:block">
+        {track.artistName || '—'}
+      </span>
+      <span className="hidden truncate text-sm text-[#9AA3B2] md:block">
+        {track.collectionName || '—'}
+      </span>
+      <span className="hidden truncate text-sm text-[#9AA3B2] md:block">
+        {trackGenre || '—'}
+      </span>
+      <span className="hidden text-right font-mono text-xs text-[#9AA3B2] tabular-nums md:block">
+        {formatBitrate(track.bitrateKbps)}
+      </span>
+      <span className="hidden text-right font-mono text-xs text-[#9AA3B2] tabular-nums md:block">
+        {formatTrackDuration(track.durationSec)}
+      </span>
+
+      <button
+        type="button"
+        onClick={() => onPlayTrack(track.id)}
+        aria-label={`Lire ${track.title}`}
+        className="flex h-9 w-9 items-center justify-center justify-self-end rounded-full bg-[#FB923C]/12 text-[#FDBA74] transition-colors hover:bg-[#FB923C] hover:text-[#090B10]"
+      >
+        <Play className="h-4 w-4 fill-current" />
+      </button>
+    </li>
+  );
+});
+
 export function MusicLibraryView({
   catalog,
   authToken,
@@ -166,6 +281,8 @@ export function MusicLibraryView({
   isAdmin,
   onConfigureStreamBridge,
 }: MusicLibraryViewProps) {
+  const [isPending, startTransition] = useTransition();
+  const [searchInput, setSearchInput] = useState('');
   const [query, setQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState('');
   const [sortDirection, setSortDirection] = useState<MusicSortDirection>('asc');
@@ -174,6 +291,10 @@ export function MusicLibraryView({
   const [selectedAlbumKey, setSelectedAlbumKey] = useState<string | null>(null);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(new Set());
+  const [visibleTrackLimit, setVisibleTrackLimit] = useState(INITIAL_TRACK_LIMIT);
+  const [visibleGridLimit, setVisibleGridLimit] = useState(INITIAL_GRID_LIMIT);
+  const trackSentinelRef = useRef<HTMLDivElement | null>(null);
+  const gridSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const [playlists, setPlaylists] = useState<MusicPlaylist[]>([]);
   const [lastStreamBridgeSyncAt, setLastStreamBridgeSyncAt] = useState<number | null>(null);
@@ -194,21 +315,77 @@ export function MusicLibraryView({
   const [editTrackIds, setEditTrackIds] = useState<string[]>([]);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
-  const availableGenres = useMemo(() => extractMusicGenres(catalog), [catalog]);
-  const effectiveGenreFilter = useMemo(
-    () => (availableGenres.includes(selectedGenre) ? selectedGenre : ''),
-    [availableGenres, selectedGenre]
-  );
-
   const allMusicTracks = useMemo(
     () => catalog.filter((item) => item.mediaKind === 'audio' && item.category === 'Musique'),
     [catalog]
   );
-  const musicTracksById = useMemo(
-    () => new Map(allMusicTracks.map((item) => [item.id, item])),
-    [allMusicTracks]
-  );
+
+  // Precompute genre, normalized search text, thumb cover URL, and sorted order ONCE per catalog update.
+  const trackIndex = useMemo(() => {
+    const byId = new Map<string, MediaItem>();
+    const genreById = new Map<string, string>();
+    const genrePartsById = new Map<string, string[]>();
+    const searchById = new Map<string, string>();
+    const coverById = new Map<string, string>();
+    const uniqueGenres = new Map<string, string>();
+
+    for (const item of allMusicTracks) {
+      byId.set(item.id, item);
+      const genre = getMusicTrackGenre(item);
+      genreById.set(item.id, genre);
+
+      if (genre) {
+        const parts: string[] = [];
+        for (const rawPart of genre.split(/\s*,\s*/)) {
+          const cleaned = rawPart.trim();
+          if (!cleaned) continue;
+          const key = normalizeSearchText(cleaned);
+          if (!key) continue;
+          parts.push(key);
+          if (!uniqueGenres.has(key)) {
+            uniqueGenres.set(key, cleaned);
+          }
+        }
+        genrePartsById.set(item.id, parts);
+      } else {
+        genrePartsById.set(item.id, []);
+      }
+
+      searchById.set(
+        item.id,
+        normalizeSearchText(
+          [item.title, item.artistName, item.collectionName, genre].join(' ')
+        )
+      );
+      coverById.set(item.id, getFastCoverUrl(item.posterUrl, 'thumb'));
+    }
+
+    const sortedAscTracks = [...allMusicTracks].sort((a, b) => {
+      const titleOrder = FR_COLLATOR.compare(a.title, b.title);
+      return titleOrder || FR_COLLATOR.compare(a.artistName || '', b.artistName || '');
+    });
+
+    const availableGenres = Array.from(uniqueGenres.values()).sort(FR_GENRE_COLLATOR.compare);
+
+    return {
+      byId,
+      genreById,
+      genrePartsById,
+      searchById,
+      coverById,
+      availableGenres,
+      sortedAscTracks,
+    };
+  }, [allMusicTracks]);
+
+  const musicTracksById = trackIndex.byId;
+  const availableGenres = trackIndex.availableGenres;
   const totalTracks = allMusicTracks.length;
+
+  const effectiveGenreFilter = useMemo(
+    () => (availableGenres.includes(selectedGenre) ? selectedGenre : ''),
+    [availableGenres, selectedGenre]
+  );
 
   const activePlaylist = useMemo(
     () =>
@@ -232,7 +409,7 @@ export function MusicLibraryView({
     (playlist: MusicPlaylist): string[] => {
       const unique = new Set<string>();
       for (const track of getPlaylistTracks(playlist)) {
-        const cover = getFastCoverUrl(track.posterUrl, 'thumb');
+        const cover = trackIndex.coverById.get(track.id) || '';
         if (cover && !unique.has(cover)) {
           unique.add(cover);
           if (unique.size >= 4) break;
@@ -240,31 +417,147 @@ export function MusicLibraryView({
       }
       return Array.from(unique);
     },
-    [getPlaylistTracks]
+    [getPlaylistTracks, trackIndex.coverById]
   );
 
-  const sourceTracks = useMemo(
-    () => (activePlaylist ? getPlaylistTracks(activePlaylist) : allMusicTracks),
-    [activePlaylist, allMusicTracks, getPlaylistTracks]
-  );
+  const sortedSourceTracks = useMemo(() => {
+    if (activePlaylist) {
+      const playlistTracks = getPlaylistTracks(activePlaylist);
+      const sorted = [...playlistTracks].sort((a, b) => {
+        const titleOrder = FR_COLLATOR.compare(a.title, b.title);
+        return titleOrder || FR_COLLATOR.compare(a.artistName || '', b.artistName || '');
+      });
+      return sortDirection === 'asc' ? sorted : sorted.reverse();
+    }
+    return sortDirection === 'asc'
+      ? trackIndex.sortedAscTracks
+      : [...trackIndex.sortedAscTracks].reverse();
+  }, [activePlaylist, getPlaylistTracks, sortDirection, trackIndex.sortedAscTracks]);
 
-  const baseFilteredTracks = useMemo(
-    () => filterAndSortMusicTracks(sourceTracks, query, sortDirection, effectiveGenreFilter),
-    [sourceTracks, query, sortDirection, effectiveGenreFilter]
-  );
+  const queryFilteredTracks = useMemo(() => {
+    const normalizedQuery = normalizeSearchText(query);
+    if (!normalizedQuery) return sortedSourceTracks;
+    return sortedSourceTracks.filter((item) =>
+      (trackIndex.searchById.get(item.id) || '').includes(normalizedQuery)
+    );
+  }, [query, sortedSourceTracks, trackIndex.searchById]);
 
-  const artistGroups = useMemo(
-    () => groupMusicByArtist(baseFilteredTracks),
-    [baseFilteredTracks]
-  );
-  const albumGroups = useMemo(
-    () => groupMusicByAlbum(baseFilteredTracks),
-    [baseFilteredTracks]
-  );
-  const genreGroups = useMemo(
-    () => groupMusicByGenre(filterAndSortMusicTracks(sourceTracks, query, sortDirection, '')),
-    [sourceTracks, query, sortDirection]
-  );
+  const baseFilteredTracks = useMemo(() => {
+    const normalizedGenreFilter = normalizeSearchText(effectiveGenreFilter);
+    if (!normalizedGenreFilter) return queryFilteredTracks;
+    return queryFilteredTracks.filter((item) =>
+      (trackIndex.genrePartsById.get(item.id) || []).includes(normalizedGenreFilter)
+    );
+  }, [effectiveGenreFilter, queryFilteredTracks, trackIndex.genrePartsById]);
+
+  const artistGroups = useMemo<MusicArtistGroup[]>(() => {
+    const map = new Map<
+      string,
+      { name: string; albums: Set<string>; covers: Set<string>; tracks: MediaItem[] }
+    >();
+    for (const item of baseFilteredTracks) {
+      const name = (item.artistName || '').trim() || 'Artiste inconnu';
+      const key = normalizeSearchText(name) || 'artiste-inconnu';
+      let entry = map.get(key);
+      if (!entry) {
+        entry = { name, albums: new Set(), covers: new Set(), tracks: [] };
+        map.set(key, entry);
+      }
+      entry.tracks.push(item);
+      const album = (item.collectionName || '').trim();
+      if (album) entry.albums.add(normalizeSearchText(album));
+      if (entry.covers.size < 4) {
+        const cover = trackIndex.coverById.get(item.id);
+        if (cover) entry.covers.add(cover);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([key, entry]) => ({
+        key,
+        name: entry.name,
+        trackCount: entry.tracks.length,
+        albumCount: entry.albums.size,
+        coverUrls: Array.from(entry.covers),
+        tracks: entry.tracks,
+      }))
+      .sort((a, b) => FR_COLLATOR.compare(a.name, b.name));
+  }, [baseFilteredTracks, trackIndex.coverById]);
+
+  const albumGroups = useMemo<MusicAlbumGroup[]>(() => {
+    const map = new Map<
+      string,
+      { name: string; artistName: string; year?: number; coverUrl: string; tracks: MediaItem[] }
+    >();
+    for (const item of baseFilteredTracks) {
+      const name = (item.collectionName || '').trim() || 'Album inconnu';
+      const artistName = (item.artistName || '').trim();
+      const key = `${normalizeSearchText(name)}::${normalizeSearchText(artistName)}`;
+      let entry = map.get(key);
+      if (!entry) {
+        entry = {
+          name,
+          artistName,
+          year: item.yearVerified && item.year ? item.year : undefined,
+          coverUrl: trackIndex.coverById.get(item.id) || '',
+          tracks: [],
+        };
+        map.set(key, entry);
+      }
+      entry.tracks.push(item);
+      if (!entry.coverUrl) {
+        const cover = trackIndex.coverById.get(item.id);
+        if (cover) entry.coverUrl = cover;
+      }
+      if (!entry.year && item.yearVerified && item.year) entry.year = item.year;
+    }
+    return Array.from(map.entries())
+      .map(([key, entry]) => ({
+        key,
+        name: entry.name,
+        artistName: entry.artistName,
+        year: entry.year,
+        trackCount: entry.tracks.length,
+        coverUrl: entry.coverUrl,
+        tracks: entry.tracks,
+      }))
+      .sort(
+        (a, b) =>
+          FR_COLLATOR.compare(a.name, b.name) || FR_COLLATOR.compare(a.artistName, b.artistName)
+      );
+  }, [baseFilteredTracks, trackIndex.coverById]);
+
+  const genreGroups = useMemo<MusicGenreGroup[]>(() => {
+    const map = new Map<string, { name: string; covers: Set<string>; tracks: MediaItem[] }>();
+    for (const item of queryFilteredTracks) {
+      const resolved = trackIndex.genreById.get(item.id) || '';
+      if (!resolved) continue;
+      for (const rawPart of resolved.split(/\s*,\s*/)) {
+        const cleaned = rawPart.trim();
+        if (!cleaned) continue;
+        const key = normalizeSearchText(cleaned);
+        if (!key) continue;
+        let entry = map.get(key);
+        if (!entry) {
+          entry = { name: cleaned, covers: new Set(), tracks: [] };
+          map.set(key, entry);
+        }
+        entry.tracks.push(item);
+        if (entry.covers.size < 4) {
+          const cover = trackIndex.coverById.get(item.id);
+          if (cover) entry.covers.add(cover);
+        }
+      }
+    }
+    return Array.from(map.entries())
+      .map(([key, entry]) => ({
+        key,
+        name: entry.name,
+        trackCount: entry.tracks.length,
+        coverUrls: Array.from(entry.covers),
+        tracks: entry.tracks,
+      }))
+      .sort((a, b) => FR_COLLATOR.compare(a.name, b.name));
+  }, [queryFilteredTracks, trackIndex.coverById, trackIndex.genreById]);
 
   const selectedArtistGroup = useMemo(
     () =>
@@ -287,10 +580,76 @@ export function MusicLibraryView({
     return baseFilteredTracks;
   }, [baseFilteredTracks, selectedAlbumGroup, selectedArtistGroup]);
 
+  const visibleTracks = useMemo(
+    () => tracks.slice(0, visibleTrackLimit),
+    [tracks, visibleTrackLimit]
+  );
+  const remainingTracksCount = Math.max(0, tracks.length - visibleTracks.length);
+
   const showGridMode =
     !selectedArtistGroup &&
     !selectedAlbumGroup &&
     (browseTab === 'artists' || browseTab === 'albums' || browseTab === 'genres');
+
+  const visibleArtists = useMemo(
+    () => artistGroups.slice(0, visibleGridLimit),
+    [artistGroups, visibleGridLimit]
+  );
+  const visibleAlbums = useMemo(
+    () => albumGroups.slice(0, visibleGridLimit),
+    [albumGroups, visibleGridLimit]
+  );
+  const visibleGenres = useMemo(
+    () => genreGroups.slice(0, visibleGridLimit),
+    [genreGroups, visibleGridLimit]
+  );
+  const activeGridTotalCount =
+    browseTab === 'artists'
+      ? artistGroups.length
+      : browseTab === 'albums'
+        ? albumGroups.length
+        : genreGroups.length;
+  const remainingGridCount = Math.max(0, activeGridTotalCount - visibleGridLimit);
+
+  // Reset progressive render window whenever view/filter changes
+  useEffect(() => {
+    setVisibleTrackLimit(INITIAL_TRACK_LIMIT);
+    setVisibleGridLimit(INITIAL_GRID_LIMIT);
+  }, [browseTab, query, effectiveGenreFilter, activePlaylistId, selectedArtistKey, selectedAlbumKey]);
+
+  // Progressive infinite scroll for tracklist
+  useEffect(() => {
+    if (showGridMode || remainingTracksCount <= 0) return;
+    const sentinel = trackSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleTrackLimit((prev) => prev + TRACK_LIMIT_STEP);
+        }
+      },
+      { rootMargin: '320px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [showGridMode, remainingTracksCount]);
+
+  // Progressive infinite scroll for artist/album/genre grids
+  useEffect(() => {
+    if (!showGridMode || remainingGridCount <= 0) return;
+    const sentinel = gridSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleGridLimit((prev) => prev + GRID_LIMIT_STEP);
+        }
+      },
+      { rootMargin: '320px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [showGridMode, remainingGridCount]);
 
   const visibleTotalDurationSec = useMemo(
     () => tracks.reduce((sum, track) => sum + (Number(track.durationSec) || 0), 0),
@@ -306,6 +665,30 @@ export function MusicLibraryView({
     () => tracks.length > 0 && tracks.every((track) => selectedTrackIds.has(track.id)),
     [tracks, selectedTrackIds]
   );
+
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+  const shuffleRef = useRef(shuffle);
+  shuffleRef.current = shuffle;
+  const repeatModeRef = useRef(repeatMode);
+  repeatModeRef.current = repeatMode;
+  const onPlayRef = useRef(onPlay);
+  onPlayRef.current = onPlay;
+
+  const handleToggleTrackSelect = useCallback((trackId: string) => {
+    setSelectedTrackIds((current) => {
+      const next = new Set(current);
+      if (next.has(trackId)) next.delete(trackId);
+      else next.add(trackId);
+      return next;
+    });
+  }, []);
+
+  const handlePlayTrackById = useCallback((trackId: string) => {
+    const queue = buildMusicPlaybackQueue(tracksRef.current, trackId, shuffleRef.current);
+    const firstTrack = queue[0];
+    if (firstTrack) onPlayRef.current(firstTrack, queue, shuffleRef.current, repeatModeRef.current);
+  }, []);
 
   const playlistRequest = useCallback(
     async (url: string, init?: RequestInit) => {
@@ -369,12 +752,18 @@ export function MusicLibraryView({
     );
   };
 
+  const getOrderedSelectedTrackIds = () => {
+    const ordered =
+      sortDirection === 'asc'
+        ? trackIndex.sortedAscTracks
+        : [...trackIndex.sortedAscTracks].reverse();
+    return ordered.filter((track) => selectedTrackIds.has(track.id)).map((track) => track.id);
+  };
+
   const createPlaylist = async () => {
     const name = playlistName.trim();
     if (!name || selectedTrackIds.size === 0) return;
-    const trackIds = filterAndSortMusicTracks(allMusicTracks, '', sortDirection)
-      .filter((track) => selectedTrackIds.has(track.id))
-      .map((track) => track.id);
+    const trackIds = getOrderedSelectedTrackIds();
     if (trackIds.length === 0) return;
     setIsSavingPlaylist(true);
     setPlaylistError('');
@@ -418,9 +807,7 @@ export function MusicLibraryView({
     if (!targetId || selectedTrackIds.size === 0) return;
     const target = playlists.find((entry) => entry.id === targetId);
     if (!target) return;
-    const orderedSelected = filterAndSortMusicTracks(allMusicTracks, '', sortDirection)
-      .filter((track) => selectedTrackIds.has(track.id))
-      .map((track) => track.id);
+    const orderedSelected = getOrderedSelectedTrackIds();
     const mergedIds = Array.from(new Set([...target.trackIds, ...orderedSelected]));
     setIsSavingPlaylist(true);
     setPlaylistError('');
@@ -486,9 +873,7 @@ export function MusicLibraryView({
 
   const addSelectedTracksToEdit = () => {
     if (selectedTrackIds.size === 0) return;
-    const orderedSelected = filterAndSortMusicTracks(allMusicTracks, '', sortDirection)
-      .filter((track) => selectedTrackIds.has(track.id))
-      .map((track) => track.id);
+    const orderedSelected = getOrderedSelectedTrackIds();
     setEditTrackIds((current) => {
       const seen = new Set(current);
       const next = [...current];
@@ -571,8 +956,11 @@ export function MusicLibraryView({
   };
 
   const resetFilters = () => {
-    setQuery('');
-    setSelectedGenre('');
+    setSearchInput('');
+    startTransition(() => {
+      setQuery('');
+      setSelectedGenre('');
+    });
   };
 
   const lastSyncLabel = formatSyncTimestamp(lastStreamBridgeSyncAt);
@@ -683,8 +1071,14 @@ export function MusicLibraryView({
             id="music-library-search"
             name="music-library-search"
             type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            value={searchInput}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setSearchInput(nextValue);
+              startTransition(() => {
+                setQuery(nextValue);
+              });
+            }}
             placeholder={
               activePlaylist
                 ? `Rechercher dans « ${activePlaylist.name} »…`
@@ -693,10 +1087,15 @@ export function MusicLibraryView({
             aria-label="Rechercher dans la musique"
             className="min-h-11 w-full rounded-xl border border-white/10 bg-[#11151E] pl-10 pr-10 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] transition-colors focus:border-[#FB923C] focus:outline-none"
           />
-          {query && (
+          {searchInput && (
             <button
               type="button"
-              onClick={() => setQuery('')}
+              onClick={() => {
+                setSearchInput('');
+                startTransition(() => {
+                  setQuery('');
+                });
+              }}
               aria-label="Effacer la recherche"
               className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-[#9AA3B2] hover:bg-white/10 hover:text-white"
             >
@@ -711,7 +1110,12 @@ export function MusicLibraryView({
               id="music-genre-filter"
               name="music-genre-filter"
               value={effectiveGenreFilter}
-              onChange={(event) => setSelectedGenre(event.target.value)}
+              onChange={(event) => {
+                const nextGenre = event.target.value;
+                startTransition(() => {
+                  setSelectedGenre(nextGenre);
+                });
+              }}
               aria-label="Filtrer par genre musical"
               className="min-h-11 min-w-0 flex-1 cursor-pointer rounded-xl border border-white/10 bg-[#11151E] px-3.5 text-sm text-[#D1D5DB] focus:border-[#FB923C] focus:outline-none sm:flex-none sm:min-w-[175px]"
             >
@@ -726,7 +1130,9 @@ export function MusicLibraryView({
           <button
             type="button"
             onClick={() =>
-              setSortDirection((direction) => (direction === 'asc' ? 'desc' : 'asc'))
+              startTransition(() => {
+                setSortDirection((direction) => (direction === 'asc' ? 'desc' : 'asc'));
+              })
             }
             aria-label={
               sortDirection === 'asc'
@@ -764,12 +1170,14 @@ export function MusicLibraryView({
               key={id}
               type="button"
               onClick={() => {
-                setBrowseTab(id);
-                setSelectedArtistKey(null);
-                setSelectedAlbumKey(null);
-                if (id === 'genres') {
-                  setSelectedGenre('');
-                }
+                startTransition(() => {
+                  setBrowseTab(id);
+                  setSelectedArtistKey(null);
+                  setSelectedAlbumKey(null);
+                  if (id === 'genres') {
+                    setSelectedGenre('');
+                  }
+                });
               }}
               aria-current={isActive ? 'page' : undefined}
               className={`inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors ${
@@ -789,8 +1197,10 @@ export function MusicLibraryView({
           <button
             type="button"
             onClick={() => {
-              setSelectedArtistKey(null);
-              setSelectedAlbumKey(null);
+              startTransition(() => {
+                setSelectedArtistKey(null);
+                setSelectedAlbumKey(null);
+              });
             }}
             className="ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-white/10 px-3 text-xs font-medium text-[#D1D5DB] hover:border-[#FB923C]/40 hover:text-white"
           >
@@ -906,7 +1316,9 @@ export function MusicLibraryView({
             <button
               type="button"
               onClick={() => {
-                setActivePlaylistId(null);
+                startTransition(() => {
+                  setActivePlaylistId(null);
+                });
                 cancelEditingPlaylist();
               }}
               className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
@@ -957,7 +1369,9 @@ export function MusicLibraryView({
                       <button
                         type="button"
                         onClick={() => {
-                          setActivePlaylistId(playlist.id);
+                          startTransition(() => {
+                            setActivePlaylistId(playlist.id);
+                          });
                           if (editingPlaylistId && editingPlaylistId !== playlist.id) {
                             cancelEditingPlaylist();
                           }
@@ -1012,7 +1426,11 @@ export function MusicLibraryView({
         </aside>
 
         {/* Right Main Content Column */}
-        <div className="min-w-0 space-y-4">
+        <div
+          className={`min-w-0 space-y-4 transition-opacity duration-150 ${
+            isPending ? 'opacity-75' : 'opacity-100'
+          }`}
+        >
           {/* Selected Playlist Header */}
           {activePlaylist && !editingPlaylist && (
             <div className="flex flex-col gap-4 rounded-2xl border border-white/[0.08] bg-[#11151E] p-5 sm:flex-row sm:items-center sm:justify-between">
@@ -1100,6 +1518,8 @@ export function MusicLibraryView({
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <input
+                  id="music-edit-playlist-name"
+                  name="music-edit-playlist-name"
                   type="text"
                   value={editName}
                   onChange={(event) => setEditName(event.target.value)}
@@ -1109,6 +1529,8 @@ export function MusicLibraryView({
                   className="min-h-10 rounded-xl border border-white/10 bg-[#090B10] px-3.5 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:border-[#FB923C] focus:outline-none"
                 />
                 <input
+                  id="music-edit-playlist-description"
+                  name="music-edit-playlist-description"
                   type="text"
                   value={editDescription}
                   onChange={(event) => setEditDescription(event.target.value)}
@@ -1241,6 +1663,8 @@ export function MusicLibraryView({
               <div className="flex flex-wrap items-center gap-2">
                 {playlists.length > 0 && (
                   <select
+                    id="music-add-to-playlist"
+                    name="music-add-to-playlist"
                     value={addToPlaylistTargetId}
                     onChange={(event) => {
                       const nextId = event.target.value;
@@ -1279,11 +1703,9 @@ export function MusicLibraryView({
                   covers={
                     selectedAlbumGroup
                       ? selectedAlbumGroup.coverUrl
-                        ? [getFastCoverUrl(selectedAlbumGroup.coverUrl, 'thumb')]
+                        ? [selectedAlbumGroup.coverUrl]
                         : []
-                      : (selectedArtistGroup?.coverUrls || []).map((url) =>
-                          getFastCoverUrl(url, 'thumb')
-                        )
+                      : selectedArtistGroup?.coverUrls || []
                   }
                   sizeClass="h-16 w-16"
                 />
@@ -1323,21 +1745,20 @@ export function MusicLibraryView({
               {browseTab === 'artists' &&
                 (artistGroups.length > 0 ? (
                   <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">
-                    {artistGroups.map((artist) => (
+                    {visibleArtists.map((artist) => (
                       <button
                         key={artist.key}
                         type="button"
                         onClick={() => {
-                          setSelectedArtistKey(artist.key);
-                          setSelectedAlbumKey(null);
+                          startTransition(() => {
+                            setSelectedArtistKey(artist.key);
+                            setSelectedAlbumKey(null);
+                          });
                         }}
-                        className="group flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0D1017]/60 p-3 text-left transition-colors hover:border-[#FB923C]/40 hover:bg-[#171C28]"
+                        className="group flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0D1017]/60 p-3 text-left transition-colors [contain-intrinsic-size:auto_240px] [content-visibility:auto] hover:border-[#FB923C]/40 hover:bg-[#171C28]"
                       >
                         <div className="aspect-square w-full overflow-hidden rounded-lg">
-                          <PlaylistArtwork
-                            covers={artist.coverUrls.map((url) => getFastCoverUrl(url, 'thumb'))}
-                            sizeClass="h-full w-full"
-                          />
+                          <PlaylistArtwork covers={artist.coverUrls} sizeClass="h-full w-full" />
                         </div>
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold text-[#F4F5F7] group-hover:text-[#FDBA74]">
@@ -1360,17 +1781,19 @@ export function MusicLibraryView({
               {browseTab === 'albums' &&
                 (albumGroups.length > 0 ? (
                   <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">
-                    {albumGroups.map((album) => {
-                      const cover = getFastCoverUrl(album.coverUrl, 'thumb');
+                    {visibleAlbums.map((album) => {
+                      const cover = album.coverUrl;
                       return (
                         <button
                           key={album.key}
                           type="button"
                           onClick={() => {
-                            setSelectedAlbumKey(album.key);
-                            setSelectedArtistKey(null);
+                            startTransition(() => {
+                              setSelectedAlbumKey(album.key);
+                              setSelectedArtistKey(null);
+                            });
                           }}
-                          className="group flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0D1017]/60 p-3 text-left transition-colors hover:border-[#FB923C]/40 hover:bg-[#171C28]"
+                          className="group flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0D1017]/60 p-3 text-left transition-colors [contain-intrinsic-size:auto_240px] [content-visibility:auto] hover:border-[#FB923C]/40 hover:bg-[#171C28]"
                         >
                           <div className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg bg-[#171C28] text-[#FB923C]/80">
                             <Disc3 className="h-10 w-10" />
@@ -1380,6 +1803,7 @@ export function MusicLibraryView({
                                 alt=""
                                 referrerPolicy="no-referrer"
                                 loading="lazy"
+                                decoding="async"
                                 onError={(event) => {
                                   event.currentTarget.style.display = 'none';
                                 }}
@@ -1412,23 +1836,22 @@ export function MusicLibraryView({
               {browseTab === 'genres' &&
                 (genreGroups.length > 0 ? (
                   <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">
-                    {genreGroups.map((genre) => (
+                    {visibleGenres.map((genre) => (
                       <button
                         key={genre.key}
                         type="button"
                         onClick={() => {
-                          setSelectedGenre(genre.name);
-                          setBrowseTab('tracks');
-                          setSelectedArtistKey(null);
-                          setSelectedAlbumKey(null);
+                          startTransition(() => {
+                            setSelectedGenre(genre.name);
+                            setBrowseTab('tracks');
+                            setSelectedArtistKey(null);
+                            setSelectedAlbumKey(null);
+                          });
                         }}
-                        className="group flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0D1017]/60 p-3 text-left transition-colors hover:border-[#FB923C]/40 hover:bg-[#171C28]"
+                        className="group flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0D1017]/60 p-3 text-left transition-colors [contain-intrinsic-size:auto_240px] [content-visibility:auto] hover:border-[#FB923C]/40 hover:bg-[#171C28]"
                       >
                         <div className="aspect-square w-full overflow-hidden rounded-lg">
-                          <PlaylistArtwork
-                            covers={genre.coverUrls.map((url) => getFastCoverUrl(url, 'thumb'))}
-                            sizeClass="h-full w-full"
-                          />
+                          <PlaylistArtwork covers={genre.coverUrls} sizeClass="h-full w-full" />
                         </div>
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold text-[#F4F5F7] group-hover:text-[#FDBA74]">
@@ -1446,6 +1869,19 @@ export function MusicLibraryView({
                     Aucun genre musical détecté.
                   </p>
                 ))}
+
+              {remainingGridCount > 0 && (
+                <div ref={gridSentinelRef} className="mt-5 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleGridLimit((prev) => prev + GRID_LIMIT_STEP)}
+                    className="inline-flex min-h-10 items-center rounded-xl border border-white/10 bg-[#0D1017] px-4 text-xs font-medium text-[#D1D5DB] transition-colors hover:border-[#FB923C]/40 hover:text-white"
+                  >
+                    Afficher plus ({remainingGridCount} restant
+                    {remainingGridCount === 1 ? '' : 's'})
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
           /* Tracklist Container */
@@ -1480,110 +1916,37 @@ export function MusicLibraryView({
             </div>
 
             {tracks.length > 0 ? (
-              <ul className="divide-y divide-white/[0.05]">
-                {tracks.map((track) => {
-                  const coverUrl = getFastCoverUrl(track.posterUrl, 'thumb');
-                  const trackGenre = getMusicTrackGenre(track);
-                  const isChecked = selectedTrackIds.has(track.id);
-                  const mobileMeta = [
-                    track.artistName,
-                    track.collectionName,
-                    trackGenre,
-                    track.durationSec ? formatTrackDuration(track.durationSec) : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ');
-
-                  return (
-                    <li
+              <>
+                <ul className="divide-y divide-white/[0.05]">
+                  {visibleTracks.map((track) => (
+                    <MusicTrackRow
                       key={track.id}
-                      className={`group grid grid-cols-[32px_42px_minmax(0,1fr)_42px] items-center gap-3 px-3 py-2.5 transition-colors hover:bg-white/[0.03] md:grid-cols-[36px_44px_minmax(0,2fr)_minmax(0,1.25fr)_minmax(0,1.25fr)_minmax(0,1fr)_78px_56px_44px] md:px-4 ${
-                        isChecked ? 'bg-[#FB923C]/[0.06]' : ''
-                      }`}
+                      track={track}
+                      coverUrl={trackIndex.coverById.get(track.id) || ''}
+                      trackGenre={trackIndex.genreById.get(track.id) || ''}
+                      isChecked={selectedTrackIds.has(track.id)}
+                      onToggleSelect={handleToggleTrackSelect}
+                      onPlayTrack={handlePlayTrackById}
+                    />
+                  ))}
+                </ul>
+                {remainingTracksCount > 0 && (
+                  <div
+                    ref={trackSentinelRef}
+                    className="flex justify-center border-t border-white/[0.06] px-4 py-3.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setVisibleTrackLimit((prev) => prev + TRACK_LIMIT_STEP)}
+                      className="inline-flex min-h-9 items-center rounded-xl border border-white/10 bg-[#0D1017] px-4 text-xs font-medium text-[#D1D5DB] transition-colors hover:border-[#FB923C]/40 hover:text-white"
                     >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelectedTrackIds((current) => {
-                            const next = new Set(current);
-                            if (next.has(track.id)) next.delete(track.id);
-                            else next.add(track.id);
-                            return next;
-                          })
-                        }
-                        aria-label={`${isChecked ? 'Retirer' : 'Ajouter'} ${track.title} ${
-                          isChecked ? 'de' : 'à'
-                        } la sélection`}
-                        aria-pressed={isChecked}
-                        className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
-                          isChecked
-                            ? 'border-[#FB923C] bg-[#FB923C]/20 text-[#FDBA74]'
-                            : 'border-white/15 text-transparent hover:border-white/35 group-hover:text-white/25'
-                        }`}
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => startPlayback(tracks, track.id)}
-                        aria-label={`Lire ${track.title}`}
-                        className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#090B10] text-[#FB923C]/85"
-                      >
-                        <Music2 className="h-4.5 w-4.5" />
-                        {coverUrl && (
-                          <img
-                            src={coverUrl}
-                            alt=""
-                            referrerPolicy="no-referrer"
-                            loading="lazy"
-                            onError={(event) => {
-                              event.currentTarget.style.display = 'none';
-                            }}
-                            className="absolute inset-0 h-full w-full object-cover"
-                          />
-                        )}
-                      </button>
-
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-[#F4F5F7]">
-                          {track.title || track.filename}
-                        </p>
-                        {mobileMeta && (
-                          <p className="mt-0.5 truncate text-xs text-[#9AA3B2] md:hidden">
-                            {mobileMeta}
-                          </p>
-                        )}
-                      </div>
-
-                      <span className="hidden truncate text-sm text-[#D1D5DB] md:block">
-                        {track.artistName || '—'}
-                      </span>
-                      <span className="hidden truncate text-sm text-[#9AA3B2] md:block">
-                        {track.collectionName || '—'}
-                      </span>
-                      <span className="hidden truncate text-sm text-[#9AA3B2] md:block">
-                        {trackGenre || '—'}
-                      </span>
-                      <span className="hidden text-right font-mono text-xs text-[#9AA3B2] tabular-nums md:block">
-                        {formatBitrate(track.bitrateKbps)}
-                      </span>
-                      <span className="hidden text-right font-mono text-xs text-[#9AA3B2] tabular-nums md:block">
-                        {formatTrackDuration(track.durationSec)}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() => startPlayback(tracks, track.id)}
-                        aria-label={`Lire ${track.title}`}
-                        className="flex h-9 w-9 items-center justify-center justify-self-end rounded-full bg-[#FB923C]/12 text-[#FDBA74] transition-colors hover:bg-[#FB923C] hover:text-[#090B10]"
-                      >
-                        <Play className="h-4 w-4 fill-current" />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+                      Afficher plus ({remainingTracksCount} morceau
+                      {remainingTracksCount === 1 ? '' : 'x'} restant
+                      {remainingTracksCount === 1 ? '' : 's'})
+                    </button>
+                  </div>
+                )}
+              </>
             ) : (
               <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
                 <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#171C28] text-[#9AA3B2]">

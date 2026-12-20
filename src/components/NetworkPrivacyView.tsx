@@ -460,16 +460,19 @@ export function NetworkPrivacyView({
 
   const hostTabRef = useRef(hostTab);
   hostTabRef.current = hostTab;
+  const hostCountsInFlightRef = useRef(false);
 
   const refreshHostCounts = useCallback(() => {
     if (!isAdmin) return;
     if (typeof document !== 'undefined' && document.hidden) return;
+    if (hostCountsInFlightRef.current) return;
+    hostCountsInFlightRef.current = true;
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
     if (hostTabRef.current === 'users') {
       Promise.all([
-        fetch('/api/admin/users-overview', { headers }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/admin/users-overview?summary=1', { headers }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/admin/watch-parties', { headers }).then((r) => (r.ok ? r.json() : null)),
       ])
         .then(([ov, wp]) => {
@@ -497,13 +500,16 @@ export function NetworkPrivacyView({
             setWatchPartyOverview(wp as AdminWatchPartyOverview);
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          hostCountsInFlightRef.current = false;
+        });
       return;
     }
 
     Promise.all([
       fetch('/api/invites', { headers }).then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/admin/users-overview', { headers }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/admin/users-overview?summary=1', { headers }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/admin/watch-parties', { headers }).then((r) => (r.ok ? r.json() : null)),
     ])
       .then(([inv, ov, wp]) => {
@@ -538,7 +544,10 @@ export function NetworkPrivacyView({
           setWatchPartyOverview(wp as AdminWatchPartyOverview);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        hostCountsInFlightRef.current = false;
+      });
   }, [isAdmin, authToken]);
 
   useEffect(() => {

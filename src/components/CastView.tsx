@@ -1145,6 +1145,8 @@ export function CastView({
               </button>
               <form onSubmit={probeTvByIp} className="flex flex-1 min-w-[240px] items-center gap-2">
                 <input
+                  id="cast-manual-tv-ip"
+                  name="cast-manual-tv-ip"
                   type="text"
                   inputMode="decimal"
                   value={manualTvIp}

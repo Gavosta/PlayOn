@@ -84,13 +84,13 @@ test('music genre ignores provenance folders and source labels while preserving 
   });
 
   assert.equal(getMusicTrackGenre(fromProvenanceFolder), '');
-  assert.equal(getMusicTrackGenre(fromRealCountryTag), 'Country');
+  assert.equal(getMusicTrackGenre(fromRealCountryTag), 'country');
   assert.equal(getMusicTrackGenre(fromRealRockFolder), 'Rock');
 
   const catalog = [fromProvenanceFolder, fromRealCountryTag, fromRealRockFolder];
-  assert.deepEqual(extractMusicGenres(catalog), ['Country', 'Rock']);
+  assert.deepEqual(extractMusicGenres(catalog), ['country', 'Rock']);
   assert.deepEqual(
-    filterAndSortMusicTracks(catalog, '', 'asc', 'Country').map((item) => item.id),
+    filterAndSortMusicTracks(catalog, '', 'asc', 'country').map((item) => item.id),
     ['country']
   );
 });
@@ -130,7 +130,7 @@ test('advances, stops or wraps a music queue according to repeat mode', () => {
   assert.equal(getNextMusicTrack(queue, 'missing', 'all'), null);
 });
 
-test('excludes Cellulaire and Plex from music genres and unifies Hip Hop variants', () => {
+test('excludes Cellulaire and Plex from music genres and preserves exact Hip Hop spelling', () => {
   const catalog = [
     track('cell', 'Track 1', {
       sourcePath: 'D:\\Musique\\Cellulaire\\Country\\Luke Combs\\1 2 Many.mp3',
@@ -154,13 +154,15 @@ test('excludes Cellulaire and Plex from music genres and unifies Hip Hop variant
 
   assert.equal(getMusicTrackGenre(catalog[0]), 'Country');
   assert.equal(getMusicTrackGenre(catalog[1]), 'Hip-Hop');
-  assert.deepEqual(extractMusicGenres(catalog), ['Country', 'Hip-Hop']);
+  assert.equal(getMusicTrackGenre(catalog[2]), 'Hip Hop');
+  assert.equal(getMusicTrackGenre(catalog[3]), 'Hip-Hop');
+  assert.deepEqual(extractMusicGenres(catalog), ['Country', 'Hip Hop', 'Hip-Hop']);
   assert.equal(groupMusicByArtist(catalog).length, 4);
   const albums = groupMusicByAlbum(catalog);
   assert.equal(albums.find((album) => album.name === 'Extrait')?.year, undefined);
   assert.equal(albums.find((album) => album.name === 'What You See Is What You Get')?.year, 2019);
   assert.deepEqual(
     groupMusicByGenre(catalog).map((genre) => genre.name),
-    ['Country', 'Hip-Hop']
+    ['Country', 'Hip Hop', 'Hip-Hop']
   );
 });
