@@ -35,7 +35,11 @@ import {
   getFastCoverUrl,
   isWatchEntryCompleted,
 } from '../utils/format';
-import { getPlayOnServerOrigin, resolveAutoLocalServerUrl } from '../utils/clientVersion';
+import {
+  getPlayOnServerOrigin,
+  resolveAutoLocalServerUrl,
+  shouldShowDlnaPlayerOverlay,
+} from '../utils/clientVersion';
 import {
   buildPartyCatalogEntries,
   filterPartyCatalogEntries,
@@ -590,6 +594,7 @@ export function CastView({
         error?: string;
         seekApplied?: boolean;
         positionSec?: number;
+        session?: { userId?: string };
       };
       if (!response.ok) throw new Error(data.error || 'Le téléviseur n’a pas lancé la lecture.');
 
@@ -613,6 +618,7 @@ export function CastView({
         autoAdvance,
         queueMediaIds,
         notice,
+        ownerUserId: data.session?.userId,
         media,
       });
 
@@ -1531,7 +1537,7 @@ export function CastView({
                 </button>
               </div>
             )}
-            {activeDlnaCast && (
+            {activeDlnaCast && shouldShowDlnaPlayerOverlay() && (
               <button
                 type="button"
                 onClick={() => setDlnaPlayerExpanded(true)}

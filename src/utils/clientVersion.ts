@@ -390,3 +390,25 @@ export function getInstalledClientAppInfo(opts?: {
     isTvClient,
   };
 }
+
+/**
+ * Shows the floating DLNA player window only inside the native Android mobile APK.
+ * Hidden in web browsers, Windows desktop, and Amazon Fire TV / Fire Stick clients.
+ */
+export function shouldShowDlnaPlayerOverlay(opts?: {
+  appMode?: 'standard' | 'host' | 'client' | 'tv';
+}): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (opts?.appMode === 'tv') return false;
+  const info = getInstalledClientAppInfo({ appMode: opts?.appMode });
+  if (info.isTvClient) return false;
+  const ua = navigator.userAgent || '';
+  if (
+    info.nativePlatform === 'firetv' ||
+    /PlayOnFireTV|\bAFT[A-Z0-9]*\b|Silk|Fire\s*TV|Fire\s*Stick|FireOS/i.test(ua)
+  ) {
+    return false;
+  }
+  return info.isNativeApkBridge && info.nativePlatform === 'android';
+}
+

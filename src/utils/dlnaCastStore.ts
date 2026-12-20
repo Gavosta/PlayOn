@@ -20,6 +20,7 @@ export interface ActiveDlnaCastSession {
   updatedAt?: number;
   error?: string;
   notice?: string;
+  ownerUserId?: string;
   media?: Partial<MediaItem>;
 }
 
@@ -171,9 +172,40 @@ export function startDlnaCastSession(session: ActiveDlnaCastSession): void {
   emit();
 }
 
-export function hydrateDlnaCastSessionFromServer(serverSession: ActiveDlnaCastSession): void {
+export function hydrateDlnaCastSessionFromServer(
+  serverSession: ActiveDlnaCastSession,
+  currentAccountId?: string | null
+): void {
+  if (
+    serverSession.ownerUserId &&
+    currentAccountId &&
+    serverSession.ownerUserId !== currentAccountId
+  ) {
+    return;
+  }
+  const normalizedOwner = serverSession.ownerUserId || currentAccountId || undefined;
   const current = state.session;
   if (current) {
+    if (
+      current.ownerUserId &&
+      currentAccountId &&
+      current.ownerUserId !== currentAccountId
+    ) {
+      state = {
+        session: {
+          ...serverSession,
+          ownerUserId: normalizedOwner,
+          error: undefined,
+          connectedAt: serverSession.connectedAt || Date.now(),
+          updatedAt: serverSession.updatedAt || Date.now(),
+        },
+        expanded: false,
+        notifMode: 'card',
+      };
+      persistState(state);
+      emit();
+      return;
+    }
     // Keep user's UI open state; update media/queue/status if server advanced while app was closed
     const serverUpdatedAt = serverSession.updatedAt || 0;
     const localUpdatedAt = current.updatedAt || 0;
@@ -186,6 +218,7 @@ export function hydrateDlnaCastSessionFromServer(serverSession: ActiveDlnaCastSe
         session: {
           ...current,
           ...serverSession,
+          ownerUserId: normalizedOwner || current.ownerUserId,
           error: undefined,
           connectedAt: current.connectedAt || serverSession.connectedAt || Date.now(),
           updatedAt: serverUpdatedAt || Date.now(),
@@ -200,6 +233,7 @@ export function hydrateDlnaCastSessionFromServer(serverSession: ActiveDlnaCastSe
   state = {
     session: {
       ...serverSession,
+      ownerUserId: normalizedOwner,
       error: undefined,
       connectedAt: serverSession.connectedAt || Date.now(),
       updatedAt: serverSession.updatedAt || Date.now(),
@@ -240,6 +274,20 @@ export function clearDlnaCastSession(): void {
   };
   persistState(state);
   emit();
+}
+
+export function syncDlnaCastOwner(accountId?: string | null): void {
+  const current = state.session;
+  if (!current) return;
+  if (!accountId) {
+    if (current.ownerUserId) {
+      clearDlnaCastSession();
+    }
+    return;
+  }
+  if (current.ownerUserId && current.ownerUserId !== accountId) {
+    clearDlnaCastSession();
+  }
 }
 
 export function setDlnaPlayerExpanded(expanded: boolean): void {

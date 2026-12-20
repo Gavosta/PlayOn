@@ -782,14 +782,17 @@ async function castMediaItemToDlnaInternal(options: {
   const rendererInfo = getDlnaRendererInfo(options.deviceId);
   const meta = buildDlnaDisplayMeta(options.mediaItem);
   const existing = activeDlnaSessions.get(options.deviceId);
+  const sameOwnerExisting =
+    existing && existing.userId === options.userId ? existing : undefined;
   const catalog = readCatalog();
   const nextQueueIds =
     Array.isArray(options.queueMediaIds) && options.queueMediaIds.length > 0
       ? options.queueMediaIds.filter(
           (id): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id)
         )
-      : existing?.queueMediaIds && existing.queueMediaIds.includes(options.mediaItem.id)
-        ? existing.queueMediaIds
+      : sameOwnerExisting?.queueMediaIds &&
+          sameOwnerExisting.queueMediaIds.includes(options.mediaItem.id)
+        ? sameOwnerExisting.queueMediaIds
         : buildServerContinuousQueueIds(options.mediaItem, catalog);
 
   const now = Date.now();
@@ -798,9 +801,9 @@ async function castMediaItemToDlnaInternal(options: {
     deviceName:
       (typeof options.deviceName === 'string' && options.deviceName.trim().slice(0, 80)) ||
       rendererInfo?.name ||
-      existing?.deviceName ||
+      sameOwnerExisting?.deviceName ||
       'Téléviseur DLNA',
-    protocol: rendererInfo?.protocol || existing?.protocol || 'dlna',
+    protocol: rendererInfo?.protocol || sameOwnerExisting?.protocol || 'dlna',
     mediaId: options.mediaItem.id,
     title: meta.title,
     subtitle:
@@ -815,11 +818,11 @@ async function castMediaItemToDlnaInternal(options: {
     autoAdvance:
       typeof options.autoAdvance === 'boolean'
         ? options.autoAdvance
-        : existing?.autoAdvance ?? Boolean(options.mediaItem.seriesName),
+        : sameOwnerExisting?.autoAdvance ?? Boolean(options.mediaItem.seriesName),
     queueMediaIds: nextQueueIds,
     serverUrl,
-    userId: options.userId || existing?.userId,
-    startedAt: existing?.startedAt || now,
+    userId: options.userId,
+    startedAt: sameOwnerExisting?.startedAt || now,
     updatedAt: now,
     hasPlayed: status === 'playing',
     maxObservedPosSec: castResult.positionSec,
@@ -4894,6 +4897,7 @@ function stopAutoTunnel(): TunnelStatus {
 // Real-time Cast & Firestick TV Pairing
 interface CastSessionRecord {
   state: CastSessionState;
+  ownerUserId?: string;
   subscribers: Set<Response>;
   disconnectTimer?: NodeJS.Timeout;
   expiryTimer?: NodeJS.Timeout;
@@ -4921,10 +4925,43 @@ function resetCastPlaybackState(record: CastSessionRecord): boolean {
   record.state.mediaId = null;
   record.state.status = 'idle';
   record.state.positionSec = 0;
+  record.ownerUserId = undefined;
   if (hadActiveMedia) {
     record.state.updatedAt = Date.now();
   }
   return hadActiveMedia;
+}
+
+function canUserAccessDlnaSession(
+  user: PublicUser | null,
+  record: ActiveDlnaSessionRecord
+): boolean {
+  if (record.userId) {
+    return Boolean(user && user.id === record.userId);
+  }
+  const settings = readSettings();
+  if (!settings.privacy.requireAuthForMedia && !user) {
+    return true;
+  }
+  return Boolean(user && user.role === 'admin' && user.id !== 'pin-admin');
+}
+
+function redactCastSessionForCaller(
+  record: CastSessionRecord,
+  caller: PublicUser | null
+): CastSessionState {
+  if (!record.ownerUserId) {
+    return record.state;
+  }
+  if (caller && caller.id === record.ownerUserId) {
+    return record.state;
+  }
+  return {
+    ...record.state,
+    mediaId: null,
+    status: 'idle',
+    positionSec: 0,
+  };
 }
 
 function generatePairingCode(): string {
@@ -12558,6 +12595,7 @@ async function startServer() {
       return;
     }
     const sessions = Array.from(activeDlnaSessions.values())
+      .filter((record) => canUserAccessDlnaSession(user, record))
       .map((record) => {
         const renderer = getDlnaRendererInfo(record.deviceId);
         return {
@@ -12573,6 +12611,7 @@ async function startServer() {
           durationSec: record.durationSec,
           autoAdvance: record.autoAdvance,
           queueMediaIds: record.queueMediaIds,
+          ownerUserId: record.userId,
           connectedAt: record.startedAt,
           updatedAt: record.updatedAt,
         };
@@ -12589,7 +12628,7 @@ async function startServer() {
     }
     const deviceId = typeof req.params?.deviceId === 'string' ? req.params.deviceId : '';
     const record = activeDlnaSessions.get(deviceId);
-    if (!/^[a-f0-9]{24}$/.test(deviceId) || !record) {
+    if (!/^[a-f0-9]{24}$/.test(deviceId) || !record || !canUserAccessDlnaSession(user, record)) {
       res.status(404).json({ error: 'Session DLNA active introuvable.' });
       return;
     }
@@ -12685,7 +12724,7 @@ async function startServer() {
       return;
     }
     const currentRecord = activeDlnaSessions.get(deviceId);
-    if (!currentRecord) {
+    if (!currentRecord || !canUserAccessDlnaSession(user, currentRecord)) {
       res.status(404).json({ error: 'Aucune session DLNA active sur ce téléviseur.' });
       return;
     }
@@ -12774,9 +12813,18 @@ async function startServer() {
       res.status(400).json({ error: 'Téléviseur invalide.' });
       return;
     }
+    const existingRecord = activeDlnaSessions.get(deviceId);
+    if (existingRecord && !canUserAccessDlnaSession(user, existingRecord)) {
+      res.status(404).json({ error: 'Session DLNA active introuvable.' });
+      return;
+    }
     try {
       const status = await getDlnaPlaybackStatus(deviceId);
       const record = activeDlnaSessions.get(deviceId);
+      if (record && !canUserAccessDlnaSession(user, record)) {
+        res.status(404).json({ error: 'Session DLNA active introuvable.' });
+        return;
+      }
       if (record && status.status !== 'transitioning') {
         record.status = status.status;
         if (status.positionSec >= 0) {
@@ -12827,6 +12875,11 @@ async function startServer() {
       (action === 'seek' && (!Number.isFinite(rawPosition) || rawPosition < 0))
     ) {
       res.status(400).json({ error: 'Commande DLNA invalide.' });
+      return;
+    }
+    const existingRecord = activeDlnaSessions.get(deviceId);
+    if (existingRecord && !canUserAccessDlnaSession(user, existingRecord)) {
+      res.status(404).json({ error: 'Session DLNA active introuvable.' });
       return;
     }
     try {
@@ -12910,8 +12963,8 @@ async function startServer() {
       return;
     }
     const sessions = Array.from(castSessions.values())
-      .map((record) => record.state)
-      .filter((state) => state.receiversCount > 0)
+      .filter((record) => record.state.receiversCount > 0)
+      .map((record) => redactCastSessionForCaller(record, caller))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     res.json({ sessions });
   });
@@ -12971,6 +13024,7 @@ async function startServer() {
 
   app.get('/api/cast/session/:code', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const caller = getAuthenticatedUser(req);
     const code = String(req.params.code || '').trim();
     if (!/^\d{6}$/.test(code)) {
       res.status(400).json({ error: 'Code à 6 chiffres requis.' });
@@ -12981,7 +13035,7 @@ async function startServer() {
       res.status(404).json({ error: 'Session TV introuvable.' });
       return;
     }
-    res.json(record.state);
+    res.json(redactCastSessionForCaller(record, caller));
   });
 
   app.get('/api/cast/events/:code', (req, res) => {
@@ -13131,6 +13185,7 @@ async function startServer() {
         typeof body.positionSec === 'number' && Number.isFinite(body.positionSec)
           ? Math.max(0, body.positionSec)
           : 0;
+      record.ownerUserId = caller?.id;
       record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else if (action === 'play') {
       if (!record.state.mediaId) {
@@ -13163,6 +13218,7 @@ async function startServer() {
       record.state.status = 'idle';
       record.state.mediaId = null;
       record.state.positionSec = 0;
+      record.ownerUserId = undefined;
       record.state.commandSeq = (record.state.commandSeq ?? 0) + 1;
     } else {
       res.status(400).json({ error: 'Commande Cast non reconnue.' });

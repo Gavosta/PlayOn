@@ -28,7 +28,11 @@ import {
   getFastCoverUrl,
   isWatchEntryCompleted,
 } from '../utils/format';
-import { getPlayOnServerOrigin, resolveAutoLocalServerUrl } from '../utils/clientVersion';
+import {
+  getPlayOnServerOrigin,
+  resolveAutoLocalServerUrl,
+  shouldShowDlnaPlayerOverlay,
+} from '../utils/clientVersion';
 import {
   getDlnaAutoAdvancePref,
   setDlnaAutoAdvancePref,
@@ -293,6 +297,7 @@ export function QuickCastModal({
         error?: string;
         seekApplied?: boolean;
         positionSec?: number;
+        session?: { userId?: string };
       };
       if (!response.ok) {
         throw new Error(data.error || 'Le téléviseur n’a pas démarré la lecture.');
@@ -315,6 +320,7 @@ export function QuickCastModal({
         autoAdvance,
         queueMediaIds,
         notice: nextNotice,
+        ownerUserId: data.session?.userId,
         media: activeMedia,
       });
       onClose();
@@ -604,7 +610,7 @@ export function QuickCastModal({
           )}
 
           {/* Quick link to reopen the global DLNA player popup */}
-          {activeDlnaCast && (
+          {activeDlnaCast && shouldShowDlnaPlayerOverlay() && (
             <button
               type="button"
               onClick={() => {

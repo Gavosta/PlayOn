@@ -210,10 +210,13 @@ export function DlnaPlayerOverlay({
         if (rawNative) {
           const parsedNative = JSON.parse(rawNative) as ActiveDlnaCastSession;
           if (parsedNative && parsedNative.deviceId && parsedNative.mediaId) {
-            hydrateDlnaCastSessionFromServer({
-              ...parsedNative,
-              protocol: parsedNative.protocol === 'lg-webos' ? 'lg-webos' : 'dlna',
-            });
+            hydrateDlnaCastSessionFromServer(
+              {
+                ...parsedNative,
+                protocol: parsedNative.protocol === 'lg-webos' ? 'lg-webos' : 'dlna',
+              },
+              accountId
+            );
           }
         }
       } catch {
@@ -233,7 +236,12 @@ export function DlnaPlayerOverlay({
         const data = (await res.json()) as { sessions?: ActiveDlnaCastSession[] };
         const serverSession = data.sessions?.[0];
         if (serverSession && serverSession.deviceId && serverSession.mediaId) {
-          hydrateDlnaCastSessionFromServer(serverSession);
+          hydrateDlnaCastSessionFromServer(serverSession, accountId);
+        } else if (Array.isArray(data.sessions) && data.sessions.length === 0) {
+          // Server confirms no active session belongs to this user — clear stale/other-user state
+          clearDlnaCastSession();
+          postSwDlnaNotification('DLNA_NOTIFICATION_CLEAR');
+          getNativeDlnaBridge()?.clearDlnaNotification?.();
         }
       } catch {
         // Ignore transient errors; localStorage / native service copy remains active
@@ -250,7 +258,7 @@ export function DlnaPlayerOverlay({
     return () => {
       active = false;
     };
-  }, [authHeaders]);
+  }, [accountId, authHeaders]);
 
   // Warn user if they try to close the app/tab accidentally while connected to the TV
   useEffect(() => {
@@ -647,6 +655,12 @@ export function DlnaPlayerOverlay({
             cache: 'no-store',
           }
         );
+        if (res.status === 404 && active) {
+          postSwDlnaNotification('DLNA_NOTIFICATION_CLEAR');
+          getNativeDlnaBridge()?.clearDlnaNotification?.();
+          clearDlnaCastSession();
+          return;
+        }
         if (!res.ok || !active) return;
         const data = (await res.json()) as {
           status?: 'playing' | 'paused' | 'idle' | 'transitioning';

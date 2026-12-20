@@ -142,7 +142,12 @@ import {
 import {
   compareSemverClient,
   getInstalledClientAppInfo,
+  shouldShowDlnaPlayerOverlay,
 } from './utils/clientVersion';
+import {
+  clearDlnaCastSession,
+  syncDlnaCastOwner,
+} from './utils/dlnaCastStore';
 import { isLockedFireTvApp } from './utils/tvPlaybackStrategy';
 import { filterMediaLibraryCatalog } from './utils/musicLibrary';
 
@@ -1845,6 +1850,7 @@ export default function App() {
     reseedShuffleSeeds();
     persistAuthToken(token);
     setActiveProgressAccountId(user.id);
+    syncDlnaCastOwner(user.id);
     const nextProf = getActiveProfileId(user.id);
     setActiveProfileIdState(nextProf);
     setProgressMap(getProgressMap(nextProf, user.id));
@@ -1864,6 +1870,7 @@ export default function App() {
       leaveWatchParty();
     }
     disconnectCastSession();
+    clearDlnaCastSession();
     await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch(() => {});
     persistAuthToken(null);
     setActiveProgressAccountId(null);
@@ -4280,7 +4287,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {clientPermissions.canCastTv && (
+      {clientPermissions.canCastTv && shouldShowDlnaPlayerOverlay({ appMode }) && (
         <DlnaPlayerOverlay
           authToken={authToken}
           catalog={catalog}
