@@ -227,3 +227,52 @@ test('applies newer StreamBridge edits and refuses conflicting IDs owned by anot
   if (conflict.ok) return;
   assert.equal(conflict.status, 409);
 });
+
+test('keeps legacy ownerless playlists strictly isolated from other users during StreamBridge sync', () => {
+  const now = 20_000;
+  const merged = mergeStreamBridgePlaylists({
+    existingPlaylists: [
+      {
+        id: 'legacy-admin-pl',
+        name: 'Legacy Admin Playlist',
+        description: '',
+        trackIds: ['t1'],
+        createdAt: 1_000,
+        updatedAt: 2_000,
+      },
+    ],
+    existingTombstones: [],
+    incomingPlaylists: [
+      {
+        id: 'alice-pl',
+        name: 'Alice Playlist',
+        description: '',
+        trackIds: ['t2'],
+        updatedAt: 15_000,
+      },
+    ],
+    ownerUserId: 'alice',
+    legacyOwnerUserId: 'admin-1',
+    catalogTracks: [
+      { id: 't1', title: 'Track 1' },
+      { id: 't2', title: 'Track 2' },
+    ],
+    now,
+  });
+
+  assert.equal(merged.ok, true);
+  if (!merged.ok) return;
+  assert.deepEqual(
+    merged.ownerPlaylists.map((playlist) => playlist.id),
+    ['alice-pl']
+  );
+  assert.equal(
+    merged.playlists.find((playlist) => playlist.id === 'legacy-admin-pl')?.ownerUserId,
+    'admin-1'
+  );
+  assert.equal(
+    merged.playlists.find((playlist) => playlist.id === 'alice-pl')?.ownerUserId,
+    'alice'
+  );
+});
+

@@ -271,6 +271,7 @@ export function mergeStreamBridgePlaylists(params: {
   incomingPlaylists: IncomingStreamBridgePlaylist[];
   incomingDeletedIds?: IncomingPlaylistDeletion[];
   ownerUserId: string;
+  legacyOwnerUserId?: string;
   catalogTracks: CatalogTrackMatchTarget[];
   now: number;
 }): MergeStreamBridgePlaylistsResult {
@@ -280,6 +281,7 @@ export function mergeStreamBridgePlaylists(params: {
     incomingPlaylists,
     incomingDeletedIds = [],
     ownerUserId,
+    legacyOwnerUserId,
     catalogTracks,
     now,
   } = params;
@@ -296,9 +298,10 @@ export function mergeStreamBridgePlaylists(params: {
 
   const playlistMap = new Map<string, StoredMusicPlaylist>();
   for (const playlist of existingPlaylists) {
+    const resolvedOwner = playlist.ownerUserId || legacyOwnerUserId || undefined;
     playlistMap.set(playlist.id, {
       ...playlist,
-      ownerUserId: playlist.ownerUserId || ownerUserId,
+      ...(resolvedOwner ? { ownerUserId: resolvedOwner } : {}),
     });
   }
 
@@ -310,7 +313,7 @@ export function mergeStreamBridgePlaylists(params: {
   // 1) Process explicit deletions reported by StreamBridge
   for (const deletion of incomingDeletedIds) {
     const existing = playlistMap.get(deletion.id);
-    if (existing && !isMusicPlaylistOwnedBy(existing, ownerUserId, ownerUserId)) {
+    if (existing && !isMusicPlaylistOwnedBy(existing, ownerUserId, legacyOwnerUserId)) {
       return {
         ok: false,
         status: 409,
@@ -338,7 +341,7 @@ export function mergeStreamBridgePlaylists(params: {
   // 2) Merge incoming playlists from StreamBridge using last-write-wins & tombstones
   for (const raw of incomingPlaylists) {
     const previous = playlistMap.get(raw.id);
-    if (previous && !isMusicPlaylistOwnedBy(previous, ownerUserId, ownerUserId)) {
+    if (previous && !isMusicPlaylistOwnedBy(previous, ownerUserId, legacyOwnerUserId)) {
       return {
         ok: false,
         status: 409,
@@ -455,7 +458,7 @@ export function mergeStreamBridgePlaylists(params: {
 
   // 3) Mark owner playlists waiting to sync as synced since they are returned to StreamBridge now
   for (const [id, playlist] of playlistMap.entries()) {
-    if (isMusicPlaylistOwnedBy(playlist, ownerUserId, ownerUserId)) {
+    if (isMusicPlaylistOwnedBy(playlist, ownerUserId, legacyOwnerUserId)) {
       if (isPlaylistPendingSync(playlist)) {
         playlistMap.set(id, {
           ...playlist,
@@ -480,7 +483,7 @@ export function mergeStreamBridgePlaylists(params: {
 
   const prunedTombstones = prunePlaylistTombstones([...tombstoneMap.values()], now);
   const ownerPlaylists = allPlaylists.filter((playlist) =>
-    isMusicPlaylistOwnedBy(playlist, ownerUserId, ownerUserId)
+    isMusicPlaylistOwnedBy(playlist, ownerUserId, legacyOwnerUserId)
   );
   const deletedPlaylistIds = prunedTombstones
     .filter((entry) => entry.ownerUserId === ownerUserId)
