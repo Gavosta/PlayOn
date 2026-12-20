@@ -121,6 +121,7 @@ import {
   getFfprobeBinaryPath,
   needsBrowserTranscode,
   probeMediaFile,
+  probeMediaFileAsync,
   serveHlsSegment,
   startOrServeHlsPlaylist,
   stopHlsSessionsForMedia,
@@ -3185,13 +3186,58 @@ function applyBackfilledAudioMetadata(
   return updated;
 }
 
-function backfillMissingAudioMetadataOnStartup(): void {
+let audioBackfillInFlight = false;
+
+const AUDIO_BACKFILL_PATCH_KEYS: Array<keyof MediaItem> = [
+  'artistName',
+  'collectionName',
+  'title',
+  'durationSec',
+  'bitrateKbps',
+  'audioCodec',
+  'codec',
+  'container',
+  'isLosslessAudio',
+  'resolution',
+  'year',
+  'yearVerified',
+  'genre',
+  'subtitle',
+];
+
+function flushAudioMetadataBackfillPatches(
+  patches: Map<string, Partial<MediaItem>>
+): number {
+  if (patches.size === 0) return 0;
+  const freshCatalog = readCatalog();
+  let appliedCount = 0;
+  for (const freshItem of freshCatalog) {
+    const patch = patches.get(freshItem.id);
+    if (!patch || isManualMetadataLocked(freshItem)) continue;
+    Object.assign(freshItem, patch);
+    appliedCount += 1;
+  }
+  if (appliedCount > 0) {
+    writeCatalog(freshCatalog, { skipWarmup: true });
+  }
+  patches.clear();
+  return appliedCount;
+}
+
+async function backfillMissingAudioMetadataOnStartup(
+  shouldStop?: () => boolean
+): Promise<void> {
+  if (audioBackfillInFlight) return;
+  audioBackfillInFlight = true;
   try {
     const folders = readHostFolders();
-    const catalog = readCatalog();
-    let updatedCount = 0;
+    const snapshot = readCatalog();
+    const pendingPatches = new Map<string, Partial<MediaItem>>();
+    let totalUpdatedCount = 0;
+    const BATCH_FLUSH_SIZE = 20;
 
-    for (const item of catalog) {
+    for (const item of snapshot) {
+      if (shouldStop?.()) break;
       if (item.mediaKind !== 'audio' || item.originType === 'url' || item.isSample) continue;
       if (isManualMetadataLocked(item)) continue;
       const missingField =
@@ -3200,38 +3246,64 @@ function backfillMissingAudioMetadataOnStartup(): void {
         !item.genre ||
         !item.bitrateKbps ||
         !item.durationSec ||
-        !item.yearVerified;
+        (!item.year && !item.yearVerified);
       if (!missingField) continue;
 
       const filePath = resolveMediaFilePath(item, folders);
-      if (!filePath || !fs.existsSync(filePath)) continue;
+      if (!filePath) continue;
 
       let stat: fs.Stats;
       try {
-        stat = fs.statSync(filePath);
+        stat = await fs.promises.stat(filePath);
+        if (!stat.isFile()) continue;
       } catch {
         continue;
       }
-      const stamp = `${stat.size}:${Math.round(stat.mtimeMs)}`;
-      if (audioTagProbeStampCache.get(item.id) === stamp) continue;
 
-      const probed = probeMediaFile(filePath);
+      const stamp = `${stat.size}:${Math.round(stat.mtimeMs)}`;
+      if (audioTagProbeStampCache.get(item.id) === stamp) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        continue;
+      }
+
+      const beforeSnapshot = { ...item };
+      const probed = await probeMediaFileAsync(filePath);
       const changed = applyBackfilledAudioMetadata(item, probed, {
         sourceLabel: item.sourceLabel,
         fileSizeBytes: stat.size,
       });
-      if (changed) {
-        updatedCount += 1;
-      }
       audioTagProbeStampCache.set(item.id, stamp);
+
+      if (changed) {
+        const patch: Partial<MediaItem> = {};
+        for (const key of AUDIO_BACKFILL_PATCH_KEYS) {
+          if (item[key] !== beforeSnapshot[key]) {
+            (patch as Record<string, unknown>)[key] = item[key];
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          pendingPatches.set(item.id, patch);
+          if (pendingPatches.size >= BATCH_FLUSH_SIZE) {
+            totalUpdatedCount += flushAudioMetadataBackfillPatches(pendingPatches);
+          }
+        }
+      }
+
+      // Yield between probed tracks so /api/health, UI requests, and streams remain instantaneous
+      await new Promise<void>((resolve) => setTimeout(resolve, 15));
     }
 
-    if (updatedCount > 0) {
-      writeCatalog(catalog, { skipWarmup: true });
-      console.log(`[PlayOn] Backfilled embedded metadata for ${updatedCount} audio track(s).`);
+    if (pendingPatches.size > 0) {
+      totalUpdatedCount += flushAudioMetadataBackfillPatches(pendingPatches);
+    }
+
+    if (totalUpdatedCount > 0) {
+      console.log(`[PlayOn] Backfilled embedded metadata for ${totalUpdatedCount} audio track(s).`);
     }
   } catch (err) {
     console.warn('[PlayOn] Audio metadata startup backfill failed:', err);
+  } finally {
+    audioBackfillInFlight = false;
   }
 }
 
@@ -3366,7 +3438,8 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
             (typeof existingMatch.fileMtimeMs === 'number' &&
               Math.round(stat.mtimeMs) !== existingMatch.fileMtimeMs);
           if (fileChanged) {
-            const reprobed = probeMediaFile(fullFilePath);
+            const reprobed = await probeMediaFileAsync(fullFilePath);
+            await new Promise<void>((resolve) => setImmediate(resolve));
             reprobedForExisting = reprobed;
             if (reprobed) {
               existingMatch.videoCodec = reprobed.videoCodec;
@@ -3487,7 +3560,7 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
               !existingMatch.durationSec ||
               !cleanedExisting ||
               wasPollutedByNonGenrePath ||
-              !existingMatch.yearVerified;
+              (!existingMatch.year && !existingMatch.yearVerified);
             const stamp = existingStat
               ? `${existingStat.size}:${Math.round(existingStat.mtimeMs)}`
               : '';
@@ -3497,7 +3570,8 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
               (missingAudioMetadata && (!stamp || audioTagProbeStampCache.get(existingMatch.id) !== stamp));
             if (needsAudioProbe) {
               if (reprobedForExisting === undefined) {
-                reprobedForExisting = probeMediaFile(fullFilePath);
+                reprobedForExisting = await probeMediaFileAsync(fullFilePath);
+                await new Promise<void>((resolve) => setImmediate(resolve));
               }
               if (stamp) {
                 audioTagProbeStampCache.set(existingMatch.id, stamp);
@@ -3539,7 +3613,8 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
         continue;
       }
 
-      const probed = probeMediaFile(fullFilePath);
+      const probed = await probeMediaFileAsync(fullFilePath);
+      await new Promise<void>((resolve) => setImmediate(resolve));
       const audioMetadata = mediaKind === 'audio' ? probed : null;
       const resolvedArtistName = audioMetadata?.artistName || parsed.artistName;
       const resolvedAlbumName = audioMetadata?.albumName;
@@ -14031,60 +14106,86 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
     console.log(`PlayOn Windows Host Server active on http://0.0.0.0:${PORT}`);
     const bootSettings = readSettings();
     const hasCloudflareToken = Boolean(getEffectiveTunnelToken());
-    const tsInfo =
-      !hasCloudflareToken && bootSettings.externalMode !== 'reverse_proxy'
-        ? detectTailscaleInfo()
-        : { installed: false, funnelUrl: '' };
-    if (tsInfo.funnelUrl) {
-      if (
-        bootSettings.externalUrl !== tsInfo.funnelUrl ||
-        bootSettings.externalMode !== 'tailscale' ||
-        !bootSettings.tlsEnabled
-      ) {
-        bootSettings.externalUrl = tsInfo.funnelUrl;
-        bootSettings.externalMode = 'tailscale';
-        bootSettings.tlsEnabled = true;
-        writeSettings(bootSettings);
-      }
-      tunnelState.engine = 'tailscale';
-      tunnelState.installed = true;
-      tunnelState.running = true;
-      tunnelState.publicUrl = tsInfo.funnelUrl;
-    } else if (
+    if (
       bootSettings.externalMode === 'tailscale' &&
       bootSettings.externalUrl &&
       !bootSettings.externalUrl.includes('trycloudflare.com')
     ) {
       tunnelState.engine = 'tailscale';
-      tunnelState.installed = tsInfo.installed;
       tunnelState.running = true;
       tunnelState.publicUrl = bootSettings.externalUrl;
-    } else if (bootSettings.externalMode === 'tailscale' && tsInfo.installed && !tsInfo.funnelUrl) {
-      const tsBin = findTailscaleBinary();
-      if (tsBin) {
+    }
+
+    // Run Tailscale probes asynchronously so /api/health and / respond immediately after listen
+    if (!hasCloudflareToken && bootSettings.externalMode !== 'reverse_proxy') {
+      void (async () => {
         try {
-          const st = spawnSync(tsBin, ['status', '--json'], { encoding: 'utf8', timeout: 2500 });
-          const parsed = st.status === 0 && st.stdout ? (JSON.parse(st.stdout) as { BackendState?: string; Self?: { DNSName?: string } }) : null;
-          const dns = (parsed?.Self?.DNSName || '').trim().replace(/\.$/, '');
-          if (parsed?.BackendState === 'Running' && dns) {
-            const fn = spawnSync(tsBin, ['funnel', '--bg', String(PORT)], { encoding: 'utf8', timeout: 5000 });
-            if (fn.status === 0) {
-              const url = `https://${dns}`;
-              bootSettings.externalUrl = url;
-              bootSettings.externalMode = 'tailscale';
-              bootSettings.tlsEnabled = true;
-              writeSettings(bootSettings);
-              tunnelState.engine = 'tailscale';
-              tunnelState.installed = true;
-              tunnelState.running = true;
-              tunnelState.publicUrl = url;
+          const tsInfo = await probeTailscaleInfoAsync();
+          cachedTailscaleInfo = tsInfo;
+          cachedTailscaleInfoAt = Date.now();
+          const currentSettings = readSettings();
+          if (tsInfo.funnelUrl) {
+            if (
+              currentSettings.externalUrl !== tsInfo.funnelUrl ||
+              currentSettings.externalMode !== 'tailscale' ||
+              !currentSettings.tlsEnabled
+            ) {
+              currentSettings.externalUrl = tsInfo.funnelUrl;
+              currentSettings.externalMode = 'tailscale';
+              currentSettings.tlsEnabled = true;
+              writeSettings(currentSettings);
+            }
+            tunnelState.engine = 'tailscale';
+            tunnelState.installed = true;
+            tunnelState.running = true;
+            tunnelState.publicUrl = tsInfo.funnelUrl;
+          } else if (
+            currentSettings.externalMode === 'tailscale' &&
+            currentSettings.externalUrl &&
+            !currentSettings.externalUrl.includes('trycloudflare.com')
+          ) {
+            tunnelState.engine = 'tailscale';
+            tunnelState.installed = tsInfo.installed;
+            tunnelState.running = true;
+            tunnelState.publicUrl = currentSettings.externalUrl;
+          } else if (currentSettings.externalMode === 'tailscale' && tsInfo.installed && !tsInfo.funnelUrl) {
+            const tsBin = findTailscaleBinary();
+            if (tsBin) {
+              try {
+                const { stdout: statusOut } = await execFileAsync(tsBin, ['status', '--json'], {
+                  encoding: 'utf8',
+                  timeout: 2500,
+                });
+                const parsed = statusOut
+                  ? (JSON.parse(statusOut) as { BackendState?: string; Self?: { DNSName?: string } })
+                  : null;
+                const dns = (parsed?.Self?.DNSName || '').trim().replace(/\.$/, '');
+                if (parsed?.BackendState === 'Running' && dns) {
+                  await execFileAsync(tsBin, ['funnel', '--bg', String(PORT)], {
+                    encoding: 'utf8',
+                    timeout: 5000,
+                  });
+                  const url = `https://${dns}`;
+                  currentSettings.externalUrl = url;
+                  currentSettings.externalMode = 'tailscale';
+                  currentSettings.tlsEnabled = true;
+                  writeSettings(currentSettings);
+                  tunnelState.engine = 'tailscale';
+                  tunnelState.installed = true;
+                  tunnelState.running = true;
+                  tunnelState.publicUrl = url;
+                }
+              } catch {
+                // Tailscale not ready or consent needed; admin UI remains available
+              }
             }
           }
         } catch {
-          // Tailscale not ready or consent needed; admin UI remains available
+          // Non-fatal startup probe failure
         }
-      }
+      })();
     }
+
     const wantsNamedCloudflareOnly =
       hasCloudflareToken && bootSettings.externalMode === 'auto_tunnel';
     if (wantsNamedCloudflareOnly) {
@@ -14098,8 +14199,8 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
       );
     }, 1500).unref?.();
     setTimeout(() => {
-      backfillMissingAudioMetadataOnStartup();
-    }, 2500).unref?.();
+      void backfillMissingAudioMetadataOnStartup(() => shuttingDown);
+    }, 8000).unref?.();
     configureDlnaCastStorage(path.resolve(STORAGE_ROOT, 'lg-webos-keys.json'));
     startPassiveSsdpListener();
   };

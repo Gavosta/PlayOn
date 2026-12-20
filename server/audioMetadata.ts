@@ -570,20 +570,26 @@ function parseMp4IlstBuffer(buf: Buffer): EmbeddedAudioTags | null {
 function readMp4AtomTags(fd: number, fileSize: number): EmbeddedAudioTags | null {
   const header = Buffer.alloc(16);
 
+  const MAX_MP4_ATOM_ITERATIONS = 4096;
+
   const findChildAtom = (
     start: number,
     end: number,
     targetType: string
   ): { contentStart: number; atomEnd: number } | null => {
     let pos = start;
-    while (pos + 8 <= end) {
-      fs.readSync(fd, header, 0, 8, pos);
+    let iterations = 0;
+    while (pos + 8 <= end && iterations < MAX_MP4_ATOM_ITERATIONS) {
+      iterations += 1;
+      const headRead = fs.readSync(fd, header, 0, 8, pos);
+      if (headRead < 8) return null;
       let size = header.readUInt32BE(0);
       const type = header.subarray(4, 8).toString('latin1');
       let headerSize = 8;
       if (size === 1) {
         if (pos + 16 > end) return null;
-        fs.readSync(fd, header, 8, 8, pos + 8);
+        const extRead = fs.readSync(fd, header, 8, 8, pos + 8);
+        if (extRead < 8) return null;
         const hi = header.readUInt32BE(8);
         const lo = header.readUInt32BE(12);
         size = hi * 0x100000000 + lo;
@@ -591,7 +597,7 @@ function readMp4AtomTags(fd: number, fileSize: number): EmbeddedAudioTags | null
       } else if (size === 0) {
         size = end - pos;
       }
-      if (size < headerSize || pos + size > end) return null;
+      if (!Number.isFinite(size) || size < headerSize || pos + size > end) return null;
       if (type === targetType) {
         return { contentStart: pos + headerSize, atomEnd: pos + size };
       }
