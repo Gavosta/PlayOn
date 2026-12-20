@@ -6,6 +6,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
+import {
+  decodeId3Genre,
+  estimateAudioBitrateKbps,
+  isAudioFileExtension,
+  readEmbeddedAudioTags,
+  type EmbeddedAudioTags,
+} from './audioMetadata.ts';
 
 const execFileAsync = promisify(execFile);
 import type {
@@ -378,14 +385,31 @@ export function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo
       }
       return undefined;
     };
-    const metadataDate = readTag('date', 'year', 'originaldate');
+    const metadataDate = readTag(
+      'date',
+      'year',
+      'originaldate',
+      'tdrc',
+      'tyer',
+      '©day',
+      'wm/year'
+    );
     const metadataYearMatch = metadataDate?.match(/\b(?:19|20)\d{2}\b/);
     const metadataYear = metadataYearMatch ? Number(metadataYearMatch[0]) : undefined;
 
     const durationSec = Math.max(0, Math.round(Number(parsed.format?.duration || 0)));
-    const bitrateKbps = parsed.format?.bit_rate
+    const formatBitrate = parsed.format?.bit_rate
       ? Math.round(Number(parsed.format.bit_rate) / 1000)
       : undefined;
+    const streamBitrate = aStream?.bit_rate
+      ? Math.round(Number(aStream.bit_rate) / 1000)
+      : undefined;
+    const bitrateKbps =
+      formatBitrate && Number.isFinite(formatBitrate) && formatBitrate > 0
+        ? formatBitrate
+        : streamBitrate && Number.isFinite(streamBitrate) && streamBitrate > 0
+          ? streamBitrate
+          : undefined;
 
     let bitDepth = 8;
     let vName = normalizeCodecDisplay(vStream?.codec_name);
@@ -508,10 +532,25 @@ export function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo
       container: ext || 'MEDIA',
       bitrateKbps,
       isLosslessAudio,
-      title: readTag('title'),
-      artistName: readTag('artist', 'album_artist', 'albumartist'),
-      albumName: readTag('album'),
-      genre: readTag('genre'),
+      title: readTag('title', 'tit2', '©nam', 'wm/title'),
+      artistName: readTag(
+        'artist',
+        'authors',
+        'author',
+        'contributing_artists',
+        'contributing artists',
+        'performer',
+        'album_artist',
+        'albumartist',
+        'tpe1',
+        'tpe2',
+        '©art',
+        'aart',
+        'wm/albumartist',
+        'wm/author'
+      ),
+      albumName: readTag('album', 'talb', '©alb', 'album_title', 'wm/albumtitle'),
+      genre: decodeId3Genre(readTag('genre', 'tcon', '©gen', 'wm/genre')),
       year:
         metadataYear && metadataYear >= 1900 && metadataYear <= 2100
           ? metadataYear
@@ -522,30 +561,116 @@ export function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo
   }
 }
 
+function buildProbedFromEmbeddedTags(
+  tags: EmbeddedAudioTags,
+  ext: string,
+  sizeBytes?: number
+): ProbedMediaInfo {
+  const cleanExt = (ext || 'AUDIO').toUpperCase();
+  const isLossless =
+    Boolean(tags.isLosslessAudio) ||
+    cleanExt === 'FLAC' ||
+    cleanExt === 'ALAC' ||
+    cleanExt === 'WAV' ||
+    cleanExt === 'AIFF' ||
+    cleanExt === 'AIF';
+  const durationSec = tags.durationSec && tags.durationSec > 0 ? tags.durationSec : 0;
+  const bitrateKbps =
+    tags.bitrateKbps || estimateAudioBitrateKbps(sizeBytes, durationSec);
+  return {
+    durationSec,
+    resolution: isLossless ? 'Audio Lossless' : 'Audio HQ',
+    codec: tags.codec || cleanExt,
+    audioCodec: tags.codec || cleanExt,
+    audioTracks: [],
+    container: cleanExt,
+    bitrateKbps,
+    isLosslessAudio: isLossless,
+    title: tags.title,
+    artistName: tags.artistName,
+    albumName: tags.albumName,
+    genre: tags.genre,
+    year: tags.year,
+  };
+}
+
+function enrichProbeWithEmbeddedAudioTags(
+  filePath: string,
+  probed: ProbedMediaInfo | null,
+  ext: string
+): ProbedMediaInfo | null {
+  if (!isAudioFileExtension(filePath)) return probed;
+  const needsFallback =
+    !probed ||
+    !probed.title ||
+    !probed.artistName ||
+    !probed.albumName ||
+    !probed.genre ||
+    !probed.year ||
+    !probed.durationSec ||
+    !probed.bitrateKbps;
+  if (!needsFallback) return probed;
+
+  let sizeBytes: number | undefined;
+  try {
+    sizeBytes = fs.statSync(filePath).size;
+  } catch {
+    sizeBytes = undefined;
+  }
+
+  const embedded = readEmbeddedAudioTags(filePath);
+  if (!probed) {
+    return embedded ? buildProbedFromEmbeddedTags(embedded, ext, sizeBytes) : null;
+  }
+
+  const durationSec =
+    probed.durationSec > 0 ? probed.durationSec : embedded?.durationSec || 0;
+  const bitrateKbps =
+    probed.bitrateKbps ||
+    embedded?.bitrateKbps ||
+    estimateAudioBitrateKbps(sizeBytes, durationSec);
+
+  return {
+    ...probed,
+    durationSec,
+    bitrateKbps,
+    title: probed.title || embedded?.title,
+    artistName: probed.artistName || embedded?.artistName,
+    albumName: probed.albumName || embedded?.albumName,
+    genre: decodeId3Genre(probed.genre) || embedded?.genre,
+    year: probed.year || embedded?.year,
+  };
+}
+
 export function probeMediaFile(filePath: string): ProbedMediaInfo | null {
   const ffprobeBin = findBinary('ffprobe');
   const ext = path.extname(filePath).toLowerCase().replace('.', '').toUpperCase();
-  if (!ffprobeBin) return null;
+  let parsed: ProbedMediaInfo | null = null;
 
-  try {
-    const res = spawnSync(
-      ffprobeBin,
-      [
-        '-v',
-        'quiet',
-        '-print_format',
-        'json',
-        '-show_format',
-        '-show_streams',
-        filePath,
-      ],
-      { encoding: 'utf8', timeout: 6000 }
-    );
-    if (res.status !== 0 || !res.stdout) return null;
-    return parseFfprobeOutput(res.stdout, ext);
-  } catch {
-    return null;
+  if (ffprobeBin) {
+    try {
+      const res = spawnSync(
+        ffprobeBin,
+        [
+          '-v',
+          'quiet',
+          '-print_format',
+          'json',
+          '-show_format',
+          '-show_streams',
+          filePath,
+        ],
+        { encoding: 'utf8', timeout: 6000 }
+      );
+      if (res.status === 0 && res.stdout) {
+        parsed = parseFfprobeOutput(res.stdout, ext);
+      }
+    } catch {
+      parsed = null;
+    }
   }
+
+  return enrichProbeWithEmbeddedAudioTags(filePath, parsed, ext);
 }
 
 const inFlightProbeMap = new Map<string, Promise<ProbedMediaInfo | null>>();
@@ -555,7 +680,6 @@ const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
 export async function probeMediaFileAsync(filePath: string): Promise<ProbedMediaInfo | null> {
   const ffprobeBin = findBinary('ffprobe');
   const ext = path.extname(filePath).toLowerCase().replace('.', '').toUpperCase();
-  if (!ffprobeBin) return null;
 
   const now = Date.now();
   const cached = recentProbeCache.get(filePath);
@@ -570,26 +694,34 @@ export async function probeMediaFileAsync(filePath: string): Promise<ProbedMedia
 
   const promise = (async () => {
     try {
-      const { stdout } = await execFileAsync(
-        ffprobeBin,
-        [
-          '-v',
-          'quiet',
-          '-print_format',
-          'json',
-          '-show_format',
-          '-show_streams',
-          filePath,
-        ],
-        { encoding: 'utf8', timeout: 6000, maxBuffer: 2 * 1024 * 1024 }
-      );
-      const parsed = stdout ? parseFfprobeOutput(stdout, ext) : null;
+      let parsed: ProbedMediaInfo | null = null;
+      if (ffprobeBin) {
+        try {
+          const { stdout } = await execFileAsync(
+            ffprobeBin,
+            [
+              '-v',
+              'quiet',
+              '-print_format',
+              'json',
+              '-show_format',
+              '-show_streams',
+              filePath,
+            ],
+            { encoding: 'utf8', timeout: 6000, maxBuffer: 2 * 1024 * 1024 }
+          );
+          parsed = stdout ? parseFfprobeOutput(stdout, ext) : null;
+        } catch {
+          parsed = null;
+        }
+      }
+      const enriched = enrichProbeWithEmbeddedAudioTags(filePath, parsed, ext);
       if (recentProbeCache.size > 500) {
         const firstKey = recentProbeCache.keys().next().value;
         if (firstKey) recentProbeCache.delete(firstKey);
       }
-      recentProbeCache.set(filePath, { info: parsed, cachedAt: Date.now() });
-      return parsed;
+      recentProbeCache.set(filePath, { info: enriched, cachedAt: Date.now() });
+      return enriched;
     } catch {
       return null;
     } finally {

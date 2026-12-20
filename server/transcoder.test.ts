@@ -35,6 +35,32 @@ test('reads embedded audio tags for the local music library without external loo
   assert.equal(probed?.bitrateKbps, 320);
 });
 
+test('reads ID3/Windows tag aliases, numeric genres, and falls back to audio stream bitrate', () => {
+  const probed = parseFfprobeOutput(
+    JSON.stringify({
+      format: {
+        duration: '200',
+        tags: {
+          TIT2: 'Bad Boy',
+          AUTHORS: '2BeingBang',
+          TALB: 'Extrait',
+          TCON: '(7)Hip Hop Français',
+          TYER: '2024',
+        },
+      },
+      streams: [{ codec_type: 'audio', codec_name: 'mp3', channels: 2, bit_rate: '320000' }],
+    }),
+    'MP3'
+  );
+
+  assert.equal(probed?.title, 'Bad Boy');
+  assert.equal(probed?.artistName, '2BeingBang');
+  assert.equal(probed?.albumName, 'Extrait');
+  assert.equal(probed?.genre, 'Hip Hop Français');
+  assert.equal(probed?.year, 2024);
+  assert.equal(probed?.bitrateKbps, 320);
+});
+
 test('streams transcoded AAC audio in flushed MP4 fragments for browser playback', () => {
   const args = buildAudioOnlyAacOutputArgs(1, 'stereo');
 

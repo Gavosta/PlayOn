@@ -129,6 +129,7 @@ import {
   type ClientStreamCapabilities,
   type ProbedMediaInfo,
 } from './server/transcoder.ts';
+import { estimateAudioBitrateKbps } from './server/audioMetadata.ts';
 import {
   DEFAULT_CATALOG_SYNC_SCHEDULE,
   DEFAULT_RESTART_SCHEDULE,
@@ -3044,6 +3045,196 @@ function getCatalogItemCanonicalPathKey(
   return '';
 }
 
+const audioTagProbeStampCache = new Map<string, string>();
+
+function applyBackfilledAudioMetadata(
+  item: MediaItem,
+  probed: ProbedMediaInfo | null | undefined,
+  opts: {
+    sourceLabel?: string;
+    parsedArtistName?: string;
+    parsedGenre?: string;
+    dirGenre?: string;
+    wasPollutedByNonGenrePath?: boolean;
+    fileSizeBytes?: number;
+    fileChanged?: boolean;
+  }
+): boolean {
+  let updated = false;
+  const setIfChanged = <K extends keyof MediaItem>(key: K, nextValue: MediaItem[K]) => {
+    if (item[key] !== nextValue) {
+      item[key] = nextValue;
+      updated = true;
+    }
+  };
+
+  if (probed) {
+    const nextArtist =
+      opts.fileChanged && probed.artistName
+        ? probed.artistName
+        : item.artistName || probed.artistName || opts.parsedArtistName;
+    if (nextArtist && item.artistName !== nextArtist) {
+      setIfChanged('artistName', nextArtist);
+    }
+
+    const nextAlbum =
+      opts.fileChanged && probed.albumName
+        ? probed.albumName
+        : item.collectionName || probed.albumName;
+    if (nextAlbum && item.collectionName !== nextAlbum) {
+      setIfChanged('collectionName', nextAlbum);
+    }
+
+    const rawStem = path.basename(item.filename || '', path.extname(item.filename || ''));
+    const hasGenericTitle =
+      !item.title ||
+      item.title === item.filename ||
+      item.title === rawStem ||
+      /[_]{2,}/.test(item.title);
+    if (probed.title && (opts.fileChanged || hasGenericTitle) && item.title !== probed.title) {
+      setIfChanged('title', probed.title);
+    }
+
+    if (probed.durationSec > 0 && (!item.durationSec || opts.fileChanged)) {
+      setIfChanged('durationSec', probed.durationSec);
+    }
+
+    if (probed.bitrateKbps && (!item.bitrateKbps || opts.fileChanged)) {
+      setIfChanged('bitrateKbps', probed.bitrateKbps);
+    }
+
+    if (probed.audioCodec && (!item.audioCodec || opts.fileChanged)) {
+      setIfChanged('audioCodec', probed.audioCodec);
+    }
+    if (probed.codec && (!item.codec || opts.fileChanged)) {
+      setIfChanged('codec', probed.codec);
+    }
+    if (probed.container && (!item.container || opts.fileChanged)) {
+      setIfChanged('container', probed.container);
+    }
+    if (
+      typeof probed.isLosslessAudio === 'boolean' &&
+      (item.isLosslessAudio === undefined || opts.fileChanged)
+    ) {
+      setIfChanged('isLosslessAudio', probed.isLosslessAudio);
+    }
+    if (
+      probed.resolution &&
+      (opts.fileChanged || !item.resolution || item.resolution === 'Audio hôte')
+    ) {
+      setIfChanged('resolution', probed.resolution);
+    }
+
+    if (probed.year && (!item.yearVerified || opts.fileChanged)) {
+      setIfChanged('year', probed.year);
+      setIfChanged('yearVerified', true);
+    }
+  } else if (!item.artistName && opts.parsedArtistName) {
+    setIfChanged('artistName', opts.parsedArtistName);
+  }
+
+  if (!item.bitrateKbps) {
+    const estimated = estimateAudioBitrateKbps(
+      opts.fileSizeBytes ?? item.sizeBytes,
+      item.durationSec
+    );
+    if (estimated) {
+      setIfChanged('bitrateKbps', estimated);
+    }
+  }
+
+  const cleanedExistingGenre = opts.wasPollutedByNonGenrePath
+    ? ''
+    : sanitizeMusicGenreLabel(item.genre, {
+        sourceLabel: opts.sourceLabel ?? item.sourceLabel,
+        artistName: item.artistName,
+        collectionName: item.collectionName,
+      });
+  const nextAudioGenre =
+    cleanedExistingGenre ||
+    sanitizeMusicGenreLabel(probed?.genre, {
+      sourceLabel: opts.sourceLabel ?? item.sourceLabel,
+      artistName: probed?.artistName || item.artistName,
+      collectionName: probed?.albumName || item.collectionName,
+    }) ||
+    sanitizeMusicGenreLabel(opts.dirGenre || opts.parsedGenre, {
+      sourceLabel: opts.sourceLabel ?? item.sourceLabel,
+      artistName: item.artistName,
+      collectionName: item.collectionName,
+    }) ||
+    undefined;
+  if ((item.genre || undefined) !== nextAudioGenre) {
+    setIfChanged('genre', nextAudioGenre);
+  }
+
+  const label = opts.sourceLabel || item.sourceLabel || 'Bibliothèque';
+  if (
+    item.artistName &&
+    (!item.subtitle ||
+      /Fichier source intact$/i.test(item.subtitle) ||
+      /Import manuel/i.test(item.subtitle))
+  ) {
+    const nextSubtitle = item.collectionName
+      ? `${item.artistName} · ${item.collectionName}`
+      : `${item.artistName} · ${label}`;
+    if (item.subtitle !== nextSubtitle) {
+      setIfChanged('subtitle', nextSubtitle);
+    }
+  }
+
+  return updated;
+}
+
+function backfillMissingAudioMetadataOnStartup(): void {
+  try {
+    const folders = readHostFolders();
+    const catalog = readCatalog();
+    let updatedCount = 0;
+
+    for (const item of catalog) {
+      if (item.mediaKind !== 'audio' || item.originType === 'url' || item.isSample) continue;
+      if (isManualMetadataLocked(item)) continue;
+      const missingField =
+        !item.artistName ||
+        !item.collectionName ||
+        !item.genre ||
+        !item.bitrateKbps ||
+        !item.durationSec ||
+        !item.yearVerified;
+      if (!missingField) continue;
+
+      const filePath = resolveMediaFilePath(item, folders);
+      if (!filePath || !fs.existsSync(filePath)) continue;
+
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(filePath);
+      } catch {
+        continue;
+      }
+      const stamp = `${stat.size}:${Math.round(stat.mtimeMs)}`;
+      if (audioTagProbeStampCache.get(item.id) === stamp) continue;
+
+      const probed = probeMediaFile(filePath);
+      const changed = applyBackfilledAudioMetadata(item, probed, {
+        sourceLabel: item.sourceLabel,
+        fileSizeBytes: stat.size,
+      });
+      if (changed) {
+        updatedCount += 1;
+      }
+      audioTagProbeStampCache.set(item.id, stamp);
+    }
+
+    if (updatedCount > 0) {
+      writeCatalog(catalog, { skipWarmup: true });
+      console.log(`[PlayOn] Backfilled embedded metadata for ${updatedCount} audio track(s).`);
+    }
+  } catch (err) {
+    console.warn('[PlayOn] Audio metadata startup backfill failed:', err);
+  }
+}
+
 function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   syncedFolders: number;
   addedCount: number;
@@ -3162,9 +3353,13 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
       const existingMatch = fileKey ? catalogByPathKey.get(fileKey) : undefined;
       if (existingMatch) {
         let itemUpdated = false;
+        let existingStat: fs.Stats | null = null;
+        let fileChanged = false;
+        let reprobedForExisting: ProbedMediaInfo | null | undefined = undefined;
         try {
           const stat = fs.statSync(fullFilePath);
-          const fileChanged =
+          existingStat = stat;
+          fileChanged =
             (typeof existingMatch.sizeBytes === 'number' &&
               existingMatch.sizeBytes > 0 &&
               stat.size !== existingMatch.sizeBytes) ||
@@ -3172,6 +3367,7 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
               Math.round(stat.mtimeMs) !== existingMatch.fileMtimeMs);
           if (fileChanged) {
             const reprobed = probeMediaFile(fullFilePath);
+            reprobedForExisting = reprobed;
             if (reprobed) {
               existingMatch.videoCodec = reprobed.videoCodec;
               existingMatch.audioCodec = reprobed.audioCodec;
@@ -3279,28 +3475,45 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
               artistName: existingMatch.artistName,
               collectionName: existingMatch.collectionName,
             });
-            const wasPollutedByNonGenrePath =
+            const wasPollutedByNonGenrePath = Boolean(
               cleanedExisting &&
-              !isKnownGenreSegment(cleanedExisting) &&
-              pathDirTokens.has(normalizeDirectoryToken(cleanedExisting));
-            let expectedAudioGenre = wasPollutedByNonGenrePath ? '' : cleanedExisting;
-            if (!expectedAudioGenre) {
-              const reprobed = probeMediaFile(fullFilePath);
-              expectedAudioGenre =
-                sanitizeMusicGenreLabel(reprobed?.genre, {
-                  sourceLabel: folder.label,
-                  artistName: reprobed?.artistName || existingMatch.artistName,
-                  collectionName: reprobed?.albumName || existingMatch.collectionName,
-                }) ||
-                sanitizeMusicGenreLabel(dirCtx.genre || parsed.detectedGenre, {
-                  sourceLabel: folder.label,
-                  artistName: existingMatch.artistName,
-                  collectionName: existingMatch.collectionName,
-                });
+                !isKnownGenreSegment(cleanedExisting) &&
+                pathDirTokens.has(normalizeDirectoryToken(cleanedExisting))
+            );
+            const missingAudioMetadata =
+              !existingMatch.artistName ||
+              !existingMatch.collectionName ||
+              !existingMatch.bitrateKbps ||
+              !existingMatch.durationSec ||
+              !cleanedExisting ||
+              wasPollutedByNonGenrePath ||
+              !existingMatch.yearVerified;
+            const stamp = existingStat
+              ? `${existingStat.size}:${Math.round(existingStat.mtimeMs)}`
+              : '';
+            const needsAudioProbe =
+              fileChanged ||
+              wasPollutedByNonGenrePath ||
+              (missingAudioMetadata && (!stamp || audioTagProbeStampCache.get(existingMatch.id) !== stamp));
+            if (needsAudioProbe) {
+              if (reprobedForExisting === undefined) {
+                reprobedForExisting = probeMediaFile(fullFilePath);
+              }
+              if (stamp) {
+                audioTagProbeStampCache.set(existingMatch.id, stamp);
+              }
             }
-            const nextAudioGenre = expectedAudioGenre || undefined;
-            if ((existingMatch.genre || undefined) !== nextAudioGenre) {
-              existingMatch.genre = nextAudioGenre;
+            if (
+              applyBackfilledAudioMetadata(existingMatch, reprobedForExisting, {
+                sourceLabel: folder.label,
+                parsedArtistName: parsed.artistName,
+                parsedGenre: parsed.detectedGenre,
+                dirGenre: dirCtx.genre,
+                wasPollutedByNonGenrePath,
+                fileSizeBytes: existingStat?.size,
+                fileChanged,
+              })
+            ) {
               itemUpdated = true;
             }
           }
@@ -3328,17 +3541,25 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
 
       const probed = probeMediaFile(fullFilePath);
       const audioMetadata = mediaKind === 'audio' ? probed : null;
+      const resolvedArtistName = audioMetadata?.artistName || parsed.artistName;
+      const resolvedAlbumName = audioMetadata?.albumName;
+      const resolvedDurationSec = probed?.durationSec || 0;
+      const resolvedBitrateKbps =
+        probed?.bitrateKbps ||
+        (mediaKind === 'audio'
+          ? estimateAudioBitrateKbps(stat.size, resolvedDurationSec)
+          : undefined);
       const initialGenre =
         mediaKind === 'audio'
           ? sanitizeMusicGenreLabel(audioMetadata?.genre, {
               sourceLabel: folder.label,
-              artistName: audioMetadata?.artistName || parsed.artistName,
-              collectionName: audioMetadata?.albumName,
+              artistName: resolvedArtistName,
+              collectionName: resolvedAlbumName,
             }) ||
             sanitizeMusicGenreLabel(parsed.detectedGenre, {
               sourceLabel: folder.label,
-              artistName: audioMetadata?.artistName || parsed.artistName,
-              collectionName: audioMetadata?.albumName,
+              artistName: resolvedArtistName,
+              collectionName: resolvedAlbumName,
             }) ||
             undefined
           : audioMetadata?.genre || parsed.detectedGenre || undefined;
@@ -3350,21 +3571,23 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
         subtitle:
           parsed.seasonNumber && parsed.episodeNumber
             ? `${parsed.seriesName || parsed.cleanTitle} · S${String(parsed.seasonNumber).padStart(2, '0')}E${String(parsed.episodeNumber).padStart(2, '0')}`
-            : parsed.artistName
-              ? `${parsed.artistName} · ${folder.label}`
+            : resolvedArtistName
+              ? resolvedAlbumName
+                ? `${resolvedArtistName} · ${resolvedAlbumName}`
+                : `${resolvedArtistName} · ${folder.label}`
               : `${folder.label} · Fichier source intact`,
         description: `Indexé depuis ${folder.label} (${filename}).`,
         category: parsed.detectedCategory || (mediaKind === 'audio' ? 'Musique' : folder.defaultCategory),
         genre: initialGenre,
         mediaKind,
         seriesName: parsed.seriesName,
-        artistName: audioMetadata?.artistName || parsed.artistName,
-        collectionName: audioMetadata?.albumName,
+        artistName: resolvedArtistName,
+        collectionName: resolvedAlbumName,
         seasonNumber: parsed.seasonNumber,
         episodeNumber: parsed.episodeNumber,
         year: explicitScannedYear || new Date(stat.mtimeMs).getFullYear(),
         yearVerified: Boolean(explicitScannedYear),
-        durationSec: probed?.durationSec || 0,
+        durationSec: resolvedDurationSec,
         resolution:
           probed?.resolution || (mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte'),
         codec: probed?.codec || ext.replace('.', '').toUpperCase(),
@@ -3375,7 +3598,7 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
         container: probed?.container || ext.replace('.', '').toUpperCase(),
         width: probed?.width,
         height: probed?.height,
-        bitrateKbps: probed?.bitrateKbps,
+        bitrateKbps: resolvedBitrateKbps,
         isLosslessAudio: probed?.isLosslessAudio,
         sizeBytes: stat.size,
         fileMtimeMs: Math.round(stat.mtimeMs),
@@ -8042,7 +8265,11 @@ async function startServer() {
           container: probed?.container || ext.replace('.', '').toUpperCase(),
           width: probed?.width,
           height: probed?.height,
-          bitrateKbps: probed?.bitrateKbps,
+          bitrateKbps:
+            probed?.bitrateKbps ||
+            (mediaKind === 'audio'
+              ? estimateAudioBitrateKbps(body.length, probed?.durationSec || 0)
+              : undefined),
           isLosslessAudio: probed?.isLosslessAudio,
           sizeBytes: body.length,
           filename: isPathInsideDir(destPath, UPLOADS_DIR)
@@ -13870,6 +14097,9 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
         { minAgeMs: 0 }
       );
     }, 1500).unref?.();
+    setTimeout(() => {
+      backfillMissingAudioMetadataOnStartup();
+    }, 2500).unref?.();
     configureDlnaCastStorage(path.resolve(STORAGE_ROOT, 'lg-webos-keys.json'));
     startPassiveSsdpListener();
   };
