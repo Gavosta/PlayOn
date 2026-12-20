@@ -62,9 +62,11 @@ const RENDERER_TARGET_TTL_MS = 4 * 60 * 60 * 1000;
 const PASSIVE_SSDP_TTL_MS = 15 * 60 * 1000;
 
 const rendererTargets = new Map<string, DlnaRendererTarget>();
+const pinnedRendererIds = new Set<string>();
 const passiveSsdpLocations = new Map<string, PassiveSsdpEntry>();
 const lgWebosClientKeys = new Map<string, string>();
 let lgWebosKeysFilePath = '';
+let activeRenderersFilePath = '';
 let passiveSsdpSocket: dgram.Socket | null = null;
 
 function isPrivateAddress(host: string): boolean {
@@ -164,19 +166,106 @@ export function buildDlnaProbeDiagnostic(options: {
 
 export function configureDlnaCastStorage(keysFilePath: string): void {
   lgWebosKeysFilePath = keysFilePath;
-  if (!keysFilePath) return;
-  try {
-    if (!fs.existsSync(keysFilePath)) return;
-    const raw = JSON.parse(fs.readFileSync(keysFilePath, 'utf8')) as Record<string, unknown>;
-    if (!raw || typeof raw !== 'object') return;
-    for (const [host, key] of Object.entries(raw)) {
-      if (typeof key === 'string' && key.trim() && isPrivateAddress(host)) {
-        lgWebosClientKeys.set(host, key.trim());
+  activeRenderersFilePath = keysFilePath
+    ? path.resolve(path.dirname(keysFilePath), 'dlna-active-renderers.json')
+    : '';
+  if (keysFilePath) {
+    try {
+      if (fs.existsSync(keysFilePath)) {
+        const raw = JSON.parse(fs.readFileSync(keysFilePath, 'utf8')) as Record<string, unknown>;
+        if (raw && typeof raw === 'object') {
+          for (const [host, key] of Object.entries(raw)) {
+            if (typeof key === 'string' && key.trim() && isPrivateAddress(host)) {
+              lgWebosClientKeys.set(host, key.trim());
+            }
+          }
+        }
       }
+    } catch {
+      // Ignore malformed pairing cache
+    }
+  }
+  if (activeRenderersFilePath) {
+    try {
+      if (fs.existsSync(activeRenderersFilePath)) {
+        const raw = JSON.parse(
+          fs.readFileSync(activeRenderersFilePath, 'utf8')
+        ) as DlnaRendererTarget[];
+        if (Array.isArray(raw)) {
+          for (const target of raw) {
+            if (
+              target &&
+              typeof target.id === 'string' &&
+              /^[a-f0-9]{24}$/.test(target.id) &&
+              typeof target.host === 'string' &&
+              isPrivateAddress(target.host)
+            ) {
+              pinnedRendererIds.add(target.id);
+              rendererTargets.set(target.id, {
+                ...target,
+                expiresAt: Date.now() + RENDERER_TARGET_TTL_MS * 24,
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed pinned renderer cache
+    }
+  }
+}
+
+function persistPinnedRenderers(): void {
+  if (!activeRenderersFilePath) return;
+  try {
+    const pinned: DlnaRendererTarget[] = [];
+    for (const id of pinnedRendererIds) {
+      const target = rendererTargets.get(id);
+      if (target) pinned.push(target);
+    }
+    fs.mkdirSync(path.dirname(activeRenderersFilePath), { recursive: true });
+    if (pinned.length === 0) {
+      if (fs.existsSync(activeRenderersFilePath)) {
+        fs.unlinkSync(activeRenderersFilePath);
+      }
+    } else {
+      fs.writeFileSync(activeRenderersFilePath, JSON.stringify(pinned, null, 2), 'utf8');
     }
   } catch {
-    // Ignore malformed pairing cache
+    // Best-effort persistence
   }
+}
+
+export function pinDlnaRenderer(deviceId: string): void {
+  if (!/^[a-f0-9]{24}$/.test(deviceId)) return;
+  const target = rendererTargets.get(deviceId);
+  pinnedRendererIds.add(deviceId);
+  if (target) {
+    target.expiresAt = Date.now() + RENDERER_TARGET_TTL_MS * 24;
+  }
+  persistPinnedRenderers();
+}
+
+export function unpinDlnaRenderer(deviceId: string): void {
+  if (!pinnedRendererIds.delete(deviceId)) return;
+  persistPinnedRenderers();
+}
+
+export function getDlnaRendererInfo(deviceId: string): DlnaRenderer | null {
+  const target = rendererTargets.get(deviceId);
+  if (!target) return null;
+  if (!pinnedRendererIds.has(deviceId) && target.expiresAt <= Date.now()) {
+    rendererTargets.delete(deviceId);
+    return null;
+  }
+  return {
+    id: target.id,
+    name: target.name,
+    model: target.model,
+    host: target.host,
+    protocol: target.protocol,
+    supportsPlaybackControl: target.supportsPlaybackControl,
+  };
 }
 
 function persistLgWebosClientKeys(): void {
@@ -1006,7 +1095,7 @@ export async function discoverDlnaRenderers(timeoutMs = 3500): Promise<DlnaRende
     }
   }
   for (const [id, cached] of rendererTargets) {
-    if (cached.expiresAt <= now) {
+    if (!pinnedRendererIds.has(id) && cached.expiresAt <= now) {
       rendererTargets.delete(id);
     } else if (cached.locationUrl) {
       locations.add(cached.locationUrl);
@@ -1785,11 +1874,11 @@ async function sendLgWebosSsapRequest(
 
 function getRenderer(deviceId: string): DlnaRendererTarget {
   const renderer = rendererTargets.get(deviceId);
-  if (!renderer || renderer.expiresAt <= Date.now()) {
+  if (!renderer || (!pinnedRendererIds.has(deviceId) && renderer.expiresAt <= Date.now())) {
     rendererTargets.delete(deviceId);
     throw new Error('Téléviseur introuvable. Relancez la recherche des appareils.');
   }
-  renderer.expiresAt = Date.now() + RENDERER_TARGET_TTL_MS;
+  renderer.expiresAt = Date.now() + RENDERER_TARGET_TTL_MS * (pinnedRendererIds.has(deviceId) ? 24 : 1);
   return renderer;
 }
 

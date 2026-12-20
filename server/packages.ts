@@ -58,6 +58,768 @@ function appendReleaseChecksums(
   ];
 }
 
+function buildDlnaForegroundServiceKotlin(packageName: string): string {
+  return `package ${packageName}
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+class DlnaForegroundService : Service() {
+    companion object {
+        const val CHANNEL_ID = "playon_dlna_playback"
+        const val NOTIFICATION_ID = 4201
+        const val PREFS_NAME = "playon_dlna_state"
+        const val KEY_STATE = "active_session_json"
+        const val BROADCAST_EVENT = "${packageName}.DLNA_EVENT"
+
+        const val ACTION_UPDATE = "${packageName}.action.DLNA_UPDATE"
+        const val ACTION_TOGGLE = "${packageName}.action.DLNA_TOGGLE"
+        const val ACTION_NEXT = "${packageName}.action.DLNA_NEXT"
+        const val ACTION_TOGGLE_CONTINUOUS = "${packageName}.action.DLNA_TOGGLE_CONTINUOUS"
+        const val ACTION_STOP = "${packageName}.action.DLNA_STOP"
+        const val ACTION_CLEAR = "${packageName}.action.DLNA_CLEAR"
+        const val EXTRA_PAYLOAD = "payload"
+    }
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var mediaSession: MediaSession? = null
+    private var stateJson: JSONObject? = null
+    private var cachedCoverUrl: String = ""
+    private var cachedCoverBitmap: Bitmap? = null
+    private var lastClientUpdateAt: Long = 0L
+    private var hasPlayed: Boolean = false
+    private var maxObservedPosSec: Int = 0
+    private var consecutiveIdleCount: Int = 0
+    @Volatile
+    private var isStopping: Boolean = false
+    @Volatile
+    private var isAdvancing: Boolean = false
+
+    private val backgroundPollRunnable = object : Runnable {
+        override fun run() {
+            if (isStopping) return
+            val current = stateJson ?: return
+            // Only poll directly from the native service when the WebView app is closed or backgrounded
+            if (System.currentTimeMillis() - lastClientUpdateAt > 10000L) {
+                pollServerStatus(current)
+            }
+            mainHandler.postDelayed(this, 6000L)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+        initMediaSession()
+        val saved = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_STATE, "")
+        if (!saved.isNullOrBlank()) {
+            try {
+                stateJson = JSONObject(saved)
+            } catch (_: Exception) {
+                stateJson = null
+            }
+        }
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val existing = manager.getNotificationChannel(CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Lecture DLNA sur TV",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Contrôles persistants pendant la diffusion sur votre téléviseur."
+                    setShowBadge(false)
+                    enableLights(false)
+                    enableVibration(false)
+                    setSound(null, null)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    private fun initMediaSession() {
+        try {
+            val session = MediaSession(this, "PlayOnDlnaSession")
+            session.setCallback(object : MediaSession.Callback() {
+                override fun onPlay() {
+                    handleRemoteCommand("play")
+                }
+
+                override fun onPause() {
+                    handleRemoteCommand("pause")
+                }
+
+                override fun onStop() {
+                    handleStopCompletely()
+                }
+
+                override fun onSkipToNext() {
+                    handleNextEpisode()
+                }
+
+                override fun onSeekTo(pos: Long) {
+                    val sec = (pos / 1000L).coerceAtLeast(0L).toInt()
+                    handleSeek(sec)
+                }
+            })
+            session.isActive = true
+            mediaSession = session
+        } catch (_: Exception) {
+            mediaSession = null
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_UPDATE -> {
+                isStopping = false
+                val payload = intent.getStringExtra(EXTRA_PAYLOAD)
+                if (!payload.isNullOrBlank()) {
+                    try {
+                        val incoming = JSONObject(payload)
+                        val prevMediaId = stateJson?.optString("mediaId", "") ?: ""
+                        val nextMediaId = incoming.optString("mediaId", "")
+                        if (prevMediaId != nextMediaId) {
+                            hasPlayed = incoming.optString("status") == "playing"
+                            maxObservedPosSec = incoming.optInt("positionSec", 0)
+                            consecutiveIdleCount = 0
+                        } else {
+                            if (incoming.optString("status") == "playing") {
+                                hasPlayed = true
+                                consecutiveIdleCount = 0
+                            }
+                            val p = incoming.optInt("positionSec", 0)
+                            if (p > maxObservedPosSec) maxObservedPosSec = p
+                        }
+                        stateJson = incoming
+                        lastClientUpdateAt = System.currentTimeMillis()
+                        persistState(incoming)
+                        maybeLoadCoverAndRefresh(incoming)
+                        promoteForeground(buildNotification(incoming))
+                        mainHandler.removeCallbacks(backgroundPollRunnable)
+                        mainHandler.postDelayed(backgroundPollRunnable, 6000L)
+                    } catch (_: Exception) {
+                        // Ignore malformed JSON update
+                    }
+                }
+            }
+            ACTION_TOGGLE -> {
+                val isPlaying = stateJson?.optString("status") == "playing"
+                handleRemoteCommand(if (isPlaying) "pause" else "play")
+            }
+            ACTION_NEXT -> {
+                handleNextEpisode()
+            }
+            ACTION_TOGGLE_CONTINUOUS -> {
+                handleToggleContinuous()
+            }
+            ACTION_STOP -> {
+                handleStopCompletely()
+                return START_NOT_STICKY
+            }
+            ACTION_CLEAR -> {
+                clearStateAndStopService()
+                return START_NOT_STICKY
+            }
+            null -> {
+                // Restarted by Android after system kill (START_STICKY): restore persistent notification
+                val restored = stateJson
+                if (restored != null) {
+                    isStopping = false
+                    maybeLoadCoverAndRefresh(restored)
+                    promoteForeground(buildNotification(restored))
+                    mainHandler.removeCallbacks(backgroundPollRunnable)
+                    mainHandler.postDelayed(backgroundPollRunnable, 6000L)
+                } else {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep DLNA foreground service alive even if user swipes PlayOn out of Recents by mistake.
+        val current = stateJson
+        if (current != null && !isStopping) {
+            promoteForeground(buildNotification(current))
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun promoteForeground(notification: Notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Exception) {
+            try {
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.notify(NOTIFICATION_ID, notification)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun persistState(json: JSONObject) {
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_STATE, json.toString())
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun clearStateAndStopService() {
+        isStopping = true
+        mainHandler.removeCallbacks(backgroundPollRunnable)
+        stateJson = null
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_STATE)
+                .apply()
+        } catch (_: Exception) {}
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        } catch (_: Exception) {}
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(NOTIFICATION_ID)
+        } catch (_: Exception) {}
+        stopSelf()
+    }
+
+    private fun formatTime(totalSec: Int): String {
+        val safe = totalSec.coerceAtLeast(0)
+        val h = safe / 3600
+        val m = (safe % 3600) / 60
+        val s = safe % 60
+        val mm = if (m < 10) "0" + m else "" + m
+        val ss = if (s < 10) "0" + s else "" + s
+        return if (h > 0) "" + h + ":" + mm + ":" + ss else "" + mm + ":" + ss
+    }
+
+    private fun resolveFullUrl(baseUrl: String, rawUrl: String): String {
+        if (rawUrl.isBlank()) return ""
+        if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) return rawUrl
+        val cleanBase = baseUrl.trimEnd('/')
+        if (cleanBase.isBlank()) return ""
+        val cleanPath = if (rawUrl.startsWith("/")) rawUrl else "/" + rawUrl
+        return cleanBase + cleanPath
+    }
+
+    private fun maybeLoadCoverAndRefresh(json: JSONObject) {
+        val fullCoverUrl = resolveFullUrl(
+            json.optString("serverUrl", ""),
+            json.optString("coverUrl", "")
+        )
+        if (fullCoverUrl.isBlank() || fullCoverUrl == cachedCoverUrl) {
+            return
+        }
+        executor.execute {
+            try {
+                val conn = (URL(fullCoverUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    instanceFollowRedirects = true
+                }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    conn.inputStream.use { input ->
+                        val bitmap = BitmapFactory.decodeStream(input)
+                        if (bitmap != null) {
+                            cachedCoverUrl = fullCoverUrl
+                            cachedCoverBitmap = bitmap
+                            mainHandler.post {
+                                val latest = stateJson
+                                if (latest != null && !isStopping) {
+                                    refreshNotification(latest)
+                                }
+                            }
+                        }
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun refreshNotification(json: JSONObject) {
+        try {
+            val notification = buildNotification(json)
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(NOTIFICATION_ID, notification)
+        } catch (_: Exception) {}
+    }
+
+    private fun buildServicePendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, DlnaForegroundService::class.java).apply {
+            this.action = action
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getService(this, requestCode, intent, flags)
+    }
+
+    private fun buildNotification(json: JSONObject): Notification {
+        val deviceId = json.optString("deviceId", "")
+        val deviceName = json.optString("deviceName", "Téléviseur DLNA")
+        val title = json.optString("title", "PlayOn · DLNA")
+        val subtitle = json.optString("subtitle", "")
+        val status = json.optString("status", "playing")
+        val isPlaying = status == "playing"
+        val posSec = json.optInt("positionSec", 0).coerceAtLeast(0)
+        val durSec = json.optInt("durationSec", 0).coerceAtLeast(0)
+        val hasNext = json.optBoolean("hasNext", false)
+        val autoAdvance = json.optBoolean("autoAdvance", false)
+
+        val timeSuffix = if (durSec > 0) formatTime(posSec) + " / " + formatTime(durSec) else ""
+        val contentText = when {
+            subtitle.isNotBlank() && timeSuffix.isNotBlank() -> subtitle + " · " + timeSuffix
+            subtitle.isNotBlank() -> subtitle
+            timeSuffix.isNotBlank() -> timeSuffix
+            else -> "Connecté à " + deviceName
+        }
+
+        // Sync Android MediaSession so lock screen & notification shade show poster + timeline + buttons
+        mediaSession?.let { session ->
+            val metadataBuilder = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, if (subtitle.isNotBlank()) subtitle else deviceName)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, "PlayOn · " + deviceName)
+            if (durSec > 0) {
+                metadataBuilder.putLong(MediaMetadata.METADATA_KEY_DURATION, durSec.toLong() * 1000L)
+            }
+            cachedCoverBitmap?.let { bmp ->
+                metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmp)
+                metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, bmp)
+            }
+            session.setMetadata(metadataBuilder.build())
+
+            val playbackActions =
+                PlaybackState.ACTION_PLAY or
+                    PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_STOP or
+                    PlaybackState.ACTION_SEEK_TO or
+                    (if (hasNext) PlaybackState.ACTION_SKIP_TO_NEXT else 0L)
+            val pbState = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+            session.setPlaybackState(
+                PlaybackState.Builder()
+                    .setActions(playbackActions)
+                    .setState(pbState, posSec.toLong() * 1000L, if (isPlaying) 1f else 0f)
+                    .build()
+            )
+        }
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra("open_dlna", true)
+            putExtra("device_id", deviceId)
+        }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val openPendingIntent = PendingIntent.getActivity(this, 4200, openIntent, piFlags)
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val smallIcon = if (isPlaying) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause
+        builder
+            .setSmallIcon(smallIcon)
+            .setContentTitle(title)
+            .setContentText(contentText)
+            .setSubText("DLNA · " + deviceName)
+            .setContentIntent(openPendingIntent)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setColor(Color.parseColor("#FB923C"))
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setColorized(true)
+        }
+        cachedCoverBitmap?.let { bmp ->
+            builder.setLargeIcon(bmp)
+        }
+        if (durSec > 0) {
+            builder.setProgress(durSec, posSec.coerceAtMost(durSec), false)
+        }
+
+        val toggleIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val toggleLabel = if (isPlaying) "Pause" else "Lecture"
+        val toggleAction = Notification.Action.Builder(
+            toggleIcon,
+            toggleLabel,
+            buildServicePendingIntent(ACTION_TOGGLE, 4201)
+        ).build()
+        builder.addAction(toggleAction)
+
+        var actionCount = 1
+        if (hasNext) {
+            val nextAction = Notification.Action.Builder(
+                android.R.drawable.ic_media_next,
+                "Suivant",
+                buildServicePendingIntent(ACTION_NEXT, 4202)
+            ).build()
+            builder.addAction(nextAction)
+            actionCount += 1
+        }
+
+        val continuousAction = Notification.Action.Builder(
+            android.R.drawable.ic_menu_rotate,
+            if (autoAdvance) "Continu: ON" else "Enfiler",
+            buildServicePendingIntent(ACTION_TOGGLE_CONTINUOUS, 4204)
+        ).build()
+        builder.addAction(continuousAction)
+        actionCount += 1
+
+        val stopAction = Notification.Action.Builder(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "Arrêter",
+            buildServicePendingIntent(ACTION_STOP, 4203)
+        ).build()
+        builder.addAction(stopAction)
+        actionCount += 1
+
+        mediaSession?.let { session ->
+            val compactIndices = intArrayOf(0, 1, actionCount - 1)
+            val style = Notification.MediaStyle()
+                .setMediaSession(session.sessionToken)
+                .setShowActionsInCompactView(*compactIndices)
+            builder.setStyle(style)
+        }
+
+        return builder.build()
+    }
+
+    private fun broadcastEvent(
+        action: String,
+        deviceId: String,
+        mediaId: String = "",
+        autoAdvance: Boolean? = null
+    ) {
+        val intent = Intent(BROADCAST_EVENT).apply {
+            setPackage(packageName)
+            putExtra("action", action)
+            putExtra("device_id", deviceId)
+            putExtra("media_id", mediaId)
+            if (autoAdvance != null) {
+                putExtra("auto_advance", autoAdvance)
+            }
+        }
+        sendBroadcast(intent)
+    }
+
+    private fun sendJsonRequest(
+        method: String,
+        urlString: String,
+        authToken: String,
+        body: JSONObject? = null
+    ): JSONObject? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 6000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/json")
+                if (authToken.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer " + authToken)
+                }
+                if (body != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    outputStream.use { out ->
+                        out.write(body.toString().toByteArray(Charsets.UTF_8))
+                    }
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code in 200..299 && text.isNotBlank()) JSONObject(text) else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun handleRemoteCommand(action: String) {
+        val current = stateJson ?: return
+        val deviceId = current.optString("deviceId", "")
+        val serverUrl = current.optString("serverUrl", "").trimEnd('/')
+        val authToken = current.optString("authToken", "")
+        if (deviceId.isBlank()) return
+
+        current.put("status", if (action == "play") "playing" else "paused")
+        if (action == "play") {
+            hasPlayed = true
+            consecutiveIdleCount = 0
+        }
+        persistState(current)
+        refreshNotification(current)
+        broadcastEvent(action, deviceId, current.optString("mediaId", ""))
+
+        if (serverUrl.isNotBlank()) {
+            executor.execute {
+                val payload = JSONObject()
+                    .put("deviceId", deviceId)
+                    .put("action", action)
+                sendJsonRequest("POST", serverUrl + "/api/cast/dlna/command", authToken, payload)
+            }
+        }
+    }
+
+    private fun handleSeek(positionSec: Int) {
+        val current = stateJson ?: return
+        val deviceId = current.optString("deviceId", "")
+        val serverUrl = current.optString("serverUrl", "").trimEnd('/')
+        val authToken = current.optString("authToken", "")
+        if (deviceId.isBlank()) return
+        current.put("positionSec", positionSec)
+        persistState(current)
+        refreshNotification(current)
+        if (serverUrl.isNotBlank()) {
+            executor.execute {
+                val payload = JSONObject()
+                    .put("deviceId", deviceId)
+                    .put("action", "seek")
+                    .put("positionSec", positionSec)
+                sendJsonRequest("POST", serverUrl + "/api/cast/dlna/command", authToken, payload)
+            }
+        }
+    }
+
+    private fun handleToggleContinuous() {
+        val current = stateJson ?: return
+        val deviceId = current.optString("deviceId", "")
+        val serverUrl = current.optString("serverUrl", "").trimEnd('/')
+        val authToken = current.optString("authToken", "")
+        if (deviceId.isBlank()) return
+        val nextValue = !current.optBoolean("autoAdvance", false)
+        current.put("autoAdvance", nextValue)
+        persistState(current)
+        refreshNotification(current)
+        broadcastEvent("toggle_continuous", deviceId, current.optString("mediaId", ""), nextValue)
+
+        if (serverUrl.isNotBlank()) {
+            executor.execute {
+                val payload = JSONObject().put("autoAdvance", nextValue)
+                sendJsonRequest(
+                    "PATCH",
+                    serverUrl + "/api/cast/dlna/active/" + deviceId,
+                    authToken,
+                    payload
+                )
+            }
+        }
+    }
+
+    private fun handleNextEpisode() {
+        val current = stateJson ?: return
+        val deviceId = current.optString("deviceId", "")
+        val serverUrl = current.optString("serverUrl", "").trimEnd('/')
+        val authToken = current.optString("authToken", "")
+        val expectedMediaId = current.optString("mediaId", "")
+        if (deviceId.isBlank() || serverUrl.isBlank() || isAdvancing) return
+
+        isAdvancing = true
+        broadcastEvent("next", deviceId, expectedMediaId)
+        executor.execute {
+            try {
+                val payload = JSONObject()
+                    .put("deviceId", deviceId)
+                    .put("expectedMediaId", expectedMediaId)
+                    .put("autoAdvance", current.optBoolean("autoAdvance", true))
+                val queueArr = current.optJSONArray("queueMediaIds")
+                if (queueArr != null && queueArr.length() > 0) {
+                    payload.put("queueMediaIds", queueArr)
+                }
+                val res = sendJsonRequest("POST", serverUrl + "/api/cast/dlna/advance", authToken, payload)
+                val nextSession = res?.optJSONObject("session")
+                if (nextSession != null) {
+                    val merged = JSONObject(current.toString())
+                    val newMediaId = nextSession.optString("mediaId", "")
+                    merged.put("mediaId", newMediaId)
+                    merged.put("title", nextSession.optString("title", merged.optString("title")))
+                    merged.put("subtitle", nextSession.optString("subtitle", ""))
+                    merged.put("coverUrl", nextSession.optString("coverUrl", ""))
+                    merged.put("status", nextSession.optString("status", "playing"))
+                    merged.put("positionSec", nextSession.optInt("positionSec", 0))
+                    merged.put("durationSec", nextSession.optInt("durationSec", 0))
+                    val nextQueue = nextSession.optJSONArray("queueMediaIds") ?: JSONArray()
+                    var hasNextAfter = false
+                    for (i in 0 until nextQueue.length()) {
+                        if (nextQueue.optString(i) == newMediaId && i + 1 < nextQueue.length()) {
+                            hasNextAfter = true
+                            break
+                        }
+                    }
+                    merged.put("hasNext", hasNextAfter)
+                    stateJson = merged
+                    hasPlayed = true
+                    maxObservedPosSec = 0
+                    consecutiveIdleCount = 0
+                    persistState(merged)
+                    mainHandler.post {
+                        if (!isStopping) {
+                            maybeLoadCoverAndRefresh(merged)
+                            refreshNotification(merged)
+                        }
+                    }
+                }
+            } finally {
+                isAdvancing = false
+            }
+        }
+    }
+
+    private fun handleStopCompletely() {
+        val current = stateJson
+        val deviceId = current?.optString("deviceId", "") ?: ""
+        val serverUrl = current?.optString("serverUrl", "")?.trimEnd('/') ?: ""
+        val authToken = current?.optString("authToken", "") ?: ""
+        if (deviceId.isNotBlank()) {
+            broadcastEvent("stop", deviceId, current?.optString("mediaId", "") ?: "")
+        }
+        if (deviceId.isNotBlank() && serverUrl.isNotBlank()) {
+            executor.execute {
+                val payload = JSONObject()
+                    .put("deviceId", deviceId)
+                    .put("action", "stop")
+                    .put("forceDisconnect", true)
+                sendJsonRequest("POST", serverUrl + "/api/cast/dlna/command", authToken, payload)
+                mainHandler.post { clearStateAndStopService() }
+            }
+        } else {
+            clearStateAndStopService()
+        }
+    }
+
+    private fun pollServerStatus(current: JSONObject) {
+        val deviceId = current.optString("deviceId", "")
+        val serverUrl = current.optString("serverUrl", "").trimEnd('/')
+        val authToken = current.optString("authToken", "")
+        if (deviceId.isBlank() || serverUrl.isBlank() || isAdvancing) return
+
+        executor.execute {
+            val res = sendJsonRequest(
+                "GET",
+                serverUrl + "/api/cast/dlna/status/" + deviceId,
+                authToken
+            ) ?: return@execute
+
+            val status = res.optString("status", "")
+            if (status == "transitioning" || status.isBlank()) return@execute
+            val pos = res.optInt("positionSec", -1)
+            val dur = res.optInt("durationSec", 0)
+            val active = stateJson ?: return@execute
+            if (active.optString("deviceId") != deviceId) return@execute
+
+            active.put("status", status)
+            if (pos >= 0) {
+                active.put("positionSec", pos)
+                if (pos > maxObservedPosSec) maxObservedPosSec = pos
+            }
+            if (dur > 0) active.put("durationSec", dur)
+
+            if (status == "playing") {
+                hasPlayed = true
+                consecutiveIdleCount = 0
+            } else if (status == "paused") {
+                consecutiveIdleCount = 0
+            } else if (
+                status == "idle" &&
+                active.optBoolean("autoAdvance", false) &&
+                active.optBoolean("hasNext", false) &&
+                hasPlayed
+            ) {
+                val minThreshold = minOf(20, maxOf(5, (active.optInt("durationSec", 60) * 0.15).toInt()))
+                if (maxObservedPosSec >= minThreshold) {
+                    consecutiveIdleCount += 1
+                    if (consecutiveIdleCount >= 2) {
+                        consecutiveIdleCount = 0
+                        handleNextEpisode()
+                        return@execute
+                    }
+                }
+            }
+            persistState(active)
+            mainHandler.post {
+                if (!isStopping) refreshNotification(active)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(backgroundPollRunnable)
+        try {
+            mediaSession?.isActive = false
+            mediaSession?.release()
+        } catch (_: Exception) {}
+        mediaSession = null
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+}
+`;
+}
+
 function buildPlayOnWebBundleUpdaterKotlin(packageName: string): string {
   return `package ${packageName}
 
@@ -5288,6 +6050,10 @@ zipStorePath=wrapper/dists
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
         android:allowBackup="false"
@@ -5309,6 +6075,11 @@ zipStorePath=wrapper/dists
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".DlnaForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"
+            android:stopWithTask="false" />
     </application>
 </manifest>
 `;
@@ -5325,6 +6096,7 @@ zipStorePath=wrapper/dists
 
       const mainActivityKt = `package org.playon.client
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PendingIntent
@@ -5423,6 +6195,7 @@ class MainActivity : Activity() {
     private var pendingUpdateUrl: String? = null
     private var pendingUpdateVersion: String = ""
     private var installReceiver: BroadcastReceiver? = null
+    private var dlnaEventReceiver: BroadcastReceiver? = null
     @Volatile
     private var nativePlayer: ExoPlayer? = null
     private var nativePlayerView: PlayerView? = null
@@ -5548,6 +6321,8 @@ class MainActivity : Activity() {
         setContentView(root)
         ensureLightStatusIcons()
         root.post { root.requestApplyInsets() }
+        registerDlnaEventReceiver()
+        handleDlnaOpenIntent(intent)
 
         webBundleUpdater = try {
             PlayOnWebBundleUpdater(this).apply { ensureInstalled() }
@@ -6116,10 +6891,75 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDlnaOpenIntent(intent)
+    }
+
+    private fun handleDlnaOpenIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("open_dlna", false) == true) {
+            mainHandler.postDelayed({
+                dispatchNativeDlnaAction("open", intent.getStringExtra("device_id") ?: "")
+            }, 400L)
+        }
+    }
+
+    private fun registerDlnaEventReceiver() {
+        if (dlnaEventReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val action = intent?.getStringExtra("action") ?: return
+                val deviceId = intent.getStringExtra("device_id") ?: ""
+                val mediaId = intent.getStringExtra("media_id") ?: ""
+                val autoAdvance = if (intent.hasExtra("auto_advance")) {
+                    intent.getBooleanExtra("auto_advance", false)
+                } else {
+                    null
+                }
+                dispatchNativeDlnaAction(action, deviceId, mediaId, autoAdvance)
+            }
+        }
+        dlnaEventReceiver = receiver
+        val filter = IntentFilter(DlnaForegroundService.BROADCAST_EVENT)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
+    }
+
+    private fun unregisterDlnaEventReceiver() {
+        dlnaEventReceiver?.let {
+            try { unregisterReceiver(it) } catch (_: Exception) {}
+        }
+        dlnaEventReceiver = null
+    }
+
+    private fun dispatchNativeDlnaAction(
+        action: String,
+        deviceId: String,
+        mediaId: String = "",
+        autoAdvance: Boolean? = null
+    ) {
+        if (!::webView.isInitialized) return
+        val safeAction = action.replace("'", "")
+        val safeDevice = deviceId.replace("'", "")
+        val safeMedia = mediaId.replace("'", "")
+        val autoPart = if (autoAdvance != null) ",autoAdvance:" + autoAdvance.toString() else ""
+        val js = "window.dispatchEvent(new CustomEvent('playon-native-dlna-action',{detail:{action:'" + safeAction + "',deviceId:'" + safeDevice + "',mediaId:'" + safeMedia + "'" + autoPart + "}}));"
+        runOnUiThread {
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
     override fun onDestroy() {
         stopNativeExoPlayer("destroy", false)
         cancelAutoRetry()
         unregisterInstallReceiver()
+        unregisterDlnaEventReceiver()
+        // Intentionally do NOT stop DlnaForegroundService here:
+        // DLNA stays connected to the TV until the user explicitly presses Stop.
         updateExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -6491,6 +7331,72 @@ class MainActivity : Activity() {
         fun setFullscreen(enabled: Boolean) {
             runOnUiThread {
                 applyBridgeFullscreen(enabled)
+            }
+        }
+
+        @JavascriptInterface
+        fun hasNotificationPermission(): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }
+
+        @JavascriptInterface
+        fun requestNotificationPermission(): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    runOnUiThread {
+                        try {
+                            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2042)
+                        } catch (_: Exception) {}
+                    }
+                    return false
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun updateDlnaNotification(jsonPayload: String): Boolean {
+            return try {
+                if (jsonPayload.isBlank()) return false
+                val intent = Intent(this@MainActivity, DlnaForegroundService::class.java).apply {
+                    action = DlnaForegroundService.ACTION_UPDATE
+                    putExtra(DlnaForegroundService.EXTRA_PAYLOAD, jsonPayload)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(intent)
+                } else {
+                    startService(intent)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun clearDlnaNotification(): Boolean {
+            return try {
+                val intent = Intent(this@MainActivity, DlnaForegroundService::class.java).apply {
+                    action = DlnaForegroundService.ACTION_CLEAR
+                }
+                startService(intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun getActiveDlnaState(): String {
+            return try {
+                getSharedPreferences(DlnaForegroundService.PREFS_NAME, MODE_PRIVATE)
+                    .getString(DlnaForegroundService.KEY_STATE, "") ?: ""
+            } catch (_: Exception) {
+                ""
             }
         }
     }
@@ -6900,6 +7806,10 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: launcherIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
           { name: `${root}/app/src/main/java/org/playon/client/MainActivity.kt`, content: mainActivityKt },
+          {
+            name: `${root}/app/src/main/java/org/playon/client/DlnaForegroundService.kt`,
+            content: buildDlnaForegroundServiceKotlin('org.playon.client'),
+          },
           {
             name: `${root}/app/src/main/java/org/playon/client/PlayOnWebBundleUpdater.kt`,
             content: buildPlayOnWebBundleUpdaterKotlin('org.playon.client'),

@@ -7,6 +7,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Repeat,
   Square,
   Tv,
   Volume2,
@@ -29,10 +30,14 @@ import {
 } from '../utils/format';
 import { getPlayOnServerOrigin, resolveAutoLocalServerUrl } from '../utils/clientVersion';
 import {
+  getDlnaAutoAdvancePref,
+  setDlnaAutoAdvancePref,
   setDlnaPlayerExpanded,
   startDlnaCastSession,
+  updateDlnaCastSession,
   useDlnaCastStore,
 } from '../utils/dlnaCastStore';
+import { buildContinuousEpisodeQueue } from '../utils/playerQueue';
 
 export interface DiscoveredDlnaDevice {
   id: string;
@@ -83,6 +88,9 @@ export function QuickCastModal({
 }: QuickCastModalProps) {
   const [playonScreens, setPlayonScreens] = useState<CastSessionState[]>([]);
   const [dlnaDevices, setDlnaDevices] = useState<DiscoveredDlnaDevice[]>([]);
+  const [dlnaAutoAdvance, setDlnaAutoAdvance] = useState<boolean>(() =>
+    getDlnaAutoAdvancePref(true)
+  );
   const [loadingScreens, setLoadingScreens] = useState(false);
   const [loadingDlna, setLoadingDlna] = useState(false);
   const [probingIp, setProbingIp] = useState(false);
@@ -92,6 +100,12 @@ export function QuickCastModal({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const { session: activeDlnaCast } = useDlnaCastStore();
+
+  useEffect(() => {
+    if (typeof activeDlnaCast?.autoAdvance === 'boolean') {
+      setDlnaAutoAdvance(activeDlnaCast.autoAdvance);
+    }
+  }, [activeDlnaCast?.autoAdvance]);
 
   const resolveStartPositionSec = useCallback(
     (media: MediaItem | null | undefined): number => {
@@ -246,16 +260,33 @@ export function QuickCastModal({
     );
     setBusyKey(`dlna:${device.id}`);
     try {
+      const epLabel = formatSeriesEpisodeLabel(activeMedia);
+      const rawCover = activeMedia.posterUrl || activeMedia.backdropUrl || '';
+      const coverUrl = rawCover ? getFastCoverUrl(rawCover, 'thumb') : '';
+      const subtitle = activeMedia.seriesName
+        ? epLabel
+          ? `${activeMedia.seriesName} · ${epLabel} · ${activeMedia.title}`
+          : `${activeMedia.seriesName} · ${activeMedia.title}`
+        : activeMedia.durationSec > 0
+          ? formatDuration(activeMedia.durationSec)
+          : undefined;
+      const queueMediaIds = buildContinuousEpisodeQueue(activeMedia, catalog).map((item) => item.id);
+      const autoAdvance = dlnaAutoAdvance;
       const response = await fetch('/api/cast/dlna/play', {
         method: 'POST',
         headers: authHeaders(true),
         credentials: 'include',
         body: JSON.stringify({
           deviceId: device.id,
+          deviceName: device.name,
           mediaId: activeMedia.id,
           ...(autoServerUrl ? { serverUrl: autoServerUrl } : {}),
           positionSec: startPositionSec,
           status: 'playing',
+          subtitle,
+          coverUrl: coverUrl || undefined,
+          autoAdvance,
+          queueMediaIds,
         }),
       });
       const data = (await response.json().catch(() => ({}))) as {
@@ -266,9 +297,6 @@ export function QuickCastModal({
       if (!response.ok) {
         throw new Error(data.error || 'Le téléviseur n’a pas démarré la lecture.');
       }
-      const epLabel = formatSeriesEpisodeLabel(activeMedia);
-      const rawCover = activeMedia.posterUrl || activeMedia.backdropUrl || '';
-      const coverUrl = rawCover ? getFastCoverUrl(rawCover, 'thumb') : '';
       const nextNotice =
         startPositionSec > 0 && data.seekApplied === false
           ? `Utilisez la barre de lecture ci-dessus pour avancer à ${formatPlayerTime(startPositionSec)}.`
@@ -279,17 +307,13 @@ export function QuickCastModal({
         protocol: device.protocol || 'dlna',
         mediaId: activeMedia.id,
         title: activeMedia.seriesName ? activeMedia.seriesName : activeMedia.title,
-        subtitle: activeMedia.seriesName
-          ? epLabel
-            ? `${epLabel} · ${activeMedia.title}`
-            : activeMedia.title
-          : activeMedia.durationSec > 0
-            ? formatDuration(activeMedia.durationSec)
-            : undefined,
+        subtitle,
         coverUrl: coverUrl || undefined,
         status: 'playing',
         positionSec: typeof data.positionSec === 'number' ? data.positionSec : startPositionSec,
         durationSec: activeMedia.durationSec || 0,
+        autoAdvance,
+        queueMediaIds,
         notice: nextNotice,
         media: activeMedia,
       });
@@ -603,13 +627,45 @@ export function QuickCastModal({
 
           {/* Section 1: DLNA / LG webOS Network TVs */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
                 Téléviseurs disponibles (DLNA · LG webOS · Wi-Fi)
               </p>
-              {loadingDlna && (
-                <span className="text-[11px] text-[#9AA3B2]">Scan réseau…</span>
-              )}
+              <div className="flex items-center gap-2">
+                {loadingDlna && (
+                  <span className="text-[11px] text-[#9AA3B2]">Scan réseau…</span>
+                )}
+                <button
+                  type="button"
+                  aria-pressed={dlnaAutoAdvance}
+                  onClick={() => {
+                    const nextVal = !dlnaAutoAdvance;
+                    setDlnaAutoAdvance(nextVal);
+                    setDlnaAutoAdvancePref(nextVal);
+                    if (activeDlnaCast) {
+                      const activeDeviceId = activeDlnaCast.deviceId;
+                      updateDlnaCastSession((prev) => ({
+                        ...prev,
+                        autoAdvance: nextVal,
+                      }));
+                      void fetch(`/api/cast/dlna/active/${encodeURIComponent(activeDeviceId)}`, {
+                        method: 'PATCH',
+                        headers: authHeaders(true),
+                        credentials: 'include',
+                        body: JSON.stringify({ autoAdvance: nextVal }),
+                      }).catch(() => {});
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 min-h-[30px] rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                    dlnaAutoAdvance
+                      ? 'bg-[#FB923C]/18 border-[#FB923C]/55 text-[#FDBA74]'
+                      : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
+                  }`}
+                >
+                  <Repeat className="w-3 h-3 shrink-0" />
+                  <span>{dlnaAutoAdvance ? 'En continu : Actif' : 'En continu'}</span>
+                </button>
+              </div>
             </div>
 
             {dlnaDevices.length > 0 ? (

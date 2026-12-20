@@ -6,17 +6,21 @@ import {
   Film,
   FolderOpen,
   Play,
+  Repeat,
   Search,
   Tv,
   Users,
   X,
 } from 'lucide-react';
 import {
+  getDlnaAutoAdvancePref,
+  setDlnaAutoAdvancePref,
   setDlnaPlayerExpanded,
   startDlnaCastSession,
   updateDlnaCastSession,
   useDlnaCastStore,
 } from '../utils/dlnaCastStore';
+import { buildContinuousEpisodeQueue } from '../utils/playerQueue';
 import type {
   CastSessionState,
   MediaItem,
@@ -98,6 +102,9 @@ export function CastView({
 }: CastViewProps) {
   const [chromecastMsg, setChromecastMsg] = useState('');
   const [dlnaDevices, setDlnaDevices] = useState<DlnaDevice[]>([]);
+  const [dlnaAutoAdvance, setDlnaAutoAdvance] = useState<boolean>(() =>
+    getDlnaAutoAdvancePref(true)
+  );
   const [selectedDlnaId, setSelectedDlnaId] = useState('');
   const [dlnaMediaSearch, setDlnaMediaSearch] = useState('');
   const [dlnaEntryKey, setDlnaEntryKey] = useState('');
@@ -110,6 +117,12 @@ export function CastView({
   const [dlnaError, setDlnaError] = useState('');
   const [dlnaMessage, setDlnaMessage] = useState('');
   const { session: activeDlnaCast } = useDlnaCastStore();
+
+  useEffect(() => {
+    if (typeof activeDlnaCast?.autoAdvance === 'boolean') {
+      setDlnaAutoAdvance(activeDlnaCast.autoAdvance);
+    }
+  }, [activeDlnaCast?.autoAdvance]);
   const [partyCastTarget, setPartyCastTarget] = useState<PartyCastTarget | null>(null);
   const previousPartyMediaIdRef = useRef<string | null>(null);
   const lastPartyCastStateRef = useRef<{
@@ -546,15 +559,31 @@ export function CastView({
       const startPositionSec = party
         ? Math.max(0, party.positionSec || 0)
         : getResumePositionSec(media);
+      const epLabel = formatSeriesEpisodeLabel(media);
+      const coverUrl = getPartyItemCoverUrl(media);
+      const subtitle = media.seriesName
+        ? epLabel
+          ? `${media.seriesName} · ${epLabel} · ${media.title}`
+          : `${media.seriesName} · ${media.title}`
+        : media.durationSec > 0
+          ? formatDuration(media.durationSec)
+          : undefined;
+      const queueMediaIds = buildContinuousEpisodeQueue(media, catalog).map((item) => item.id);
+      const autoAdvance = party ? false : dlnaAutoAdvance;
       const response = await fetch('/api/cast/dlna/play', {
         method: 'POST',
         headers: authHeaders(true),
         body: JSON.stringify({
           deviceId,
+          deviceName: targetDevice?.name || 'Téléviseur DLNA',
           mediaId: media.id,
           ...(serverUrl ? { serverUrl } : {}),
           positionSec: startPositionSec,
           status: party?.status || 'playing',
+          subtitle,
+          coverUrl: coverUrl || undefined,
+          autoAdvance,
+          queueMediaIds,
         }),
       });
       const data = (await response.json().catch(() => ({}))) as {
@@ -564,8 +593,6 @@ export function CastView({
       };
       if (!response.ok) throw new Error(data.error || 'Le téléviseur n’a pas lancé la lecture.');
 
-      const epLabel = formatSeriesEpisodeLabel(media);
-      const coverUrl = getPartyItemCoverUrl(media);
       const notice = party
         ? `Lecture du salon « ${party.roomName} » envoyée à ${targetDevice?.name || 'votre téléviseur'}.`
         : startPositionSec > 0 && data.seekApplied === false
@@ -578,17 +605,13 @@ export function CastView({
         protocol: targetDevice?.protocol || 'dlna',
         mediaId: media.id,
         title: media.seriesName ? media.seriesName : media.title,
-        subtitle: media.seriesName
-          ? epLabel
-            ? `${epLabel} · ${media.title}`
-            : media.title
-          : media.durationSec > 0
-            ? formatDuration(media.durationSec)
-            : undefined,
+        subtitle,
         coverUrl: coverUrl || undefined,
         status: party?.status || 'playing',
         positionSec: typeof data.positionSec === 'number' ? data.positionSec : startPositionSec,
         durationSec: media.durationSec || 0,
+        autoAdvance,
+        queueMediaIds,
         notice,
         media,
       });
@@ -613,7 +636,7 @@ export function CastView({
       }
       setDlnaError('');
     },
-    [authHeaders, autoLocalServerUrl, dlnaDevices, getResumePositionSec, network?.lanUrls, watchParty]
+    [authHeaders, autoLocalServerUrl, catalog, dlnaAutoAdvance, dlnaDevices, getResumePositionSec, network?.lanUrls, watchParty]
   );
 
   useEffect(() => {
@@ -1142,6 +1165,36 @@ export function CastView({
               >
                 <Search className={`w-4 h-4 text-[#FB923C] ${dlnaLoading ? 'animate-pulse' : ''}`} />
                 <span>{dlnaLoading ? 'Recherche sur le réseau…' : 'Rechercher des téléviseurs'}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={dlnaAutoAdvance}
+                onClick={() => {
+                  const nextVal = !dlnaAutoAdvance;
+                  setDlnaAutoAdvance(nextVal);
+                  setDlnaAutoAdvancePref(nextVal);
+                  if (activeDlnaCast) {
+                    const activeDeviceId = activeDlnaCast.deviceId;
+                    updateDlnaCastSession((prev) => ({
+                      ...prev,
+                      autoAdvance: nextVal,
+                    }));
+                    void fetch(`/api/cast/dlna/active/${encodeURIComponent(activeDeviceId)}`, {
+                      method: 'PATCH',
+                      headers: authHeaders(true),
+                      credentials: 'include',
+                      body: JSON.stringify({ autoAdvance: nextVal }),
+                    }).catch(() => {});
+                  }
+                }}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
+                  dlnaAutoAdvance
+                    ? 'bg-[#FB923C]/18 border-[#FB923C]/55 text-[#FDBA74]'
+                    : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
+                }`}
+              >
+                <Repeat className="w-4 h-4 shrink-0" />
+                <span>{dlnaAutoAdvance ? 'En continu : Actif' : 'En continu'}</span>
               </button>
               <form onSubmit={probeTvByIp} className="flex flex-1 min-w-[240px] items-center gap-2">
                 <input

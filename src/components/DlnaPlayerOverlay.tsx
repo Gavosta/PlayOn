@@ -1,27 +1,56 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   ChevronDown,
   ChevronUp,
+  ListVideo,
+  Minimize2,
   Pause,
   Play,
+  Repeat,
+  SkipBack,
+  SkipForward,
   Square,
   Tv,
+  X,
 } from 'lucide-react';
 import { CastSeekBar } from './CastSeekBar';
 import type { MediaItem, WatchProgressEntry } from '../types/media';
 import {
   formatPlayerTime,
+  formatSeriesEpisodeLabel,
   getClientDeviceMeta,
   getClientTabSyncId,
+  getFastCoverUrl,
   isDlnaPlaybackAtCredits,
   saveWatchProgress,
 } from '../utils/format';
 import {
   clearDlnaCastSession,
+  hydrateDlnaCastSessionFromServer,
+  setDlnaAutoAdvancePref,
+  setDlnaNotifMode,
   setDlnaPlayerExpanded,
   updateDlnaCastSession,
   useDlnaCastStore,
+  type ActiveDlnaCastSession,
 } from '../utils/dlnaCastStore';
+import { buildContinuousEpisodeQueue } from '../utils/playerQueue';
+import { getPlayOnServerOrigin } from '../utils/clientVersion';
+
+interface PlayOnNativeDlnaBridge {
+  updateDlnaNotification?: (jsonPayload: string) => boolean;
+  clearDlnaNotification?: () => boolean;
+  getActiveDlnaState?: () => string;
+  hasNotificationPermission?: () => boolean;
+  requestNotificationPermission?: () => boolean;
+}
+
+function getNativeDlnaBridge(): PlayOnNativeDlnaBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as Window & { PlayOnNative?: PlayOnNativeDlnaBridge }).PlayOnNative;
+  return bridge && typeof bridge.updateDlnaNotification === 'function' ? bridge : null;
+}
 
 interface DlnaPlayerOverlayProps {
   authToken?: string | null;
@@ -32,6 +61,34 @@ interface DlnaPlayerOverlayProps {
   onProgressUpdated?: (entry: WatchProgressEntry, syncUi?: boolean) => void;
 }
 
+function buildEpisodeSubtitle(item: MediaItem): string | undefined {
+  const epLabel = formatSeriesEpisodeLabel(item);
+  if (item.seriesName) {
+    return epLabel ? `${item.seriesName} · ${epLabel} · ${item.title}` : `${item.seriesName} · ${item.title}`;
+  }
+  return item.durationSec > 0 ? formatPlayerTime(item.durationSec) : undefined;
+}
+
+function buildItemCover(item: MediaItem | undefined | null, fallback?: string): string | undefined {
+  const raw = item?.posterUrl || item?.backdropUrl || fallback || '';
+  if (!raw) return undefined;
+  return getFastCoverUrl(raw, 'thumb');
+}
+
+function postSwDlnaNotification(
+  type: 'DLNA_NOTIFICATION_UPDATE' | 'DLNA_NOTIFICATION_CLEAR',
+  payload?: Record<string, unknown>
+): void {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  void navigator.serviceWorker.ready
+    .then((registration) => {
+      const target =
+        registration.active || registration.waiting || navigator.serviceWorker.controller;
+      target?.postMessage(payload ? { type, payload } : { type });
+    })
+    .catch(() => {});
+}
+
 export function DlnaPlayerOverlay({
   authToken = null,
   catalog = [],
@@ -40,13 +97,31 @@ export function DlnaPlayerOverlay({
   disableHistory = false,
   onProgressUpdated,
 }: DlnaPlayerOverlayProps) {
-  const { session, expanded } = useDlnaCastStore();
+  const { session, expanded, notifMode } = useDlnaCastStore();
   const [commandBusy, setCommandBusy] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [forceStopVisible, setForceStopVisible] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
+    () => {
+      const nativeBridge = getNativeDlnaBridge();
+      if (nativeBridge && typeof nativeBridge.hasNotificationPermission === 'function') {
+        try {
+          return nativeBridge.hasNotificationPermission() ? 'granted' : 'default';
+        } catch {
+          return 'default';
+        }
+      }
+      if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+      return Notification.permission;
+    }
+  );
 
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
+  const authTokenRef = useRef(authToken);
+  authTokenRef.current = authToken;
   const onProgressUpdatedRef = useRef(onProgressUpdated);
   onProgressUpdatedRef.current = onProgressUpdated;
 
@@ -54,6 +129,21 @@ export function DlnaPlayerOverlay({
   const lastSavedKeyRef = useRef('');
   const lastSavedAtRef = useRef(0);
   const lastSavedPosRef = useRef(-1);
+  const playbackTrackerRef = useRef<{
+    sessionKey: string;
+    hasPlayed: boolean;
+    maxPosSec: number;
+    idleCount: number;
+    advancing: boolean;
+    startedAt: number;
+  }>({
+    sessionKey: '',
+    hasPlayed: false,
+    maxPosSec: 0,
+    idleCount: 0,
+    advancing: false,
+    startedAt: 0,
+  });
 
   const authHeaders = useCallback(
     (json = false): Record<string, string> => ({
@@ -62,6 +152,118 @@ export function DlnaPlayerOverlay({
     }),
     [authToken]
   );
+
+  const currentMedia = useMemo(() => {
+    if (!session) return null;
+    const found = catalog.find((item) => item.id === session.mediaId);
+    if (found) return found;
+    return session.media && session.media.id === session.mediaId
+      ? (session.media as MediaItem)
+      : null;
+  }, [catalog, session]);
+
+  const queueItems = useMemo(() => {
+    if (!session) return [];
+    const byId = new Map(catalog.map((item) => [item.id, item]));
+    if (Array.isArray(session.queueMediaIds) && session.queueMediaIds.length > 0) {
+      const resolved = session.queueMediaIds
+        .map((id) => byId.get(id))
+        .filter((item): item is MediaItem => Boolean(item && item.mediaKind === 'video'));
+      if (resolved.length > 0) {
+        if (currentMedia && !resolved.some((item) => item.id === currentMedia.id)) {
+          return [currentMedia, ...resolved];
+        }
+        return resolved;
+      }
+    }
+    if (currentMedia) {
+      return buildContinuousEpisodeQueue(currentMedia, catalog);
+    }
+    return [];
+  }, [catalog, currentMedia, session]);
+
+  const currentQueueIndex = useMemo(() => {
+    if (!session) return -1;
+    return queueItems.findIndex((item) => item.id === session.mediaId);
+  }, [queueItems, session]);
+
+  const previousQueueItem =
+    currentQueueIndex > 0 ? queueItems[currentQueueIndex - 1] || null : null;
+  const nextQueueItem =
+    currentQueueIndex >= 0 && currentQueueIndex + 1 < queueItems.length
+      ? queueItems[currentQueueIndex + 1] || null
+      : null;
+
+  const autoAdvanceEnabled = Boolean(session?.autoAdvance);
+
+  const nextQueueItemRef = useRef(nextQueueItem);
+  nextQueueItemRef.current = nextQueueItem;
+  const previousQueueItemRef = useRef(previousQueueItem);
+  previousQueueItemRef.current = previousQueueItem;
+
+  // Hydrate active DLNA session from native Android service & server on mount / reconnect
+  useEffect(() => {
+    const nativeBridge = getNativeDlnaBridge();
+    if (nativeBridge && typeof nativeBridge.getActiveDlnaState === 'function') {
+      try {
+        const rawNative = nativeBridge.getActiveDlnaState();
+        if (rawNative) {
+          const parsedNative = JSON.parse(rawNative) as ActiveDlnaCastSession;
+          if (parsedNative && parsedNative.deviceId && parsedNative.mediaId) {
+            hydrateDlnaCastSessionFromServer({
+              ...parsedNative,
+              protocol: parsedNative.protocol === 'lg-webos' ? 'lg-webos' : 'dlna',
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed persisted native state
+      }
+    }
+
+    let active = true;
+    const syncActiveFromServer = async () => {
+      try {
+        const res = await fetch('/api/cast/dlna/active', {
+          headers: authHeaders(),
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as { sessions?: ActiveDlnaCastSession[] };
+        const serverSession = data.sessions?.[0];
+        if (serverSession && serverSession.deviceId && serverSession.mediaId) {
+          hydrateDlnaCastSessionFromServer(serverSession);
+        }
+      } catch {
+        // Ignore transient errors; localStorage / native service copy remains active
+      }
+    };
+    void syncActiveFromServer();
+
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('dlna') === '1' && sessionRef.current) {
+        setDlnaNotifMode('card');
+      }
+    }
+    return () => {
+      active = false;
+    };
+  }, [authHeaders]);
+
+  // Warn user if they try to close the app/tab accidentally while connected to the TV
+  useEffect(() => {
+    if (!session) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue =
+        'Une lecture DLNA est active sur votre téléviseur. Appuyez sur Arrêter pour fermer complètement.';
+      return event.returnValue;
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [session?.deviceId]);
 
   const syncDlnaProgress = useCallback(
     (
@@ -140,13 +342,301 @@ export function DlnaPlayerOverlay({
     [accountId, activeProfileId, authHeaders, disableHistory]
   );
 
-  // Single global polling loop for the active DLNA session (never collides with CastView/QuickCastModal)
+  const playTargetMedia = useCallback(
+    async (targetMedia: MediaItem, options?: { autoTriggered?: boolean }) => {
+      const current = sessionRef.current;
+      if (!current) return;
+      const tracker = playbackTrackerRef.current;
+      if (tracker.advancing) return;
+      tracker.advancing = true;
+      setCommandBusy(true);
+      setForceStopVisible(false);
+      updateDlnaCastSession((prev) => ({
+        ...prev,
+        error: undefined,
+        notice: options?.autoTriggered
+          ? `Lancement automatique : ${targetMedia.title}…`
+          : `Lancement de ${targetMedia.title}…`,
+      }));
+
+      try {
+        const nextQueueIds =
+          queueItems.length > 0 && queueItems.some((item) => item.id === targetMedia.id)
+            ? queueItems.map((item) => item.id)
+            : buildContinuousEpisodeQueue(targetMedia, catalogRef.current).map((item) => item.id);
+
+        const response = await fetch('/api/cast/dlna/advance', {
+          method: 'POST',
+          headers: authHeaders(true),
+          credentials: 'include',
+          body: JSON.stringify({
+            deviceId: current.deviceId,
+            ...(options?.autoTriggered ? { expectedMediaId: current.mediaId } : {}),
+            targetMediaId: targetMedia.id,
+            positionSec: 0,
+            autoAdvance: Boolean(current.autoAdvance),
+            queueMediaIds: nextQueueIds,
+          }),
+        });
+        const data = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          alreadyAdvanced?: boolean;
+          session?: ActiveDlnaCastSession;
+          positionSec?: number;
+        };
+        if (!response.ok) {
+          throw new Error(data.error || 'Impossible de lancer l’épisode sur le téléviseur.');
+        }
+
+        const resolvedMedia =
+          catalogRef.current.find((m) => m.id === (data.session?.mediaId || targetMedia.id)) ||
+          targetMedia;
+        const nextCover = buildItemCover(resolvedMedia, data.session?.coverUrl);
+        const nextSubtitle = buildEpisodeSubtitle(resolvedMedia) || data.session?.subtitle;
+        const nextTitle = resolvedMedia.seriesName ? resolvedMedia.seriesName : resolvedMedia.title;
+        const nextKey = `${current.deviceId}:${resolvedMedia.id}`;
+        playbackTrackerRef.current = {
+          sessionKey: nextKey,
+          hasPlayed: true,
+          maxPosSec: 0,
+          idleCount: 0,
+          advancing: false,
+          startedAt: Date.now(),
+        };
+        markedWatchedKeyRef.current = '';
+
+        updateDlnaCastSession((prev) => ({
+          ...prev,
+          mediaId: resolvedMedia.id,
+          title: nextTitle,
+          subtitle: nextSubtitle,
+          coverUrl: nextCover,
+          status: 'playing',
+          positionSec: typeof data.positionSec === 'number' ? data.positionSec : 0,
+          durationSec: resolvedMedia.durationSec || data.session?.durationSec || 0,
+          queueMediaIds: nextQueueIds,
+          media: resolvedMedia,
+          error: undefined,
+          notice: options?.autoTriggered
+            ? `Épisode suivant lancé : ${resolvedMedia.title}`
+            : undefined,
+          updatedAt: Date.now(),
+        }));
+      } catch (err) {
+        updateDlnaCastSession((prev) => ({
+          ...prev,
+          error:
+            err instanceof Error && err.message
+              ? err.message
+              : 'Impossible de lancer l’épisode suivant.',
+          notice: undefined,
+        }));
+      } finally {
+        playbackTrackerRef.current.advancing = false;
+        setCommandBusy(false);
+      }
+    },
+    [authHeaders, queueItems]
+  );
+
+  const toggleAutoAdvance = useCallback(() => {
+    const current = sessionRef.current;
+    if (!current) return;
+    const nextValue = !current.autoAdvance;
+    setDlnaAutoAdvancePref(nextValue);
+    const nextQueueIds =
+      queueItems.length > 0 ? queueItems.map((item) => item.id) : current.queueMediaIds || [];
+    updateDlnaCastSession((prev) => ({
+      ...prev,
+      autoAdvance: nextValue,
+      queueMediaIds: nextQueueIds,
+      notice: nextValue
+        ? 'Écoute continue activée — les épisodes s’enchaîneront automatiquement.'
+        : 'Écoute continue désactivée.',
+    }));
+    void fetch(`/api/cast/dlna/active/${encodeURIComponent(current.deviceId)}`, {
+      method: 'PATCH',
+      headers: authHeaders(true),
+      credentials: 'include',
+      body: JSON.stringify({
+        autoAdvance: nextValue,
+        queueMediaIds: nextQueueIds,
+      }),
+    }).catch(() => {});
+  }, [authHeaders, queueItems]);
+
+  const removeQueueItem = useCallback(
+    (mediaIdToRemove: string) => {
+      const current = sessionRef.current;
+      if (!current || mediaIdToRemove === current.mediaId) return;
+      const nextQueueIds = queueItems
+        .map((item) => item.id)
+        .filter((id) => id !== mediaIdToRemove);
+      updateDlnaCastSession((prev) => ({
+        ...prev,
+        queueMediaIds: nextQueueIds,
+      }));
+      void fetch(`/api/cast/dlna/active/${encodeURIComponent(current.deviceId)}`, {
+        method: 'PATCH',
+        headers: authHeaders(true),
+        credentials: 'include',
+        body: JSON.stringify({ queueMediaIds: nextQueueIds }),
+      }).catch(() => {});
+    },
+    [authHeaders, queueItems]
+  );
+
+  const resetSeriesQueue = useCallback(() => {
+    const current = sessionRef.current;
+    if (!current || !currentMedia) return;
+    const rebuilt = buildContinuousEpisodeQueue(currentMedia, catalogRef.current).map(
+      (item) => item.id
+    );
+    updateDlnaCastSession((prev) => ({
+      ...prev,
+      queueMediaIds: rebuilt,
+      notice: 'File d’attente réinitialisée avec tous les épisodes.',
+    }));
+    void fetch(`/api/cast/dlna/active/${encodeURIComponent(current.deviceId)}`, {
+      method: 'PATCH',
+      headers: authHeaders(true),
+      credentials: 'include',
+      body: JSON.stringify({ queueMediaIds: rebuilt }),
+    }).catch(() => {});
+  }, [authHeaders, currentMedia]);
+
+  const sendCommand = useCallback(
+    async (
+      action: 'play' | 'pause' | 'stop' | 'seek',
+      positionSec?: number,
+      forceDisconnect = false
+    ) => {
+      const current = sessionRef.current;
+      if (!current) return;
+      setCommandBusy(true);
+      updateDlnaCastSession((prev) => ({ ...prev, error: undefined }));
+      try {
+        const response = await fetch('/api/cast/dlna/command', {
+          method: 'POST',
+          headers: authHeaders(true),
+          credentials: 'include',
+          body: JSON.stringify({
+            deviceId: current.deviceId,
+            action,
+            ...(forceDisconnect ? { forceDisconnect: true } : {}),
+            ...(typeof positionSec === 'number'
+              ? { positionSec: Math.max(0, positionSec) }
+              : {}),
+          }),
+        });
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        if (!response.ok) {
+          throw new Error(data.error || 'La commande envoyée au téléviseur a échoué.');
+        }
+
+        const effectivePos =
+          typeof positionSec === 'number' ? Math.max(0, positionSec) : current.positionSec;
+        const mediaItem =
+          catalogRef.current.find((m) => m.id === current.mediaId) || current.media;
+        const effectiveDur = current.durationSec || mediaItem?.durationSec || 0;
+        const sessionKey = `${current.deviceId}:${current.mediaId}`;
+        const reachedDlnaCredits = isDlnaPlaybackAtCredits(
+          effectivePos,
+          effectiveDur,
+          mediaItem
+        );
+
+        if (action === 'stop') {
+          if (current.protocol !== 'lg-webos' && effectivePos >= 2 && effectiveDur > 0) {
+            const markWatched =
+              reachedDlnaCredits && markedWatchedKeyRef.current !== sessionKey;
+            if (markWatched) markedWatchedKeyRef.current = sessionKey;
+            syncDlnaProgress(
+              effectivePos,
+              effectiveDur,
+              true,
+              markWatched ? true : undefined
+            );
+          }
+          setForceStopVisible(false);
+          setQueueOpen(false);
+          postSwDlnaNotification('DLNA_NOTIFICATION_CLEAR');
+          getNativeDlnaBridge()?.clearDlnaNotification?.();
+          clearDlnaCastSession();
+          return;
+        }
+        setForceStopVisible(false);
+        if (
+          current.protocol !== 'lg-webos' &&
+          (action === 'pause' || action === 'seek') &&
+          effectivePos >= 2 &&
+          effectiveDur > 0
+        ) {
+          const markWatched =
+            reachedDlnaCredits && markedWatchedKeyRef.current !== sessionKey;
+          if (markWatched) markedWatchedKeyRef.current = sessionKey;
+          syncDlnaProgress(
+            effectivePos,
+            effectiveDur,
+            true,
+            markWatched ? true : undefined
+          );
+        }
+        if (action === 'pause' || action === 'play') {
+          playbackTrackerRef.current.idleCount = 0;
+          if (action === 'play') playbackTrackerRef.current.hasPlayed = true;
+        }
+        updateDlnaCastSession((prev) => ({
+          ...prev,
+          status:
+            action === 'pause'
+              ? 'paused'
+              : action === 'play'
+                ? 'playing'
+                : prev.status,
+          positionSec: effectivePos,
+          notice:
+            reachedDlnaCredits && current.protocol !== 'lg-webos'
+              ? 'Marqué comme vu'
+              : undefined,
+        }));
+      } catch (err) {
+        if (action === 'stop') {
+          setForceStopVisible(true);
+        }
+        updateDlnaCastSession((prev) => ({
+          ...prev,
+          error:
+            err instanceof Error && err.message
+              ? err.message
+              : 'La commande envoyée au téléviseur a échoué.',
+        }));
+      } finally {
+        setCommandBusy(false);
+      }
+    },
+    [authHeaders, syncDlnaProgress]
+  );
+
+  // Single global polling loop for the active DLNA session + continuous auto-advance
   useEffect(() => {
     if (!session || session.protocol === 'lg-webos') return;
     let active = true;
     const deviceId = session.deviceId;
     const mediaId = session.mediaId;
     const sessionKey = `${deviceId}:${mediaId}`;
+
+    if (playbackTrackerRef.current.sessionKey !== sessionKey) {
+      playbackTrackerRef.current = {
+        sessionKey,
+        hasPlayed: session.status === 'playing',
+        maxPosSec: session.positionSec || 0,
+        idleCount: 0,
+        advancing: false,
+        startedAt: Date.now(),
+      };
+    }
+
     const poll = async () => {
       try {
         const res = await fetch(
@@ -162,8 +652,42 @@ export function DlnaPlayerOverlay({
           status?: 'playing' | 'paused' | 'idle' | 'transitioning';
           positionSec?: number;
           durationSec?: number;
+          mediaId?: string;
+          autoAdvance?: boolean;
+          queueMediaIds?: string[];
         };
         if (!active) return;
+
+        // Server background watcher advanced to a new episode while client was suspended
+        if (data.mediaId && data.mediaId !== mediaId) {
+          const nextMedia = catalogRef.current.find((item) => item.id === data.mediaId);
+          if (nextMedia) {
+            updateDlnaCastSession((prev) => ({
+              ...prev,
+              mediaId: nextMedia.id,
+              title: nextMedia.seriesName ? nextMedia.seriesName : nextMedia.title,
+              subtitle: buildEpisodeSubtitle(nextMedia),
+              coverUrl: buildItemCover(nextMedia, prev.coverUrl),
+              status: data.status && data.status !== 'transitioning' ? data.status : 'playing',
+              positionSec:
+                typeof data.positionSec === 'number' && data.positionSec >= 0
+                  ? data.positionSec
+                  : 0,
+              durationSec:
+                typeof data.durationSec === 'number' && data.durationSec > 0
+                  ? data.durationSec
+                  : nextMedia.durationSec || 0,
+              autoAdvance:
+                typeof data.autoAdvance === 'boolean' ? data.autoAdvance : prev.autoAdvance,
+              queueMediaIds: Array.isArray(data.queueMediaIds)
+                ? data.queueMediaIds
+                : prev.queueMediaIds,
+              media: nextMedia,
+              notice: `Épisode suivant en cours : ${nextMedia.title}`,
+            }));
+          }
+          return;
+        }
 
         const latest = sessionRef.current;
         if (!latest || latest.deviceId !== deviceId || latest.mediaId !== mediaId) return;
@@ -182,6 +706,17 @@ export function DlnaPlayerOverlay({
             : latest.durationSec > 0
               ? latest.durationSec
               : mediaItem?.durationSec || 0;
+
+        const tracker = playbackTrackerRef.current;
+        if (nextStatus === 'playing') {
+          tracker.hasPlayed = true;
+          tracker.idleCount = 0;
+        } else if (nextStatus === 'paused') {
+          tracker.idleCount = 0;
+        }
+        if (nextPos > tracker.maxPosSec) {
+          tracker.maxPosSec = nextPos;
+        }
 
         const reachedDlnaCredits = isDlnaPlaybackAtCredits(nextPos, nextDur, mediaItem);
         const shouldMarkWatched =
@@ -204,8 +739,31 @@ export function DlnaPlayerOverlay({
         } else if (nextStatus === 'playing' || nextStatus === 'paused') {
           syncDlnaProgress(nextPos, nextDur, nextStatus === 'paused');
         }
+
+        // Continuous auto-advance to the next queued episode when TV finishes playback
+        if (
+          latest.autoAdvance &&
+          nextStatus === 'idle' &&
+          tracker.hasPlayed &&
+          !tracker.advancing &&
+          Date.now() - tracker.startedAt > 10_000 &&
+          nextQueueItemRef.current
+        ) {
+          const minPlayedThreshold = Math.min(20, Math.max(5, (nextDur || 60) * 0.15));
+          if (tracker.maxPosSec >= minPlayedThreshold) {
+            tracker.idleCount += 1;
+            if (tracker.idleCount >= 2) {
+              tracker.idleCount = 0;
+              if (markedWatchedKeyRef.current !== sessionKey && nextDur > 0) {
+                markedWatchedKeyRef.current = sessionKey;
+                syncDlnaProgress(nextDur, nextDur, true, true);
+              }
+              void playTargetMedia(nextQueueItemRef.current, { autoTriggered: true });
+            }
+          }
+        }
       } catch {
-        // Ignore transient polling error; explicit user actions surface real errors
+        // Never disconnect the TV on a transient polling glitch
       }
     };
     void poll();
@@ -214,9 +772,254 @@ export function DlnaPlayerOverlay({
       active = false;
       window.clearInterval(timer);
     };
-  }, [authHeaders, session?.deviceId, session?.mediaId, session?.protocol, syncDlnaProgress]);
+  }, [
+    authHeaders,
+    playTargetMedia,
+    session?.deviceId,
+    session?.mediaId,
+    session?.protocol,
+    syncDlnaProgress,
+  ]);
 
-  // Escape minimizes the popup instead of stopping playback on the TV
+  // Listen for Service Worker & Android native notification action buttons
+  useEffect(() => {
+    const handleIncomingAction = (payload: {
+      action?: string;
+      deviceId?: string;
+      autoAdvance?: boolean;
+    }) => {
+      const current = sessionRef.current;
+      if (!current || (payload.deviceId && payload.deviceId !== current.deviceId)) return;
+      if (payload.action === 'stop') {
+        void sendCommand('stop', undefined, true);
+      } else if (payload.action === 'play' || payload.action === 'pause') {
+        void sendCommand(payload.action);
+      } else if (payload.action === 'next' && nextQueueItemRef.current) {
+        void playTargetMedia(nextQueueItemRef.current);
+      } else if (payload.action === 'toggle_continuous') {
+        const nextVal =
+          typeof payload.autoAdvance === 'boolean'
+            ? payload.autoAdvance
+            : !current.autoAdvance;
+        setDlnaAutoAdvancePref(nextVal);
+        updateDlnaCastSession((prev) => ({
+          ...prev,
+          autoAdvance: nextVal,
+          notice: nextVal
+            ? 'Écoute continue activée — les épisodes s’enchaîneront automatiquement.'
+            : 'Écoute continue désactivée.',
+        }));
+      } else if (payload.action === 'open') {
+        setDlnaNotifMode('card');
+      }
+    };
+
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | { type?: string; action?: string; deviceId?: string; autoAdvance?: boolean }
+        | undefined;
+      if (!data || data.type !== 'DLNA_NOTIFICATION_ACTION') return;
+      handleIncomingAction(data);
+    };
+
+    const onNativeEvent = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ action?: string; deviceId?: string; autoAdvance?: boolean }>
+      ).detail;
+      if (!detail) return;
+      handleIncomingAction(detail);
+    };
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+    window.addEventListener('playon-native-dlna-action', onNativeEvent);
+    return () => {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+      window.removeEventListener('playon-native-dlna-action', onNativeEvent);
+    };
+  }, [playTargetMedia, sendCommand]);
+
+  // Sync Media Session API (OS notification shade / lock screen / media keys)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!session) {
+      try {
+        ms.playbackState = 'none';
+        ms.setActionHandler('play', null);
+        ms.setActionHandler('pause', null);
+        ms.setActionHandler('stop', null);
+        ms.setActionHandler('seekto', null);
+        ms.setActionHandler('seekbackward', null);
+        ms.setActionHandler('seekforward', null);
+        ms.setActionHandler('previoustrack', null);
+        ms.setActionHandler('nexttrack', null);
+      } catch {
+        // Ignore unsupported actions
+      }
+      return;
+    }
+
+    try {
+      if (typeof MediaMetadata !== 'undefined') {
+        const cover = session.coverUrl || buildItemCover(currentMedia);
+        ms.metadata = new MediaMetadata({
+          title: session.title,
+          artist: session.subtitle || session.deviceName,
+          album: `PlayOn · ${session.deviceName}`,
+          artwork: cover
+            ? [{ src: cover, sizes: '360x540', type: 'image/jpeg' }]
+            : undefined,
+        });
+      }
+      ms.playbackState =
+        session.status === 'playing'
+          ? 'playing'
+          : session.status === 'paused'
+            ? 'paused'
+            : 'none';
+      if (
+        typeof ms.setPositionState === 'function' &&
+        session.durationSec > 0 &&
+        session.positionSec >= 0
+      ) {
+        ms.setPositionState({
+          duration: Math.max(session.durationSec, session.positionSec),
+          position: Math.min(session.positionSec, session.durationSec),
+          playbackRate: session.status === 'playing' ? 1 : 0,
+        });
+      }
+      ms.setActionHandler('play', () => void sendCommand('play'));
+      ms.setActionHandler('pause', () => void sendCommand('pause'));
+      ms.setActionHandler('stop', () => void sendCommand('stop'));
+      ms.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number') {
+          void sendCommand('seek', details.seekTime);
+        }
+      });
+      ms.setActionHandler('seekbackward', (details) => {
+        const current = sessionRef.current;
+        if (!current) return;
+        void sendCommand('seek', Math.max(0, current.positionSec - (details.seekOffset ?? 10)));
+      });
+      ms.setActionHandler('seekforward', (details) => {
+        const current = sessionRef.current;
+        if (!current) return;
+        const maxDur = current.durationSec || current.positionSec + 30;
+        void sendCommand('seek', Math.min(maxDur, current.positionSec + (details.seekOffset ?? 10)));
+      });
+      ms.setActionHandler(
+        'previoustrack',
+        previousQueueItem ? () => void playTargetMedia(previousQueueItem) : null
+      );
+      ms.setActionHandler(
+        'nexttrack',
+        nextQueueItem ? () => void playTargetMedia(nextQueueItem) : null
+      );
+    } catch {
+      // Ignore unsupported mediaSession APIs
+    }
+  }, [
+    currentMedia,
+    nextQueueItem,
+    playTargetMedia,
+    previousQueueItem,
+    sendCommand,
+    session?.coverUrl,
+    session?.deviceId,
+    session?.deviceName,
+    session?.durationSec,
+    session?.mediaId,
+    session?.positionSec,
+    session?.status,
+    session?.subtitle,
+    session?.title,
+  ]);
+
+  // Keep persistent Android foreground notification & OS/Service Worker notification synchronized
+  useEffect(() => {
+    const nativeBridge = getNativeDlnaBridge();
+    if (!session) {
+      postSwDlnaNotification('DLNA_NOTIFICATION_CLEAR');
+      nativeBridge?.clearDlnaNotification?.();
+      return;
+    }
+
+    const coverUrl = session.coverUrl || buildItemCover(currentMedia);
+    const hasNext = Boolean(nextQueueItem);
+
+    // Sync directly to Android native Foreground Service (survives swiping/closing the app!)
+    if (nativeBridge?.updateDlnaNotification) {
+      const payload = {
+        deviceId: session.deviceId,
+        deviceName: session.deviceName,
+        protocol: session.protocol,
+        mediaId: session.mediaId,
+        title: session.title,
+        subtitle: session.subtitle || '',
+        coverUrl: coverUrl || '',
+        status: session.status,
+        positionSec: Math.max(0, Math.floor(session.positionSec || 0)),
+        durationSec: Math.max(0, Math.floor(session.durationSec || 0)),
+        autoAdvance: Boolean(session.autoAdvance),
+        queueMediaIds: queueItems.map((item) => item.id),
+        hasNext,
+        serverUrl: getPlayOnServerOrigin(),
+        authToken: authTokenRef.current || '',
+      };
+      try {
+        nativeBridge.updateDlnaNotification(JSON.stringify(payload));
+      } catch {
+        // Ignore bridge serialization errors
+      }
+    }
+
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+
+    const timeText =
+      session.durationSec > 0
+        ? `${formatPlayerTime(session.positionSec)} / ${formatPlayerTime(session.durationSec)}`
+        : '';
+    const bodyParts = [
+      session.subtitle || '',
+      timeText,
+      session.deviceName ? `TV : ${session.deviceName}` : '',
+    ].filter(Boolean);
+
+    postSwDlnaNotification('DLNA_NOTIFICATION_UPDATE', {
+      deviceId: session.deviceId,
+      mediaId: session.mediaId,
+      title: session.title,
+      body: bodyParts.join(' · '),
+      coverUrl,
+      status: session.status,
+      hasNext,
+      authToken: authTokenRef.current || '',
+    });
+  }, [
+    currentMedia,
+    nextQueueItem,
+    notifPermission,
+    queueItems,
+    session?.autoAdvance,
+    session?.coverUrl,
+    session?.deviceId,
+    session?.deviceName,
+    session?.durationSec,
+    session?.mediaId,
+    session?.protocol,
+    session?.status,
+    session?.subtitle,
+    session?.title,
+    // Refresh timestamp every ~6s in native Android / Service Worker notification
+    session ? Math.floor(session.positionSec / 6) : -1,
+  ]);
+
+  // Escape minimizes to the persistent notification card — NEVER stops playback or disconnects the TV
   useEffect(() => {
     if (!session || !expanded) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -229,100 +1032,30 @@ export function DlnaPlayerOverlay({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [expanded, session]);
 
-  const sendCommand = useCallback(
-    async (action: 'play' | 'pause' | 'stop' | 'seek', positionSec?: number) => {
-      if (!session) return;
-      setCommandBusy(true);
-      updateDlnaCastSession((prev) => ({ ...prev, error: undefined }));
+  const handleRequestNotificationPermission = useCallback(async () => {
+    const nativeBridge = getNativeDlnaBridge();
+    if (nativeBridge && typeof nativeBridge.requestNotificationPermission === 'function') {
       try {
-        const response = await fetch('/api/cast/dlna/command', {
-          method: 'POST',
-          headers: authHeaders(true),
-          credentials: 'include',
-          body: JSON.stringify({
-            deviceId: session.deviceId,
-            action,
-            ...(typeof positionSec === 'number'
-              ? { positionSec: Math.max(0, positionSec) }
-              : {}),
-          }),
-        });
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        if (!response.ok) {
-          throw new Error(data.error || 'La commande envoyée au téléviseur a échoué.');
-        }
-
-        const effectivePos =
-          typeof positionSec === 'number' ? Math.max(0, positionSec) : session.positionSec;
-        const mediaItem =
-          catalogRef.current.find((m) => m.id === session.mediaId) || session.media;
-        const effectiveDur = session.durationSec || mediaItem?.durationSec || 0;
-        const sessionKey = `${session.deviceId}:${session.mediaId}`;
-        const reachedDlnaCredits = isDlnaPlaybackAtCredits(
-          effectivePos,
-          effectiveDur,
-          mediaItem
-        );
-
-        if (action === 'stop') {
-          if (session.protocol !== 'lg-webos' && effectivePos >= 2 && effectiveDur > 0) {
-            const markWatched =
-              reachedDlnaCredits && markedWatchedKeyRef.current !== sessionKey;
-            if (markWatched) markedWatchedKeyRef.current = sessionKey;
-            syncDlnaProgress(
-              effectivePos,
-              effectiveDur,
-              true,
-              markWatched ? true : undefined
-            );
+        const granted = nativeBridge.requestNotificationPermission();
+        setNotifPermission(granted ? 'granted' : 'default');
+        window.setTimeout(() => {
+          if (nativeBridge.hasNotificationPermission?.()) {
+            setNotifPermission('granted');
           }
-          clearDlnaCastSession();
-          return;
-        }
-        if (
-          session.protocol !== 'lg-webos' &&
-          (action === 'pause' || action === 'seek') &&
-          effectivePos >= 2 &&
-          effectiveDur > 0
-        ) {
-          const markWatched =
-            reachedDlnaCredits && markedWatchedKeyRef.current !== sessionKey;
-          if (markWatched) markedWatchedKeyRef.current = sessionKey;
-          syncDlnaProgress(
-            effectivePos,
-            effectiveDur,
-            true,
-            markWatched ? true : undefined
-          );
-        }
-        updateDlnaCastSession((prev) => ({
-          ...prev,
-          status:
-            action === 'pause'
-              ? 'paused'
-              : action === 'play'
-                ? 'playing'
-                : prev.status,
-          positionSec: effectivePos,
-          notice:
-            reachedDlnaCredits && session.protocol !== 'lg-webos'
-              ? 'Marqué comme vu'
-              : undefined,
-        }));
-      } catch (err) {
-        updateDlnaCastSession((prev) => ({
-          ...prev,
-          error:
-            err instanceof Error && err.message
-              ? err.message
-              : 'La commande envoyée au téléviseur a échoué.',
-        }));
-      } finally {
-        setCommandBusy(false);
+        }, 1500);
+        return;
+      } catch {
+        // Fallback to browser Notification API
       }
-    },
-    [authHeaders, session, syncDlnaProgress]
-  );
+    }
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    try {
+      const result = await Notification.requestPermission();
+      setNotifPermission(result);
+    } catch {
+      // Ignore denied/blocked permission requests
+    }
+  }, []);
 
   if (!session) return null;
 
@@ -331,18 +1064,321 @@ export function DlnaPlayerOverlay({
     ? 'Lecture'
     : session.status === 'paused'
       ? 'En pause'
-      : 'Prêt';
+      : 'Connecté';
   const progressPct =
     session.durationSec > 0
       ? Math.max(0, Math.min(100, (session.positionSec / session.durationSec) * 100))
       : 0;
+  const coverUrl = session.coverUrl || buildItemCover(currentMedia);
+  const upcomingCount =
+    currentQueueIndex >= 0 ? Math.max(0, queueItems.length - currentQueueIndex - 1) : 0;
+  const canQueueSeries = queueItems.length > 1;
 
-  if (!expanded) {
+  const renderQueueDrawer = () => {
+    if (!queueOpen || !canQueueSeries) return null;
+    return (
+      <div className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] overflow-hidden">
+        <div className="px-3.5 py-2.5 border-b border-white/[0.07] flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-[#F4F5F7] truncate">
+              File d’attente ({queueItems.length})
+            </p>
+            <p className="text-[11px] text-[#9AA3B2] truncate">
+              {autoAdvanceEnabled
+                ? 'Lecture continue activée'
+                : 'Activez « En continu » pour enchaîner'}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={resetSeriesQueue}
+              className="px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-white/10 text-[10px] font-medium text-[#CBD5E1] cursor-pointer"
+            >
+              Tout remettre
+            </button>
+            <button
+              type="button"
+              onClick={() => setQueueOpen(false)}
+              aria-label="Fermer la file d’attente"
+              className="w-7 h-7 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+        <div className="max-h-52 overflow-y-auto divide-y divide-white/[0.05] playon-scroll">
+          {queueItems.map((item, idx) => {
+            const isCurrent = item.id === session.mediaId;
+            const epLabel = formatSeriesEpisodeLabel(item);
+            return (
+              <div
+                key={item.id}
+                className={`flex items-center gap-2.5 px-3 py-2 transition-colors ${
+                  isCurrent ? 'bg-[#FB923C]/12' : 'hover:bg-white/[0.04]'
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={commandBusy || isCurrent}
+                  onClick={() => void playTargetMedia(item)}
+                  className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer disabled:cursor-default"
+                >
+                  <span
+                    className={`w-5 text-[11px] font-mono tabular-nums text-center shrink-0 ${
+                      isCurrent ? 'text-[#FB923C] font-semibold' : 'text-[#6B7280]'
+                    }`}
+                  >
+                    {isCurrent ? '▶' : idx + 1}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={`text-xs truncate ${
+                        isCurrent ? 'font-semibold text-[#FDBA74]' : 'font-medium text-[#E5E7EB]'
+                      }`}
+                    >
+                      {epLabel ? `${epLabel} · ${item.title}` : item.title}
+                    </p>
+                    <p className="text-[10px] font-mono tabular-nums text-[#9AA3B2]">
+                      {isCurrent
+                        ? 'En lecture sur le téléviseur'
+                        : item.durationSec > 0
+                          ? formatPlayerTime(item.durationSec)
+                          : 'Vidéo'}
+                    </p>
+                  </div>
+                </button>
+                {!isCurrent && (
+                  <button
+                    type="button"
+                    onClick={() => removeQueueItem(item.id)}
+                    title="Retirer de la file"
+                    aria-label={`Retirer ${item.title} de la file`}
+                    className="w-7 h-7 rounded-lg text-[#6B7280] hover:text-[#EF4444] hover:bg-white/[0.06] flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const renderPlayerContent = (isFloatingCard: boolean) => (
+    <div className={isFloatingCard ? 'p-4 space-y-3.5' : 'p-5 space-y-5 overflow-y-auto playon-scroll'}>
+      {/* Poster + Title + Subtitle — faithful to PlayOn DLNA screenshot */}
+      <div className="flex items-center gap-4">
+        <div
+          className={`relative aspect-[2/3] ${
+            isFloatingCard ? 'w-16 sm:w-20' : 'w-20 sm:w-24'
+          } shrink-0 rounded-xl bg-gradient-to-br from-[#1B2232] to-[#090B10] border border-white/10 overflow-hidden flex items-center justify-center text-[#FB923C] shadow-lg`}
+        >
+          <Tv className="w-6 h-6" />
+          {coverUrl && (
+            <img
+              src={coverUrl}
+              alt=""
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+              }}
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+          )}
+        </div>
+        <div className="min-w-0 flex-1 space-y-1">
+          <h2
+            id={isFloatingCard ? 'dlna-notif-title' : 'dlna-player-title'}
+            className={`${
+              isFloatingCard ? 'text-base' : 'text-base sm:text-lg'
+            } font-bold text-[#F4F5F7] leading-snug line-clamp-2`}
+          >
+            {session.title}
+          </h2>
+          {session.subtitle && (
+            <p className="text-xs text-[#9AA3B2] leading-relaxed line-clamp-2">
+              {session.subtitle}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Seek bar */}
+      {session.protocol !== 'lg-webos' && session.durationSec > 0 ? (
+        <CastSeekBar
+          positionSec={session.positionSec ?? 0}
+          durationSec={session.durationSec}
+          ariaLabel="Barre de lecture DLNA sur le téléviseur"
+          onSeek={(nextPos) => {
+            void sendCommand('seek', nextPos);
+          }}
+        />
+      ) : session.protocol === 'lg-webos' ? (
+        <p className="text-xs text-[#9AA3B2] px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.06]">
+          Sur LG webOS, utilisez la télécommande du téléviseur pour avancer ou reculer dans la lecture.
+        </p>
+      ) : (
+        <p className="text-xs text-[#9AA3B2] px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.06]">
+          Synchronisation de la barre de lecture avec le téléviseur…
+        </p>
+      )}
+
+      {/* Primary Pause / Lecture + Arrêter row — faithful to screenshot */}
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          disabled={commandBusy}
+          onClick={() => void sendCommand(isPlaying ? 'pause' : 'play')}
+          className="flex-1 inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-2xl playon-btn-primary text-sm font-semibold cursor-pointer disabled:opacity-60"
+        >
+          {isPlaying ? (
+            <>
+              <Pause className="w-4 h-4" />
+              <span>Pause</span>
+            </>
+          ) : (
+            <>
+              <Play className="w-4 h-4" />
+              <span>Lecture</span>
+            </>
+          )}
+        </button>
+        <button
+          type="button"
+          disabled={commandBusy}
+          onClick={() => void sendCommand('stop')}
+          className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-2xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#EF4444] hover:bg-white/10 cursor-pointer disabled:opacity-60 shrink-0"
+        >
+          <Square className="w-4 h-4" />
+          <span>Arrêter</span>
+        </button>
+      </div>
+
+      {/* Continuous Playback & Episode Queue Controls */}
+      <div className="flex items-center gap-2">
+        {canQueueSeries && (
+          <button
+            type="button"
+            disabled={commandBusy || !previousQueueItem}
+            onClick={() => previousQueueItem && void playTargetMedia(previousQueueItem)}
+            aria-label="Épisode précédent"
+            title="Épisode précédent"
+            className="w-10 min-h-[38px] rounded-xl bg-[#171C28] border border-white/10 text-[#E5E7EB] hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer shrink-0"
+          >
+            <SkipBack className="w-4 h-4" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={toggleAutoAdvance}
+          aria-pressed={autoAdvanceEnabled}
+          className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+            autoAdvanceEnabled
+              ? 'bg-[#FB923C]/18 border-[#FB923C]/55 text-[#FDBA74]'
+              : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
+          }`}
+        >
+          <Repeat className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {autoAdvanceEnabled ? 'En continu : Actif' : canQueueSeries ? 'Enfiler les épisodes' : 'En continu'}
+          </span>
+        </button>
+
+        {canQueueSeries && (
+          <>
+            <button
+              type="button"
+              onClick={() => setQueueOpen((prev) => !prev)}
+              aria-expanded={queueOpen}
+              title="Voir la file d’attente"
+              className={`inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-xl border text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                queueOpen
+                  ? 'bg-white/12 border-[#FB923C]/50 text-[#F4F5F7]'
+                  : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
+              }`}
+            >
+              <ListVideo className="w-3.5 h-3.5" />
+              <span className="tabular-nums">{upcomingCount > 0 ? `+${upcomingCount}` : queueItems.length}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={commandBusy || !nextQueueItem}
+              onClick={() => nextQueueItem && void playTargetMedia(nextQueueItem)}
+              aria-label="Épisode suivant"
+              title={nextQueueItem ? `Suivant : ${nextQueueItem.title}` : 'Aucun épisode suivant'}
+              className="w-10 min-h-[38px] rounded-xl bg-[#171C28] border border-white/10 text-[#E5E7EB] hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <SkipForward className="w-4 h-4" />
+            </button>
+          </>
+        )}
+      </div>
+
+      {renderQueueDrawer()}
+
+      {/* Optional one-tap enable OS persistent notification */}
+      {notifPermission === 'default' && (
+        <button
+          type="button"
+          onClick={() => void handleRequestNotificationPermission()}
+          className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#0D1017] border border-[#FB923C]/25 text-[11px] font-medium text-[#FDBA74] hover:bg-[#FB923C]/10 transition-colors cursor-pointer"
+        >
+          <Bell className="w-3.5 h-3.5 shrink-0" />
+          <span>Afficher aussi dans la barre de notifications de l’appareil</span>
+        </button>
+      )}
+
+      {session.error && (
+        <div
+          role="alert"
+          className="px-3.5 py-2.5 rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/35 text-xs text-[#FCA5A5] space-y-2"
+        >
+          <p>{session.error}</p>
+          {forceStopVisible && (
+            <button
+              type="button"
+              onClick={() => void sendCommand('stop', undefined, true)}
+              className="px-3 py-1.5 rounded-lg bg-[#EF4444]/25 hover:bg-[#EF4444]/35 border border-[#EF4444]/40 text-[11px] font-semibold text-white cursor-pointer"
+            >
+              Forcer la déconnexion de la TV
+            </button>
+          )}
+        </div>
+      )}
+      {session.notice && !session.error && (
+        <p
+          role="status"
+          className="px-3.5 py-2 rounded-xl bg-[#FB923C]/12 border border-[#FB923C]/30 text-xs text-[#FDBA74]"
+        >
+          {session.notice}
+        </p>
+      )}
+
+      {!isFloatingCard && (
+        <button
+          type="button"
+          onClick={() => setDlnaPlayerExpanded(false)}
+          className="w-full py-2.5 rounded-xl text-xs font-medium text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04] transition-colors cursor-pointer"
+        >
+          Garder la notification flottante ouverte
+        </button>
+      )}
+    </div>
+  );
+
+  // Ultra-compact strip mode (still connected to TV, 1 tap to reopen full notification card)
+  if (!expanded && notifMode === 'strip') {
     return (
       <div
         role="region"
         aria-label="Lecteur TV réduit"
-        className="fixed bottom-[calc(3.75rem+env(safe-area-inset-bottom))] md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:w-[390px] z-[90] rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-[#FB923C]/35 shadow-2xl overflow-hidden"
+        className="fixed bottom-[calc(3.75rem+env(safe-area-inset-bottom))] md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:w-[410px] z-[90] rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-[#FB923C]/35 shadow-2xl overflow-hidden"
       >
         {session.protocol !== 'lg-webos' && session.durationSec > 0 && (
           <div className="h-[3px] w-full bg-white/10">
@@ -355,15 +1391,15 @@ export function DlnaPlayerOverlay({
         <div className="px-3 py-2.5 flex items-center gap-3">
           <button
             type="button"
-            onClick={() => setDlnaPlayerExpanded(true)}
+            onClick={() => setDlnaNotifMode('card')}
             className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
-            aria-label="Ouvrir le lecteur TV"
+            aria-label="Ouvrir la notification DLNA"
           >
             <div className="relative aspect-[2/3] w-9 shrink-0 rounded-lg bg-[#090B10] border border-white/10 overflow-hidden flex items-center justify-center text-[#FB923C]">
               <Tv className="w-4 h-4" />
-              {session.coverUrl && (
+              {coverUrl && (
                 <img
-                  src={session.coverUrl}
+                  src={coverUrl}
                   alt=""
                   loading="lazy"
                   decoding="async"
@@ -376,9 +1412,7 @@ export function DlnaPlayerOverlay({
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-[#F4F5F7] truncate">
-                {session.title}
-              </p>
+              <p className="text-xs font-semibold text-[#F4F5F7] truncate">{session.title}</p>
               <p className="text-[11px] text-[#9AA3B2] truncate">
                 <span className="text-[#FDBA74]">{session.deviceName}</span>
                 {session.protocol !== 'lg-webos' && session.durationSec > 0 && (
@@ -403,6 +1437,32 @@ export function DlnaPlayerOverlay({
             </button>
             <button
               type="button"
+              onClick={toggleAutoAdvance}
+              aria-pressed={autoAdvanceEnabled}
+              aria-label={autoAdvanceEnabled ? 'Désactiver la lecture en continu' : 'Activer la lecture en continu'}
+              title={autoAdvanceEnabled ? 'En continu : Actif' : 'En continu : Inactif'}
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                autoAdvanceEnabled
+                  ? 'bg-[#FB923C]/18 border-[#FB923C]/55 text-[#FDBA74]'
+                  : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
+              }`}
+            >
+              <Repeat className="w-3.5 h-3.5" />
+            </button>
+            {nextQueueItem && (
+              <button
+                type="button"
+                disabled={commandBusy}
+                onClick={() => void playTargetMedia(nextQueueItem)}
+                aria-label="Épisode suivant"
+                title={`Suivant : ${nextQueueItem.title}`}
+                className="w-9 h-9 rounded-xl bg-[#171C28] border border-white/10 text-[#FDBA74] hover:bg-white/10 flex items-center justify-center cursor-pointer disabled:opacity-60"
+              >
+                <SkipForward className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
               disabled={commandBusy}
               onClick={() => void sendCommand('stop')}
               aria-label="Arrêter la diffusion sur le téléviseur"
@@ -412,9 +1472,9 @@ export function DlnaPlayerOverlay({
             </button>
             <button
               type="button"
-              onClick={() => setDlnaPlayerExpanded(true)}
-              aria-label="Agrandir le lecteur TV"
-              title="Ouvrir le lecteur"
+              onClick={() => setDlnaNotifMode('card')}
+              aria-label="Afficher la fenêtre notification complète"
+              title="Afficher la fenêtre complète"
               className="w-8 h-9 rounded-xl text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/5 flex items-center justify-center cursor-pointer"
             >
               <ChevronUp className="w-4 h-4" />
@@ -425,6 +1485,46 @@ export function DlnaPlayerOverlay({
     );
   }
 
+  // Persistent Floating Notification Window (exact visual match to the attached photo + queue controls)
+  if (!expanded) {
+    return (
+      <div
+        role="region"
+        aria-labelledby="dlna-notif-title"
+        className="fixed bottom-[calc(3.9rem+env(safe-area-inset-bottom))] md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:w-[410px] z-[90] rounded-3xl bg-[#11151E]/98 backdrop-blur-xl border border-[#FB923C]/35 shadow-2xl overflow-hidden max-h-[82dvh] flex flex-col"
+      >
+        <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setDlnaPlayerExpanded(true)}
+            className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+            <span className="text-[11px] font-medium text-[#FDBA74] truncate">
+              {session.protocol === 'lg-webos' ? 'LG webOS' : 'DLNA'} · {session.deviceName}
+            </span>
+            <span className="text-[11px] font-mono tabular-nums text-[#9AA3B2] shrink-0">
+              · {statusLabel}
+            </span>
+          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDlnaNotifMode('strip')}
+              aria-label="Réduire en barre compacte"
+              title="Réduire"
+              className="w-7 h-7 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 flex items-center justify-center cursor-pointer"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+        <div className="overflow-y-auto playon-scroll">{renderPlayerContent(true)}</div>
+      </div>
+    );
+  }
+
+  // Expanded Modal View (clicking backdrop or Escape keeps notification floating & TV connected)
   return (
     <div
       className="fixed inset-0 z-[130] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-5"
@@ -440,18 +1540,20 @@ export function DlnaPlayerOverlay({
         aria-labelledby="dlna-player-title"
         className="w-full sm:max-w-md max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#11151E] border border-white/10 shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom)] sm:pb-0"
       >
-        {/* Top bar */}
         <div className="px-5 pt-4 pb-3 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-[#FB923C]/15 border border-[#FB923C]/35 flex items-center justify-center shrink-0">
               <Tv className="w-4 h-4 text-[#FB923C]" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-[#FDBA74] truncate">
-                {session.protocol === 'lg-webos' ? 'LG webOS' : 'DLNA'} · {session.deviceName}
+              <p className="text-xs font-medium text-[#FDBA74] truncate flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                <span className="truncate">
+                  {session.protocol === 'lg-webos' ? 'LG webOS' : 'DLNA'} · {session.deviceName}
+                </span>
               </p>
               <p className="text-[11px] font-mono tabular-nums text-[#9AA3B2]">
-                {statusLabel}
+                {statusLabel} · Reste connecté jusqu’à Arrêter
               </p>
             </div>
           </div>
@@ -459,7 +1561,7 @@ export function DlnaPlayerOverlay({
           <button
             type="button"
             onClick={() => setDlnaPlayerExpanded(false)}
-            aria-label="Réduire le lecteur pour parcourir la bibliothèque"
+            aria-label="Réduire en notification flottante"
             title="Réduire"
             className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-[#FB923C]/50 cursor-pointer shrink-0"
           >
@@ -468,113 +1570,7 @@ export function DlnaPlayerOverlay({
           </button>
         </div>
 
-        {/* Body */}
-        <div className="p-5 space-y-5 overflow-y-auto playon-scroll">
-          <div className="flex items-center gap-4">
-            <div className="relative aspect-[2/3] w-20 sm:w-24 shrink-0 rounded-xl bg-gradient-to-br from-[#1B2232] to-[#090B10] border border-white/10 overflow-hidden flex items-center justify-center text-[#FB923C] shadow-lg">
-              <Tv className="w-7 h-7" />
-              {session.coverUrl && (
-                <img
-                  src={session.coverUrl}
-                  alt=""
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    e.currentTarget.style.display = 'none';
-                  }}
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-              )}
-            </div>
-            <div className="min-w-0 space-y-1">
-              <h2
-                id="dlna-player-title"
-                className="text-base sm:text-lg font-semibold text-[#F4F5F7] leading-snug line-clamp-2"
-              >
-                {session.title}
-              </h2>
-              {session.subtitle && (
-                <p className="text-xs text-[#9AA3B2] line-clamp-2">
-                  {session.subtitle}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {session.protocol !== 'lg-webos' && session.durationSec > 0 ? (
-            <CastSeekBar
-              positionSec={session.positionSec ?? 0}
-              durationSec={session.durationSec}
-              ariaLabel="Barre de lecture DLNA sur le téléviseur"
-              onSeek={(nextPos) => {
-                void sendCommand('seek', nextPos);
-              }}
-            />
-          ) : session.protocol === 'lg-webos' ? (
-            <p className="text-xs text-[#9AA3B2] px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.06]">
-              Sur LG webOS, utilisez la télécommande du téléviseur pour avancer ou reculer dans la lecture.
-            </p>
-          ) : (
-            <p className="text-xs text-[#9AA3B2] px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.06]">
-              Synchronisation de la barre de lecture avec le téléviseur…
-            </p>
-          )}
-
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              disabled={commandBusy}
-              onClick={() => void sendCommand(isPlaying ? 'pause' : 'play')}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-2xl playon-btn-primary text-sm font-semibold cursor-pointer disabled:opacity-60"
-            >
-              {isPlaying ? (
-                <>
-                  <Pause className="w-4 h-4" />
-                  <span>Pause</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-4 h-4" />
-                  <span>Lecture</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              disabled={commandBusy}
-              onClick={() => void sendCommand('stop')}
-              className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-2xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#EF4444] hover:bg-white/10 cursor-pointer disabled:opacity-60"
-            >
-              <Square className="w-4 h-4" />
-              <span>Arrêter</span>
-            </button>
-          </div>
-
-          {session.error && (
-            <p
-              role="alert"
-              className="px-3.5 py-2.5 rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/35 text-xs text-[#FCA5A5]"
-            >
-              {session.error}
-            </p>
-          )}
-          {session.notice && !session.error && (
-            <p
-              role="status"
-              className="px-3.5 py-2.5 rounded-xl bg-[#FB923C]/12 border border-[#FB923C]/30 text-xs text-[#FDBA74]"
-            >
-              {session.notice}
-            </p>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setDlnaPlayerExpanded(false)}
-            className="w-full py-2.5 rounded-xl text-xs font-medium text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04] transition-colors cursor-pointer"
-          >
-            Réduire et parcourir la bibliothèque
-          </button>
-        </div>
+        {renderPlayerContent(false)}
       </div>
     </div>
   );

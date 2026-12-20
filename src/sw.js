@@ -74,6 +74,69 @@ async function warmCoverCacheUrls(urls) {
   }
 }
 
+const DLNA_NOTIFICATION_TAG = 'playon-dlna-active';
+let activeDlnaNotif = null;
+
+function buildDlnaNotificationOptions(payload) {
+  const isPlaying = payload.status === 'playing';
+  const coverUrl =
+    typeof payload.coverUrl === 'string' && payload.coverUrl
+      ? new URL(payload.coverUrl, self.location.origin).href
+      : '/pwa-192x192.png';
+  const actions = [
+    {
+      action: 'dlna-toggle',
+      title: isPlaying ? 'Pause' : 'Lecture',
+    },
+  ];
+  if (payload.hasNext) {
+    actions.push({
+      action: 'dlna-next',
+      title: 'Suivant',
+    });
+  }
+  actions.push({
+    action: 'dlna-stop',
+    title: 'Arrêter',
+  });
+  return {
+    body: payload.body || 'Lecture DLNA en cours sur le téléviseur',
+    icon: coverUrl,
+    badge: '/pwa-192x192.png',
+    image: coverUrl !== '/pwa-192x192.png' ? coverUrl : undefined,
+    tag: DLNA_NOTIFICATION_TAG,
+    requireInteraction: true,
+    silent: true,
+    renotify: false,
+    actions,
+    data: {
+      kind: 'dlna',
+      url: '/?dlna=1',
+      deviceId: payload.deviceId || '',
+      mediaId: payload.mediaId || '',
+      status: payload.status || 'playing',
+      authToken: payload.authToken || '',
+      hasNext: Boolean(payload.hasNext),
+    },
+  };
+}
+
+async function showActiveDlnaNotification(payload) {
+  if (!payload || !payload.deviceId) return;
+  activeDlnaNotif = payload;
+  const opts = buildDlnaNotificationOptions(payload);
+  await self.registration.showNotification(payload.title || 'PlayOn · DLNA', opts).catch(() => {});
+}
+
+async function clearActiveDlnaNotification() {
+  activeDlnaNotif = null;
+  if (!self.registration.getNotifications) return;
+  const notifs = await self.registration.getNotifications({ tag: DLNA_NOTIFICATION_TAG }).catch(() => []);
+  for (const notif of notifs) {
+    notif.close();
+  }
+}
+
 self.addEventListener('message', (event) => {
   if (!event.data) return;
   if (event.data.type === 'SKIP_WAITING') {
@@ -85,6 +148,22 @@ self.addEventListener('message', (event) => {
       event.waitUntil(warmCoverCacheUrls(event.data.urls));
     } else {
       void warmCoverCacheUrls(event.data.urls);
+    }
+    return;
+  }
+  if (event.data.type === 'DLNA_NOTIFICATION_UPDATE' && event.data.payload) {
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(showActiveDlnaNotification(event.data.payload));
+    } else {
+      void showActiveDlnaNotification(event.data.payload);
+    }
+    return;
+  }
+  if (event.data.type === 'DLNA_NOTIFICATION_CLEAR') {
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(clearActiveDlnaNotification());
+    } else {
+      void clearActiveDlnaNotification();
     }
   }
 });
@@ -210,8 +289,131 @@ self.addEventListener('push', (event) => {
 });
 
 self.addEventListener('notificationclick', (event) => {
+  const data = event.notification.data || {};
+  const action = event.action || '';
+
+  if (data.kind === 'dlna' && data.deviceId) {
+    event.waitUntil(
+      (async () => {
+        const headers = {
+          'Content-Type': 'application/json',
+          ...(data.authToken ? { Authorization: `Bearer ${data.authToken}` } : {}),
+        };
+        const clients = await self.clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        });
+        const sameOriginClients = clients.filter((c) => {
+          try {
+            return new URL(c.url).origin === self.location.origin;
+          } catch {
+            return false;
+          }
+        });
+
+        if (action === 'dlna-stop') {
+          activeDlnaNotif = null;
+          event.notification.close();
+          if (sameOriginClients.length > 0) {
+            for (const client of sameOriginClients) {
+              client.postMessage({ type: 'DLNA_NOTIFICATION_ACTION', action: 'stop', deviceId: data.deviceId });
+            }
+          } else {
+            await fetch('/api/cast/dlna/command', {
+              method: 'POST',
+              headers,
+              credentials: 'include',
+              body: JSON.stringify({
+                deviceId: data.deviceId,
+                action: 'stop',
+                forceDisconnect: true,
+              }),
+            }).catch(() => {});
+          }
+          return;
+        }
+
+        if (action === 'dlna-toggle') {
+          const nextAction = data.status === 'playing' ? 'pause' : 'play';
+          if (sameOriginClients.length > 0) {
+            for (const client of sameOriginClients) {
+              client.postMessage({
+                type: 'DLNA_NOTIFICATION_ACTION',
+                action: nextAction,
+                deviceId: data.deviceId,
+              });
+            }
+          } else {
+            const res = await fetch('/api/cast/dlna/command', {
+              method: 'POST',
+              headers,
+              credentials: 'include',
+              body: JSON.stringify({
+                deviceId: data.deviceId,
+                action: nextAction,
+              }),
+            }).catch(() => null);
+            if (res && res.ok && activeDlnaNotif && activeDlnaNotif.deviceId === data.deviceId) {
+              await showActiveDlnaNotification({
+                ...activeDlnaNotif,
+                status: nextAction === 'play' ? 'playing' : 'paused',
+              });
+              return;
+            }
+          }
+          if (activeDlnaNotif && activeDlnaNotif.deviceId === data.deviceId) {
+            await showActiveDlnaNotification({
+              ...activeDlnaNotif,
+              status: nextAction === 'play' ? 'playing' : 'paused',
+            });
+          }
+          return;
+        }
+
+        if (action === 'dlna-next') {
+          if (sameOriginClients.length > 0) {
+            for (const client of sameOriginClients) {
+              client.postMessage({
+                type: 'DLNA_NOTIFICATION_ACTION',
+                action: 'next',
+                deviceId: data.deviceId,
+                mediaId: data.mediaId,
+              });
+            }
+          } else {
+            await fetch('/api/cast/dlna/advance', {
+              method: 'POST',
+              headers,
+              credentials: 'include',
+              body: JSON.stringify({
+                deviceId: data.deviceId,
+                expectedMediaId: data.mediaId,
+              }),
+            }).catch(() => {});
+          }
+          return;
+        }
+
+        // Body click: reopen or focus PlayOn straight on the live DLNA player
+        const targetUrl = new URL('/?dlna=1', self.location.origin).href;
+        for (const client of sameOriginClients) {
+          client.postMessage({
+            type: 'DLNA_NOTIFICATION_ACTION',
+            action: 'open',
+            deviceId: data.deviceId,
+          });
+          if ('focus' in client) {
+            return client.focus();
+          }
+        }
+        return self.clients.openWindow(targetUrl);
+      })()
+    );
+    return;
+  }
+
   event.notification.close();
-  const targetUrl = new URL(event.notification.data?.url || '/?notifications=1', self.location.origin).href;
+  const targetUrl = new URL(data.url || '/?notifications=1', self.location.origin).href;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
@@ -223,4 +425,17 @@ self.addEventListener('notificationclick', (event) => {
       return self.clients.openWindow(targetUrl);
     })
   );
+});
+
+self.addEventListener('notificationclose', (event) => {
+  const data = event.notification.data || {};
+  // Keep DLNA notification alive if dismissed accidentally; only Stop clears it
+  if (
+    data.kind === 'dlna' &&
+    activeDlnaNotif &&
+    activeDlnaNotif.deviceId &&
+    activeDlnaNotif.deviceId === data.deviceId
+  ) {
+    event.waitUntil(showActiveDlnaNotification(activeDlnaNotif));
+  }
 });

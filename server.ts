@@ -107,12 +107,15 @@ import {
   controlDlnaRenderer,
   discoverDlnaRenderers,
   getDlnaPlaybackStatus,
+  getDlnaRendererInfo,
   getPrivateIpv4Interfaces,
   isRemoteClientIp,
+  pinDlnaRenderer,
   probeDlnaHostWithDiagnostics,
   resolveAutoDlnaServerUrl,
   startPassiveSsdpListener,
   stopPassiveSsdpListener,
+  unpinDlnaRenderer,
 } from './server/dlnaCast.ts';
 import {
   extractExplicitYearFromText,
@@ -528,6 +531,309 @@ const STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH = path.resolve(
 const STREAMBRIDGE_SYNC_STATE_PATH = path.resolve(STORAGE_ROOT, 'streambridge-sync-state.json');
 const SYSNEST_CONFIG_PATH = path.resolve(STORAGE_ROOT, 'sysnest-integration.json');
 const DIAGNOSTICS_PATH = path.resolve(STORAGE_ROOT, 'diagnostics.json');
+const DLNA_ACTIVE_SESSIONS_PATH = path.resolve(STORAGE_ROOT, 'dlna-active-sessions.json');
+
+interface ActiveDlnaSessionRecord {
+  deviceId: string;
+  deviceName: string;
+  protocol: 'dlna' | 'lg-webos';
+  mediaId: string;
+  title: string;
+  subtitle?: string;
+  coverUrl?: string;
+  status: 'playing' | 'paused' | 'idle' | 'transitioning';
+  positionSec: number;
+  durationSec: number;
+  autoAdvance: boolean;
+  queueMediaIds: string[];
+  serverUrl?: string;
+  userId?: string;
+  startedAt: number;
+  updatedAt: number;
+  hasPlayed?: boolean;
+  maxObservedPosSec?: number;
+  consecutiveIdleCount?: number;
+}
+
+const activeDlnaSessions = new Map<string, ActiveDlnaSessionRecord>();
+const advancingDlnaDevices = new Set<string>();
+let dlnaWatcherTimer: NodeJS.Timeout | null = null;
+
+function persistActiveDlnaSessions(): void {
+  try {
+    fs.mkdirSync(path.dirname(DLNA_ACTIVE_SESSIONS_PATH), { recursive: true });
+    const records = Array.from(activeDlnaSessions.values());
+    if (records.length === 0) {
+      if (fs.existsSync(DLNA_ACTIVE_SESSIONS_PATH)) {
+        fs.unlinkSync(DLNA_ACTIVE_SESSIONS_PATH);
+      }
+      return;
+    }
+    fs.writeFileSync(DLNA_ACTIVE_SESSIONS_PATH, JSON.stringify(records, null, 2), 'utf8');
+  } catch {
+    // Best-effort persistence
+  }
+}
+
+function loadActiveDlnaSessions(): void {
+  activeDlnaSessions.clear();
+  try {
+    if (!fs.existsSync(DLNA_ACTIVE_SESSIONS_PATH)) return;
+    const raw = JSON.parse(
+      fs.readFileSync(DLNA_ACTIVE_SESSIONS_PATH, 'utf8')
+    ) as ActiveDlnaSessionRecord[];
+    if (!Array.isArray(raw)) return;
+    for (const item of raw) {
+      if (
+        item &&
+        typeof item.deviceId === 'string' &&
+        /^[a-f0-9]{24}$/.test(item.deviceId) &&
+        typeof item.mediaId === 'string' &&
+        item.mediaId
+      ) {
+        activeDlnaSessions.set(item.deviceId, {
+          ...item,
+          protocol: item.protocol === 'lg-webos' ? 'lg-webos' : 'dlna',
+          autoAdvance: Boolean(item.autoAdvance),
+          queueMediaIds: Array.isArray(item.queueMediaIds)
+            ? item.queueMediaIds.filter((id): id is string => typeof id === 'string' && Boolean(id))
+            : [],
+          positionSec: Number.isFinite(item.positionSec) ? Math.max(0, item.positionSec) : 0,
+          durationSec: Number.isFinite(item.durationSec) ? Math.max(0, item.durationSec) : 0,
+          consecutiveIdleCount: 0,
+        });
+        pinDlnaRenderer(item.deviceId);
+      }
+    }
+  } catch {
+    // Ignore malformed active DLNA sessions file
+  }
+}
+
+function formatServerEpisodeLabel(item: MediaItem): string {
+  const s = item.seasonNumber && item.seasonNumber > 0 ? Math.trunc(item.seasonNumber) : 0;
+  const e = item.episodeNumber && item.episodeNumber > 0 ? Math.trunc(item.episodeNumber) : 0;
+  if (s && e) return `Saison ${s} · Épisode ${e}`;
+  if (e) return `Épisode ${e}`;
+  if (s) return `Saison ${s}`;
+  return '';
+}
+
+function buildDlnaDisplayMeta(mediaItem: MediaItem): {
+  title: string;
+  subtitle?: string;
+  coverUrl?: string;
+} {
+  const epLabel = formatServerEpisodeLabel(mediaItem);
+  const title = mediaItem.seriesName ? mediaItem.seriesName : mediaItem.title;
+  const subtitle = mediaItem.seriesName
+    ? epLabel
+      ? `${epLabel} · ${mediaItem.title}`
+      : mediaItem.title
+    : mediaItem.durationSec > 0
+      ? `${Math.floor(mediaItem.durationSec / 60)} min`
+      : undefined;
+  const rawCover = mediaItem.posterUrl || mediaItem.backdropUrl || '';
+  const coverUrl = rawCover || undefined;
+  return { title, subtitle, coverUrl };
+}
+
+function buildServerContinuousQueueIds(mediaItem: MediaItem, catalog: MediaItem[]): string[] {
+  if (mediaItem.seriesName) {
+    const targetKey = mediaItem.seriesName.trim().toLowerCase();
+    const episodes = catalog
+      .filter(
+        (item) =>
+          item.mediaKind === 'video' &&
+          item.seriesName &&
+          item.seriesName.trim().toLowerCase() === targetKey
+      )
+      .sort((a, b) => {
+        const sa = a.seasonNumber || 1;
+        const sb = b.seasonNumber || 1;
+        if (sa !== sb) return sa - sb;
+        const ea = a.episodeNumber || 0;
+        const eb = b.episodeNumber || 0;
+        if (ea !== eb) return ea - eb;
+        return a.title.localeCompare(b.title);
+      });
+    if (episodes.some((ep) => ep.id === mediaItem.id)) {
+      return episodes.map((ep) => ep.id);
+    }
+  }
+  if (mediaItem.collectionName) {
+    const colKey = mediaItem.collectionName.trim().toLowerCase();
+    const colItems = catalog
+      .filter(
+        (item) =>
+          item.mediaKind === mediaItem.mediaKind &&
+          item.collectionName &&
+          item.collectionName.trim().toLowerCase() === colKey
+      )
+      .sort((a, b) => {
+        const ya = a.year || 0;
+        const yb = b.year || 0;
+        if (ya !== yb) return ya - yb;
+        return a.title.localeCompare(b.title);
+      });
+    if (colItems.length >= 2 && colItems.some((item) => item.id === mediaItem.id)) {
+      return colItems.map((item) => item.id);
+    }
+  }
+  return [mediaItem.id];
+}
+
+function resolveNextDlnaMediaId(
+  record: ActiveDlnaSessionRecord,
+  catalog: MediaItem[]
+): string | null {
+  const queue =
+    record.queueMediaIds && record.queueMediaIds.length > 0
+      ? record.queueMediaIds
+      : (() => {
+          const current = catalog.find((item) => item.id === record.mediaId);
+          return current ? buildServerContinuousQueueIds(current, catalog) : [];
+        })();
+  const idx = queue.indexOf(record.mediaId);
+  if (idx === -1 || idx + 1 >= queue.length) return null;
+  for (let i = idx + 1; i < queue.length; i += 1) {
+    const candidateId = queue[i];
+    if (catalog.some((item) => item.id === candidateId && item.mediaKind === 'video')) {
+      return candidateId;
+    }
+  }
+  return null;
+}
+
+const DLNA_MIME_BY_EXT: Record<string, string> = {
+  '.avi': 'video/x-msvideo',
+  '.m4v': 'video/x-m4v',
+  '.mkv': 'video/x-matroska',
+  '.mov': 'video/quicktime',
+  '.mp4': 'video/mp4',
+  '.mpeg': 'video/mpeg',
+  '.mpg': 'video/mpeg',
+  '.ts': 'video/mp2t',
+  '.webm': 'video/webm',
+  '.wmv': 'video/x-ms-wmv',
+};
+
+async function castMediaItemToDlnaInternal(options: {
+  deviceId: string;
+  mediaItem: MediaItem;
+  requestedServerUrl?: string;
+  requestHostHeader?: string;
+  userId?: string;
+  positionSec?: number;
+  status?: 'playing' | 'paused';
+  deviceName?: string;
+  subtitle?: string;
+  coverUrl?: string;
+  autoAdvance?: boolean;
+  queueMediaIds?: string[];
+}): Promise<{
+  record: ActiveDlnaSessionRecord;
+  seekApplied: boolean;
+  positionSec: number;
+}> {
+  const serverUrl = resolveAutoDlnaServerUrl({
+    requestedServerUrl: options.requestedServerUrl || '',
+    deviceId: options.deviceId,
+    lanUrls: getLanUrls(PORT),
+    requestHostHeader: options.requestHostHeader || '',
+    port: PORT,
+  });
+  const streamUrl = new URL(
+    `/api/stream/${encodeURIComponent(options.mediaItem.id)}`,
+    serverUrl
+  );
+  streamUrl.searchParams.set('dlna', '1');
+  streamUrl.searchParams.set('direct', '1');
+  const streamTicket = options.userId
+    ? createMediaStreamTicket(options.mediaItem.id, options.userId)
+    : '';
+  if (streamTicket) {
+    streamUrl.searchParams.set('ticket', streamTicket);
+  }
+  const rawPosition = Number(options.positionSec);
+  const positionSec = Number.isFinite(rawPosition)
+    ? Math.max(0, Math.min(rawPosition, options.mediaItem.durationSec || rawPosition))
+    : 0;
+  const status = options.status === 'paused' ? 'paused' : 'playing';
+  const webosPlayerUrl = new URL('/tv-cast-player.html', serverUrl);
+  webosPlayerUrl.searchParams.set('mediaId', options.mediaItem.id);
+  if (streamTicket) webosPlayerUrl.searchParams.set('ticket', streamTicket);
+  webosPlayerUrl.searchParams.set('title', options.mediaItem.title.slice(0, 140));
+  if (positionSec > 0) webosPlayerUrl.searchParams.set('pos', String(Math.floor(positionSec)));
+  if (status === 'paused') webosPlayerUrl.searchParams.set('status', 'paused');
+
+  const castResult = await castToDlnaRenderer({
+    deviceId: options.deviceId,
+    mediaUrl: streamUrl.href,
+    webosPlayerUrl: webosPlayerUrl.href,
+    title: options.mediaItem.title,
+    mimeType:
+      DLNA_MIME_BY_EXT[path.extname(options.mediaItem.filename).toLowerCase()] || 'video/mp4',
+    positionSec,
+    status,
+  });
+
+  pinDlnaRenderer(options.deviceId);
+  const rendererInfo = getDlnaRendererInfo(options.deviceId);
+  const meta = buildDlnaDisplayMeta(options.mediaItem);
+  const existing = activeDlnaSessions.get(options.deviceId);
+  const catalog = readCatalog();
+  const nextQueueIds =
+    Array.isArray(options.queueMediaIds) && options.queueMediaIds.length > 0
+      ? options.queueMediaIds.filter(
+          (id): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id)
+        )
+      : existing?.queueMediaIds && existing.queueMediaIds.includes(options.mediaItem.id)
+        ? existing.queueMediaIds
+        : buildServerContinuousQueueIds(options.mediaItem, catalog);
+
+  const now = Date.now();
+  const record: ActiveDlnaSessionRecord = {
+    deviceId: options.deviceId,
+    deviceName:
+      (typeof options.deviceName === 'string' && options.deviceName.trim().slice(0, 80)) ||
+      rendererInfo?.name ||
+      existing?.deviceName ||
+      'Téléviseur DLNA',
+    protocol: rendererInfo?.protocol || existing?.protocol || 'dlna',
+    mediaId: options.mediaItem.id,
+    title: meta.title,
+    subtitle:
+      (typeof options.subtitle === 'string' && options.subtitle.trim().slice(0, 200)) ||
+      meta.subtitle,
+    coverUrl:
+      (typeof options.coverUrl === 'string' && options.coverUrl.trim().slice(0, 500)) ||
+      meta.coverUrl,
+    status,
+    positionSec: castResult.positionSec,
+    durationSec: options.mediaItem.durationSec || 0,
+    autoAdvance:
+      typeof options.autoAdvance === 'boolean'
+        ? options.autoAdvance
+        : existing?.autoAdvance ?? Boolean(options.mediaItem.seriesName),
+    queueMediaIds: nextQueueIds,
+    serverUrl,
+    userId: options.userId || existing?.userId,
+    startedAt: existing?.startedAt || now,
+    updatedAt: now,
+    hasPlayed: status === 'playing',
+    maxObservedPosSec: castResult.positionSec,
+    consecutiveIdleCount: 0,
+  };
+  activeDlnaSessions.set(options.deviceId, record);
+  persistActiveDlnaSessions();
+
+  return {
+    record,
+    seekApplied: castResult.seekApplied,
+    positionSec: castResult.positionSec,
+  };
+}
 
 function cleanupStalePlayOnInstallers(): void {
   const tmpDir = os.tmpdir();
@@ -12244,6 +12550,67 @@ async function startServer() {
     }
   });
 
+  app.get('/api/cast/dlna/active', requireMediaViewer, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
+    const sessions = Array.from(activeDlnaSessions.values())
+      .map((record) => {
+        const renderer = getDlnaRendererInfo(record.deviceId);
+        return {
+          deviceId: record.deviceId,
+          deviceName: renderer?.name || record.deviceName,
+          protocol: renderer?.protocol || record.protocol,
+          mediaId: record.mediaId,
+          title: record.title,
+          subtitle: record.subtitle,
+          coverUrl: record.coverUrl,
+          status: record.status,
+          positionSec: record.positionSec,
+          durationSec: record.durationSec,
+          autoAdvance: record.autoAdvance,
+          queueMediaIds: record.queueMediaIds,
+          connectedAt: record.startedAt,
+          updatedAt: record.updatedAt,
+        };
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    res.json({ sessions });
+  });
+
+  app.patch('/api/cast/dlna/active/:deviceId', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
+    const deviceId = typeof req.params?.deviceId === 'string' ? req.params.deviceId : '';
+    const record = activeDlnaSessions.get(deviceId);
+    if (!/^[a-f0-9]{24}$/.test(deviceId) || !record) {
+      res.status(404).json({ error: 'Session DLNA active introuvable.' });
+      return;
+    }
+    if (typeof req.body?.autoAdvance === 'boolean') {
+      record.autoAdvance = req.body.autoAdvance;
+    }
+    if (Array.isArray(req.body?.queueMediaIds)) {
+      record.queueMediaIds = req.body.queueMediaIds.filter(
+        (id: unknown): id is string =>
+          typeof id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id)
+      );
+    }
+    if (typeof req.body?.positionSec === 'number' && Number.isFinite(req.body.positionSec)) {
+      record.positionSec = Math.max(0, req.body.positionSec);
+      record.maxObservedPosSec = Math.max(record.maxObservedPosSec || 0, record.positionSec);
+    }
+    record.updatedAt = Date.now();
+    persistActiveDlnaSessions();
+    res.json({ ok: true, session: record });
+  });
+
   app.post('/api/cast/dlna/play', requireMediaViewer, async (req, res) => {
     const user = getAuthenticatedUser(req);
     if (
@@ -12271,62 +12638,27 @@ async function startServer() {
     }
 
     try {
-      const serverUrl = resolveAutoDlnaServerUrl({
+      const result = await castMediaItemToDlnaInternal({
+        deviceId,
+        mediaItem,
         requestedServerUrl: typeof req.body?.serverUrl === 'string' ? req.body.serverUrl : '',
-        deviceId,
-        lanUrls: getLanUrls(PORT),
         requestHostHeader: typeof req.headers.host === 'string' ? req.headers.host : '',
-        port: PORT,
-      });
-      const streamUrl = new URL(
-        `/api/stream/${encodeURIComponent(mediaId)}`,
-        serverUrl
-      );
-      streamUrl.searchParams.set('dlna', '1');
-      streamUrl.searchParams.set('direct', '1');
-      const streamTicket = user ? createMediaStreamTicket(mediaId, user.id) : '';
-      if (streamTicket) {
-        streamUrl.searchParams.set('ticket', streamTicket);
-      }
-      const mimeTypeByExtension: Record<string, string> = {
-        '.avi': 'video/x-msvideo',
-        '.m4v': 'video/x-m4v',
-        '.mkv': 'video/x-matroska',
-        '.mov': 'video/quicktime',
-        '.mp4': 'video/mp4',
-        '.mpeg': 'video/mpeg',
-        '.mpg': 'video/mpeg',
-        '.ts': 'video/mp2t',
-        '.webm': 'video/webm',
-        '.wmv': 'video/x-ms-wmv',
-      };
-      const rawPosition = Number(req.body?.positionSec);
-      const positionSec = Number.isFinite(rawPosition)
-        ? Math.max(0, Math.min(rawPosition, mediaItem.durationSec || rawPosition))
-        : 0;
-      const status = req.body?.status === 'paused' ? 'paused' : 'playing';
-      const webosPlayerUrl = new URL('/tv-cast-player.html', serverUrl);
-      webosPlayerUrl.searchParams.set('mediaId', mediaId);
-      if (streamTicket) webosPlayerUrl.searchParams.set('ticket', streamTicket);
-      webosPlayerUrl.searchParams.set('title', mediaItem.title.slice(0, 140));
-      if (positionSec > 0) webosPlayerUrl.searchParams.set('pos', String(Math.floor(positionSec)));
-      if (status === 'paused') webosPlayerUrl.searchParams.set('status', 'paused');
-
-      const castResult = await castToDlnaRenderer({
-        deviceId,
-        mediaUrl: streamUrl.href,
-        webosPlayerUrl: webosPlayerUrl.href,
-        title: mediaItem.title,
-        mimeType:
-          mimeTypeByExtension[path.extname(mediaItem.filename).toLowerCase()] || 'video/mp4',
-        positionSec,
-        status,
+        userId: user?.id,
+        positionSec: Number(req.body?.positionSec),
+        status: req.body?.status === 'paused' ? 'paused' : 'playing',
+        deviceName: typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined,
+        subtitle: typeof req.body?.subtitle === 'string' ? req.body.subtitle : undefined,
+        coverUrl: typeof req.body?.coverUrl === 'string' ? req.body.coverUrl : undefined,
+        autoAdvance:
+          typeof req.body?.autoAdvance === 'boolean' ? req.body.autoAdvance : undefined,
+        queueMediaIds: Array.isArray(req.body?.queueMediaIds) ? req.body.queueMediaIds : undefined,
       });
       res.json({
         ok: true,
-        deviceName: 'Téléviseur DLNA',
-        seekApplied: castResult.seekApplied,
-        positionSec: castResult.positionSec,
+        deviceName: result.record.deviceName,
+        seekApplied: result.seekApplied,
+        positionSec: result.positionSec,
+        session: result.record,
       });
     } catch (error) {
       res.status(502).json({
@@ -12335,6 +12667,98 @@ async function startServer() {
             ? error.message
             : 'Impossible de lancer la lecture sur le téléviseur.',
       });
+    }
+  });
+
+  app.post('/api/cast/dlna/advance', requireMediaViewer, async (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (
+      !hasClientPermission(user, 'canCastTv') ||
+      !hasClientPermission(user, 'canWatchMedia')
+    ) {
+      res.status(403).json({ error: 'La diffusion ou la lecture est désactivée pour ce compte.' });
+      return;
+    }
+    const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
+    if (!/^[a-f0-9]{24}$/.test(deviceId)) {
+      res.status(400).json({ error: 'Téléviseur invalide.' });
+      return;
+    }
+    const currentRecord = activeDlnaSessions.get(deviceId);
+    if (!currentRecord) {
+      res.status(404).json({ error: 'Aucune session DLNA active sur ce téléviseur.' });
+      return;
+    }
+    const expectedMediaId =
+      typeof req.body?.expectedMediaId === 'string' ? req.body.expectedMediaId : '';
+    if (expectedMediaId && currentRecord.mediaId !== expectedMediaId) {
+      // Another tab or background watcher already advanced
+      res.json({ ok: true, alreadyAdvanced: true, session: currentRecord });
+      return;
+    }
+    if (advancingDlnaDevices.has(deviceId)) {
+      res.json({ ok: true, alreadyAdvanced: true, session: currentRecord });
+      return;
+    }
+
+    const catalog = readCatalog();
+    const targetMediaId =
+      typeof req.body?.targetMediaId === 'string' && req.body.targetMediaId
+        ? req.body.targetMediaId
+        : resolveNextDlnaMediaId(currentRecord, catalog);
+    if (!targetMediaId) {
+      res.status(404).json({ error: 'Aucun épisode suivant dans la file d’attente.' });
+      return;
+    }
+    const nextMedia = catalog.find((item) => item.id === targetMediaId && item.mediaKind === 'video');
+    if (!nextMedia) {
+      res.status(404).json({ error: 'Épisode suivant introuvable.' });
+      return;
+    }
+    const settings = readSettings();
+    if (!canUserAccessMediaItem(user, nextMedia, settings)) {
+      res.status(403).json({ error: 'Accès à l’épisode suivant non autorisé pour ce compte.' });
+      return;
+    }
+
+    advancingDlnaDevices.add(deviceId);
+    try {
+      const result = await castMediaItemToDlnaInternal({
+        deviceId,
+        mediaItem: nextMedia,
+        requestedServerUrl:
+          (typeof req.body?.serverUrl === 'string' && req.body.serverUrl) ||
+          currentRecord.serverUrl ||
+          '',
+        requestHostHeader: typeof req.headers.host === 'string' ? req.headers.host : '',
+        userId: user?.id || currentRecord.userId,
+        positionSec: Number(req.body?.positionSec) > 0 ? Number(req.body.positionSec) : 0,
+        status: 'playing',
+        deviceName: currentRecord.deviceName,
+        autoAdvance:
+          typeof req.body?.autoAdvance === 'boolean'
+            ? req.body.autoAdvance
+            : currentRecord.autoAdvance,
+        queueMediaIds: Array.isArray(req.body?.queueMediaIds)
+          ? req.body.queueMediaIds
+          : currentRecord.queueMediaIds,
+      });
+      res.json({
+        ok: true,
+        alreadyAdvanced: false,
+        seekApplied: result.seekApplied,
+        positionSec: result.positionSec,
+        session: result.record,
+      });
+    } catch (error) {
+      res.status(502).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Impossible de lancer l’épisode suivant sur le téléviseur.',
+      });
+    } finally {
+      advancingDlnaDevices.delete(deviceId);
     }
   });
 
@@ -12352,7 +12776,32 @@ async function startServer() {
     }
     try {
       const status = await getDlnaPlaybackStatus(deviceId);
-      res.json(status);
+      const record = activeDlnaSessions.get(deviceId);
+      if (record && status.status !== 'transitioning') {
+        record.status = status.status;
+        if (status.positionSec >= 0) {
+          record.positionSec = status.positionSec;
+          record.maxObservedPosSec = Math.max(record.maxObservedPosSec || 0, status.positionSec);
+        }
+        if (status.durationSec > 0) {
+          record.durationSec = status.durationSec;
+        }
+        if (status.status === 'playing') {
+          record.hasPlayed = true;
+          record.consecutiveIdleCount = 0;
+        }
+        record.updatedAt = Date.now();
+      }
+      res.json({
+        ...status,
+        ...(record
+          ? {
+              mediaId: record.mediaId,
+              autoAdvance: record.autoAdvance,
+              queueMediaIds: record.queueMediaIds,
+            }
+          : {}),
+      });
     } catch (error) {
       res.status(502).json({
         error:
@@ -12386,8 +12835,38 @@ async function startServer() {
         action,
         positionSec: Number.isFinite(rawPosition) ? rawPosition : undefined,
       });
+      if (action === 'stop') {
+        activeDlnaSessions.delete(deviceId);
+        unpinDlnaRenderer(deviceId);
+        persistActiveDlnaSessions();
+      } else {
+        const record = activeDlnaSessions.get(deviceId);
+        if (record) {
+          if (action === 'play') {
+            record.status = 'playing';
+            record.hasPlayed = true;
+            record.consecutiveIdleCount = 0;
+          } else if (action === 'pause') {
+            record.status = 'paused';
+            record.consecutiveIdleCount = 0;
+          } else if (action === 'seek' && Number.isFinite(rawPosition)) {
+            record.positionSec = Math.max(0, rawPosition);
+            record.consecutiveIdleCount = 0;
+          }
+          record.updatedAt = Date.now();
+          persistActiveDlnaSessions();
+        }
+      }
       res.json({ ok: true });
     } catch (error) {
+      // Allow explicit Stop to disconnect locally even if the TV was already turned off
+      if (action === 'stop' && req.body?.forceDisconnect === true) {
+        activeDlnaSessions.delete(deviceId);
+        unpinDlnaRenderer(deviceId);
+        persistActiveDlnaSessions();
+        res.json({ ok: true, disconnectedLocally: true });
+        return;
+      }
       res.status(502).json({
         error:
           error instanceof Error
@@ -14548,6 +15027,95 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
       void backfillMissingAudioMetadataOnStartup(() => shuttingDown);
     }, 8000).unref?.();
     configureDlnaCastStorage(path.resolve(STORAGE_ROOT, 'lg-webos-keys.json'));
+    loadActiveDlnaSessions();
+    if (!dlnaWatcherTimer) {
+      dlnaWatcherTimer = setInterval(() => {
+        if (shuttingDown || activeDlnaSessions.size === 0) return;
+        for (const [deviceId, record] of Array.from(activeDlnaSessions.entries())) {
+          if (
+            record.protocol !== 'dlna' ||
+            !record.autoAdvance ||
+            advancingDlnaDevices.has(deviceId) ||
+            Date.now() - record.startedAt < 10_000
+          ) {
+            continue;
+          }
+          // Skip polling if a client updated very recently and isn't idle
+          if (Date.now() - record.updatedAt < 4500 && record.status !== 'idle') {
+            continue;
+          }
+          void (async () => {
+            try {
+              const status = await getDlnaPlaybackStatus(deviceId);
+              const latest = activeDlnaSessions.get(deviceId);
+              if (!latest || latest.mediaId !== record.mediaId || advancingDlnaDevices.has(deviceId)) {
+                return;
+              }
+              if (status.status === 'transitioning') return;
+              if (status.positionSec >= 0) {
+                latest.positionSec = status.positionSec;
+                latest.maxObservedPosSec = Math.max(latest.maxObservedPosSec || 0, status.positionSec);
+              }
+              if (status.durationSec > 0) {
+                latest.durationSec = status.durationSec;
+              }
+              latest.status = status.status;
+              latest.updatedAt = Date.now();
+              if (status.status === 'playing') {
+                latest.hasPlayed = true;
+                latest.consecutiveIdleCount = 0;
+                return;
+              }
+              if (status.status === 'paused') {
+                latest.consecutiveIdleCount = 0;
+                return;
+              }
+              if (status.status === 'idle' && latest.autoAdvance && latest.hasPlayed) {
+                const minPlayedThreshold = Math.min(20, Math.max(5, (latest.durationSec || 60) * 0.15));
+                if ((latest.maxObservedPosSec || 0) < minPlayedThreshold) {
+                  return;
+                }
+                latest.consecutiveIdleCount = (latest.consecutiveIdleCount || 0) + 1;
+                if (latest.consecutiveIdleCount >= 2) {
+                  const catalog = readCatalog();
+                  const nextMediaId = resolveNextDlnaMediaId(latest, catalog);
+                  if (!nextMediaId) {
+                    latest.consecutiveIdleCount = 0;
+                    return;
+                  }
+                  const nextMedia = catalog.find(
+                    (item) => item.id === nextMediaId && item.mediaKind === 'video'
+                  );
+                  if (!nextMedia) return;
+                  advancingDlnaDevices.add(deviceId);
+                  try {
+                    await castMediaItemToDlnaInternal({
+                      deviceId,
+                      mediaItem: nextMedia,
+                      requestedServerUrl: latest.serverUrl || '',
+                      userId: latest.userId,
+                      positionSec: 0,
+                      status: 'playing',
+                      deviceName: latest.deviceName,
+                      autoAdvance: true,
+                      queueMediaIds: latest.queueMediaIds,
+                    });
+                  } catch {
+                    // Retry cleanly on next poll without disconnecting the TV
+                    latest.consecutiveIdleCount = 0;
+                  } finally {
+                    advancingDlnaDevices.delete(deviceId);
+                  }
+                }
+              }
+            } catch {
+              // Keep TV connected through transient network glitches
+            }
+          })();
+        }
+      }, 5000);
+      dlnaWatcherTimer.unref?.();
+    }
     startPassiveSsdpListener();
   };
 

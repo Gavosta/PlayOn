@@ -115,3 +115,61 @@ export function resolveAdjacentMediaItems(
 
   return { previousMedia: null, nextMedia: null };
 }
+
+export function buildContinuousEpisodeQueue(
+  media: MediaItem | null | undefined,
+  catalog: MediaItem[]
+): MediaItem[] {
+  if (!media) return [];
+  if (catalog.length === 0) return [media];
+
+  if (isSeriesCatalogEntry(media)) {
+    const normalizedSeries = (media.seriesName || '').trim().toLowerCase();
+    if (normalizedSeries) {
+      const episodes = catalog
+        .filter(
+          (item) =>
+            item.mediaKind === 'video' &&
+            isSeriesCatalogEntry(item) &&
+            (item.seriesName || '').trim().toLowerCase() === normalizedSeries
+        )
+        .sort((a, b) => {
+          const sa = a.seasonNumber || 1;
+          const sb = b.seasonNumber || 1;
+          if (sa !== sb) return sa - sb;
+          const ea = a.episodeNumber || 0;
+          const eb = b.episodeNumber || 0;
+          if (ea !== eb) return ea - eb;
+          return a.title.localeCompare(b.title);
+        });
+      if (episodes.some((ep) => ep.id === media.id)) {
+        return episodes;
+      }
+      if (episodes.length > 0) {
+        return [media, ...episodes];
+      }
+    }
+  }
+
+  const normalizedCollection = (media.collectionName || '').trim().toLowerCase();
+  if (normalizedCollection) {
+    const collectionItems = catalog
+      .filter(
+        (item) =>
+          item.mediaKind === media.mediaKind &&
+          (item.collectionName || '').trim().toLowerCase() === normalizedCollection
+      )
+      .sort((a, b) => {
+        const ya = a.year || 0;
+        const yb = b.year || 0;
+        if (ya !== yb) return ya - yb;
+        return a.title.localeCompare(b.title);
+      });
+    if (collectionItems.length >= 2 && collectionItems.some((item) => item.id === media.id)) {
+      return collectionItems;
+    }
+  }
+
+  return [media];
+}
+
