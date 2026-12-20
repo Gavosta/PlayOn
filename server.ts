@@ -56,6 +56,16 @@ import { isAllowedSysNestRequest as isAllowedSysNestRoute } from './server/sysNe
 import {
   filterMusicPlaylistsByOwner,
   isMusicPlaylistOwnedBy,
+  isPlaylistPendingSync,
+  mergeStreamBridgePlaylists,
+  prunePlaylistTombstones,
+  recordPlaylistTombstone,
+  type IncomingPlaylistDeletion,
+  type IncomingStreamBridgePlaylist,
+  type IncomingStreamBridgeTrackRef,
+  type MusicPlaylistTombstone,
+  type PlaylistSyncSummary,
+  type StoredMusicPlaylist,
 } from './server/musicPlaylists.ts';
 import { applyNativeWebViewCors } from './server/nativeCors.ts';
 import { getContentFollowKey } from './src/utils/contentFollow.ts';
@@ -491,6 +501,11 @@ const NOTIFICATIONS_PATH = path.resolve(STORAGE_ROOT, 'notifications.json');
 const ANNOUNCEMENTS_PATH = path.resolve(STORAGE_ROOT, 'announcements.json');
 const STREAMBRIDGE_CONFIG_PATH = path.resolve(STORAGE_ROOT, 'streambridge-integration.json');
 const STREAMBRIDGE_PLAYLISTS_PATH = path.resolve(STORAGE_ROOT, 'streambridge-playlists.json');
+const STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH = path.resolve(
+  STORAGE_ROOT,
+  'streambridge-playlist-tombstones.json'
+);
+const STREAMBRIDGE_SYNC_STATE_PATH = path.resolve(STORAGE_ROOT, 'streambridge-sync-state.json');
 const SYSNEST_CONFIG_PATH = path.resolve(STORAGE_ROOT, 'sysnest-integration.json');
 const DIAGNOSTICS_PATH = path.resolve(STORAGE_ROOT, 'diagnostics.json');
 
@@ -1005,15 +1020,11 @@ interface StreamBridgeIntegrationConfig {
   createdAt: number;
 }
 
-interface StreamBridgePlaylist {
-  id: string;
-  ownerUserId?: string;
-  name: string;
-  description: string;
-  trackIds: string[];
-  createdAt: number;
-  updatedAt: number;
-  artworkUrl?: string;
+type StreamBridgePlaylist = StoredMusicPlaylist;
+
+interface StreamBridgeSyncState {
+  lastPlaylistSyncAt: number | null;
+  lastPlaylistSyncSummary?: PlaylistSyncSummary;
 }
 
 function readJsonStore<T>(filePath: string, fallback: T): T {
@@ -1026,6 +1037,16 @@ function readJsonStore<T>(filePath: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function writeJsonStoreAtomic(filePath: string, value: unknown): void {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(value), 'utf8');
+  fs.renameSync(tmpPath, filePath);
 }
 
 interface DiagnosticLogEntry {
@@ -10703,6 +10724,18 @@ async function startServer() {
   app.get('/api/admin/integrations/streambridge', requireAdmin, (req, res) => {
     const config = getStreamBridgeIntegrationConfig();
     const admin = getAuthenticatedUser(req);
+    const ownedPlaylists = readJsonStore<StreamBridgePlaylist[]>(
+      STREAMBRIDGE_PLAYLISTS_PATH,
+      []
+    ).filter((playlist) =>
+      Boolean(
+        admin?.id &&
+          isMusicPlaylistOwnedBy(playlist, admin.id, config?.ownerUserId)
+      )
+    );
+    const syncState = readJsonStore<StreamBridgeSyncState>(STREAMBRIDGE_SYNC_STATE_PATH, {
+      lastPlaylistSyncAt: null,
+    });
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       configured: Boolean(config),
@@ -10711,16 +10744,12 @@ async function startServer() {
       musicTrackCount: readCatalog().filter(
         (item) => item.category === 'Musique' && item.mediaKind === 'audio'
       ).length,
-      sharedPlaylistCount: readJsonStore<StreamBridgePlaylist[]>(
-        STREAMBRIDGE_PLAYLISTS_PATH,
-        []
-      ).filter(
-        (playlist) =>
-          Boolean(
-            admin?.id &&
-              isMusicPlaylistOwnedBy(playlist, admin.id, config?.ownerUserId)
-          )
+      sharedPlaylistCount: ownedPlaylists.length,
+      pendingPlaylistSyncCount: ownedPlaylists.filter((playlist) =>
+        isPlaylistPendingSync(playlist)
       ).length,
+      lastPlaylistSyncAt: syncState.lastPlaylistSyncAt || null,
+      lastPlaylistSyncSummary: syncState.lastPlaylistSyncSummary || null,
     });
   });
 
@@ -10871,6 +10900,185 @@ async function startServer() {
     streamRangeFile(filePath, req, res);
   });
 
+  const parseIncomingStreamBridgeTracks = (
+    rawTracks: unknown
+  ): IncomingStreamBridgeTrackRef[] | undefined => {
+    if (!Array.isArray(rawTracks)) return undefined;
+    const refs: IncomingStreamBridgeTrackRef[] = [];
+    for (const entry of rawTracks.slice(0, 10000)) {
+      if (!entry || typeof entry !== 'object') {
+        refs.push({});
+        continue;
+      }
+      const record = entry as Record<string, unknown>;
+      refs.push({
+        ...(typeof record.id === 'string' && record.id.length <= 180 ? { id: record.id } : {}),
+        ...(typeof record.title === 'string' && record.title.length <= 300
+          ? { title: record.title }
+          : {}),
+        ...(typeof record.artist === 'string' && record.artist.length <= 240
+          ? { artist: record.artist }
+          : {}),
+        ...(typeof record.album === 'string' && record.album.length <= 240
+          ? { album: record.album }
+          : {}),
+      });
+    }
+    return refs;
+  };
+
+  const formatUserPlaylistResponse = (
+    playlist: StreamBridgePlaylist,
+    visibleTrackIds: Set<string>
+  ) => {
+    const playableTrackIds = playlist.trackIds.filter((id) => visibleTrackIds.has(id));
+    const { ownerUserId: _ownerUserId, ...rest } = playlist;
+    return {
+      ...rest,
+      playableTrackIds,
+      unavailableTrackCount: Math.max(0, playlist.trackIds.length - playableTrackIds.length),
+      pendingSync: isPlaylistPendingSync(playlist),
+    };
+  };
+
+  const handleStreamBridgePlaylistSync = (req: Request, res: Response): void => {
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const config = getStreamBridgeIntegrationConfig();
+    if (!config) {
+      res.status(401).json({ error: 'Le compte administrateur du pont n’est plus actif.' });
+      return;
+    }
+    const owner = readUsers().find((user) => user.id === config.ownerUserId);
+    if (!owner) {
+      res.status(401).json({ error: 'Le compte administrateur du pont n’est plus actif.' });
+      return;
+    }
+    const incomingRaw = req.body?.playlists;
+    if (!Array.isArray(incomingRaw) || incomingRaw.length > 500) {
+      res.status(400).json({ error: 'La liste de playlists est invalide.' });
+      return;
+    }
+
+    const incomingPlaylists: IncomingStreamBridgePlaylist[] = [];
+    for (const raw of incomingRaw) {
+      if (
+        !raw ||
+        typeof raw.id !== 'string' ||
+        !/^[a-zA-Z0-9_-]{1,120}$/.test(raw.id) ||
+        typeof raw.name !== 'string' ||
+        !raw.name.trim() ||
+        raw.name.length > 120 ||
+        typeof raw.description !== 'string' ||
+        raw.description.length > 500 ||
+        !Array.isArray(raw.trackIds) ||
+        raw.trackIds.length > 10000 ||
+        raw.trackIds.some((id: unknown) => typeof id !== 'string' || id.length > 180)
+      ) {
+        res.status(400).json({ error: 'Une playlist contient des données invalides.' });
+        return;
+      }
+      incomingPlaylists.push({
+        id: raw.id,
+        name: raw.name,
+        description: raw.description,
+        trackIds: raw.trackIds,
+        ...(typeof raw.createdAt === 'number' ? { createdAt: raw.createdAt } : {}),
+        ...(typeof raw.updatedAt === 'number' ? { updatedAt: raw.updatedAt } : {}),
+        ...(typeof raw.artworkUrl === 'string' ? { artworkUrl: raw.artworkUrl } : {}),
+        ...(Array.isArray(raw.tracks)
+          ? { tracks: parseIncomingStreamBridgeTracks(raw.tracks) }
+          : {}),
+      });
+    }
+
+    const deletedRaw = req.body?.deletedPlaylistIds;
+    const incomingDeletedIds: IncomingPlaylistDeletion[] = [];
+    if (deletedRaw !== undefined) {
+      if (!Array.isArray(deletedRaw) || deletedRaw.length > 500) {
+        res.status(400).json({ error: 'La liste des playlists supprimées est invalide.' });
+        return;
+      }
+      for (const entry of deletedRaw) {
+        if (typeof entry === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(entry)) {
+          incomingDeletedIds.push({ id: entry });
+        } else if (
+          entry &&
+          typeof entry === 'object' &&
+          typeof (entry as Record<string, unknown>).id === 'string' &&
+          /^[a-zA-Z0-9_-]{1,120}$/.test((entry as Record<string, unknown>).id as string)
+        ) {
+          const rec = entry as Record<string, unknown>;
+          incomingDeletedIds.push({
+            id: rec.id as string,
+            ...(typeof rec.deletedAt === 'number' ? { deletedAt: rec.deletedAt } : {}),
+          });
+        } else {
+          res.status(400).json({ error: 'Un identifiant de playlist supprimée est invalide.' });
+          return;
+        }
+      }
+    }
+
+    const caller = toPublicUser(owner);
+    const settings = readSettings();
+    const catalogTracks = readCatalog()
+      .filter(
+        (item) =>
+          item.category === 'Musique' &&
+          item.mediaKind === 'audio' &&
+          canUserAccessMediaItem(caller, item, settings)
+      )
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        artistName: item.artistName || item.actors?.[0] || '',
+        collectionName: item.collectionName || '',
+      }));
+
+    const now = Date.now();
+    const existingPlaylists = readJsonStore<StreamBridgePlaylist[]>(
+      STREAMBRIDGE_PLAYLISTS_PATH,
+      []
+    );
+    const existingTombstones = readJsonStore<MusicPlaylistTombstone[]>(
+      STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH,
+      []
+    );
+
+    const merged = mergeStreamBridgePlaylists({
+      existingPlaylists,
+      existingTombstones,
+      incomingPlaylists,
+      incomingDeletedIds,
+      ownerUserId: config.ownerUserId,
+      catalogTracks,
+      now,
+    });
+    if (!merged.ok) {
+      res.status(merged.status).json({ error: merged.error });
+      return;
+    }
+
+    writeJsonStoreAtomic(STREAMBRIDGE_PLAYLISTS_PATH, merged.playlists);
+    writeJsonStoreAtomic(STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH, merged.tombstones);
+    writeJsonStoreAtomic(STREAMBRIDGE_SYNC_STATE_PATH, {
+      lastPlaylistSyncAt: now,
+      lastPlaylistSyncSummary: merged.summary,
+    } satisfies StreamBridgeSyncState);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      playlists: merged.ownerPlaylists.map(({ ownerUserId: _ownerUserId, ...playlist }) => playlist),
+      deletedPlaylistIds: merged.deletedPlaylistIds,
+      serverTime: now,
+      syncedAt: now,
+      summary: merged.summary,
+    });
+  };
+
   app.get('/api/integrations/streambridge/playlists', (req, res) => {
     if (!isStreamBridgeIntegrationRequest(req)) {
       res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
@@ -10881,13 +11089,56 @@ async function startServer() {
       res.status(401).json({ error: 'Le compte administrateur du pont n’est plus actif.' });
       return;
     }
-    const playlists = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, [])
+    const now = Date.now();
+    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
+    let changed = false;
+    const updatedPlaylists = current.map((playlist) => {
+      if (
+        isMusicPlaylistOwnedBy(playlist, config.ownerUserId, config.ownerUserId) &&
+        isPlaylistPendingSync(playlist)
+      ) {
+        changed = true;
+        return {
+          ...playlist,
+          ownerUserId: playlist.ownerUserId || config.ownerUserId,
+          lastSyncedAt: now,
+        };
+      }
+      return playlist;
+    });
+    if (changed) {
+      writeJsonStoreAtomic(STREAMBRIDGE_PLAYLISTS_PATH, updatedPlaylists);
+    }
+
+    const tombstones = prunePlaylistTombstones(
+      readJsonStore<MusicPlaylistTombstone[]>(STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH, []),
+      now
+    );
+    const deletedPlaylistIds = tombstones
+      .filter((entry) => entry.ownerUserId === config.ownerUserId)
+      .map((entry) => entry.id);
+
+    const prevSyncState = readJsonStore<StreamBridgeSyncState>(STREAMBRIDGE_SYNC_STATE_PATH, {
+      lastPlaylistSyncAt: null,
+    });
+    writeJsonStoreAtomic(STREAMBRIDGE_SYNC_STATE_PATH, {
+      ...prevSyncState,
+      lastPlaylistSyncAt: now,
+    } satisfies StreamBridgeSyncState);
+
+    const playlists = updatedPlaylists
       .filter((playlist) =>
         isMusicPlaylistOwnedBy(playlist, config.ownerUserId, config.ownerUserId)
       )
+      .sort((a, b) => b.updatedAt - a.updatedAt)
       .map(({ ownerUserId: _ownerUserId, ...playlist }) => playlist);
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ playlists });
+    res.json({
+      playlists,
+      deletedPlaylistIds,
+      serverTime: now,
+      syncedAt: now,
+    });
   });
 
   app.get('/api/music/playlists', (req, res) => {
@@ -10917,14 +11168,18 @@ async function startServer() {
       user.id,
       legacyOwnerId
     )
-      .map((playlist) => ({
-        ...playlist,
-        trackIds: playlist.trackIds.filter((id) => visibleTrackIds.has(id)),
-      }))
-      .map(({ ownerUserId: _ownerUserId, ...playlist }) => playlist)
+      .map((playlist) => formatUserPlaylistResponse(playlist, visibleTrackIds))
       .sort((a, b) => b.updatedAt - a.updatedAt);
+    const syncState = readJsonStore<StreamBridgeSyncState>(STREAMBRIDGE_SYNC_STATE_PATH, {
+      lastPlaylistSyncAt: null,
+    });
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ playlists });
+    res.json({
+      playlists,
+      lastStreamBridgeSyncAt:
+        legacyOwnerId && user.id === legacyOwnerId ? syncState.lastPlaylistSyncAt || null : null,
+      pendingSyncCount: playlists.filter((playlist) => playlist.pendingSync).length,
+    });
   });
 
   app.put('/api/music/playlists', (req, res) => {
@@ -10958,23 +11213,6 @@ async function startServer() {
       return;
     }
 
-    const settings = readSettings();
-    const visibleTrackIds = new Set(
-      readCatalog()
-        .filter(
-          (item) =>
-            item.mediaKind === 'audio' &&
-            item.category === 'Musique' &&
-            canUserAccessMediaItem(user, item, settings)
-        )
-        .map((item) => item.id)
-    );
-    const trackIds = [...new Set<string>(raw.trackIds)];
-    if (trackIds.some((id) => !visibleTrackIds.has(id))) {
-      res.status(400).json({ error: 'La playlist contient un morceau indisponible.' });
-      return;
-    }
-
     const now = Date.now();
     const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
     const legacyOwnerId = getStreamBridgeIntegrationConfig()?.ownerUserId;
@@ -10988,6 +11226,32 @@ async function startServer() {
       res.status(409).json({ error: 'Cet identifiant de playlist est déjà utilisé.' });
       return;
     }
+
+    const settings = readSettings();
+    const visibleTrackIds = new Set(
+      readCatalog()
+        .filter(
+          (item) =>
+            item.mediaKind === 'audio' &&
+            item.category === 'Musique' &&
+            canUserAccessMediaItem(user, item, settings)
+        )
+        .map((item) => item.id)
+    );
+    const previousTrackIds = new Set(previous?.trackIds || []);
+    const trackIds = [...new Set<string>(raw.trackIds)];
+    if (trackIds.some((id) => !visibleTrackIds.has(id) && !previousTrackIds.has(id))) {
+      res.status(400).json({ error: 'La playlist contient un morceau indisponible.' });
+      return;
+    }
+
+    const preservedArtworkUrl =
+      typeof raw.artworkUrl === 'string' && raw.artworkUrl.startsWith('https://')
+        ? raw.artworkUrl.slice(0, 2048)
+        : raw.artworkUrl === undefined && previous?.artworkUrl
+          ? previous.artworkUrl
+          : undefined;
+
     const playlist: StreamBridgePlaylist = {
       id: raw.id,
       ownerUserId: user.id,
@@ -10996,9 +11260,9 @@ async function startServer() {
       trackIds,
       createdAt: previous?.createdAt || now,
       updatedAt: now,
-      ...(typeof raw.artworkUrl === 'string' && raw.artworkUrl.startsWith('https://')
-        ? { artworkUrl: raw.artworkUrl.slice(0, 2048) }
-        : {}),
+      ...(preservedArtworkUrl ? { artworkUrl: preservedArtworkUrl } : {}),
+      source: 'playon',
+      lastSyncedAt: previous?.lastSyncedAt ?? null,
     };
     const playlists = [
       playlist,
@@ -11012,8 +11276,21 @@ async function startServer() {
       res.status(413).json({ error: 'Le volume des playlists partagées dépasse la limite autorisée.' });
       return;
     }
-    fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
-    res.json({ playlist });
+    writeJsonStoreAtomic(STREAMBRIDGE_PLAYLISTS_PATH, playlists);
+
+    // Clear any prior tombstone if user intentionally recreated the same playlist ID
+    const tombstones = readJsonStore<MusicPlaylistTombstone[]>(
+      STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH,
+      []
+    );
+    const filteredTombstones = tombstones.filter(
+      (entry) => !(entry.id === raw.id && entry.ownerUserId === user.id)
+    );
+    if (filteredTombstones.length !== tombstones.length) {
+      writeJsonStoreAtomic(STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH, filteredTombstones);
+    }
+
+    res.json({ playlist: formatUserPlaylistResponse(playlist, visibleTrackIds) });
   });
 
   app.delete('/api/music/playlists/:id', (req, res) => {
@@ -11041,92 +11318,23 @@ async function startServer() {
         playlist.id !== id ||
         !isMusicPlaylistOwnedBy(playlist, user.id, legacyOwnerId)
     );
-    if (playlists.length !== current.length) {
-      fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
+    const deleted = playlists.length !== current.length;
+    if (deleted) {
+      writeJsonStoreAtomic(STREAMBRIDGE_PLAYLISTS_PATH, playlists);
+      const tombstones = readJsonStore<MusicPlaylistTombstone[]>(
+        STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH,
+        []
+      );
+      writeJsonStoreAtomic(
+        STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH,
+        recordPlaylistTombstone(tombstones, id, user.id, 'playon', Date.now())
+      );
     }
-    res.json({ deleted: playlists.length !== current.length });
+    res.json({ deleted });
   });
 
-  app.put('/api/integrations/streambridge/playlists', (req, res) => {
-    if (!isStreamBridgeIntegrationRequest(req)) {
-      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
-      return;
-    }
-    const config = getStreamBridgeIntegrationConfig();
-    if (!config) {
-      res.status(401).json({ error: 'Le compte administrateur du pont n’est plus actif.' });
-      return;
-    }
-    const incoming = req.body?.playlists;
-    if (!Array.isArray(incoming) || incoming.length > 500) {
-      res.status(400).json({ error: 'La liste de playlists est invalide.' });
-      return;
-    }
-
-    const now = Date.now();
-    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, [])
-      .map((playlist) => ({
-        ...playlist,
-        ownerUserId: playlist.ownerUserId || config.ownerUserId,
-      }));
-    const playlistMap = new Map(current.map((playlist) => [playlist.id, playlist]));
-    for (const raw of incoming) {
-      if (
-        !raw ||
-        typeof raw.id !== 'string' ||
-        !/^[a-zA-Z0-9_-]{1,120}$/.test(raw.id) ||
-        typeof raw.name !== 'string' ||
-        !raw.name.trim() ||
-        raw.name.length > 120 ||
-        typeof raw.description !== 'string' ||
-        raw.description.length > 500 ||
-        !Array.isArray(raw.trackIds) ||
-        raw.trackIds.length > 10000 ||
-        raw.trackIds.some((id: unknown) => typeof id !== 'string' || id.length > 180)
-      ) {
-        res.status(400).json({ error: 'Une playlist contient des données invalides.' });
-        return;
-      }
-      const previous = playlistMap.get(raw.id);
-      if (
-        previous &&
-        !isMusicPlaylistOwnedBy(previous, config.ownerUserId, config.ownerUserId)
-      ) {
-        res.status(409).json({ error: 'Une playlist privée utilise déjà cet identifiant.' });
-        return;
-      }
-      playlistMap.set(raw.id, {
-        id: raw.id,
-        ownerUserId: config.ownerUserId,
-        name: raw.name.trim(),
-        description: raw.description.trim(),
-        trackIds: [...new Set<string>(raw.trackIds)],
-        createdAt: previous?.createdAt || now,
-        updatedAt: now,
-        ...(typeof raw.artworkUrl === 'string' && raw.artworkUrl.startsWith('https://')
-          ? { artworkUrl: raw.artworkUrl.slice(0, 2048) }
-          : {}),
-      });
-    }
-
-    const sharedPlaylists = [...playlistMap.values()];
-    const sharedTrackCount = sharedPlaylists.reduce(
-      (total, playlist) => total + playlist.trackIds.length,
-      0
-    );
-    if (sharedPlaylists.length > 500 || sharedTrackCount > 100000) {
-      res.status(413).json({ error: 'Le volume des playlists partagées dépasse la limite autorisée.' });
-      return;
-    }
-
-    const playlists = sharedPlaylists.sort((a, b) => b.updatedAt - a.updatedAt);
-    fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
-    res.json({
-      playlists: playlists
-        .filter((playlist) => playlist.ownerUserId === config.ownerUserId)
-        .map(({ ownerUserId: _ownerUserId, ...playlist }) => playlist),
-    });
-  });
+  app.put('/api/integrations/streambridge/playlists', handleStreamBridgePlaylistSync);
+  app.post('/api/integrations/streambridge/playlists/sync', handleStreamBridgePlaylistSync);
 
   app.delete('/api/integrations/streambridge/playlists/:id', (req, res) => {
     if (!isStreamBridgeIntegrationRequest(req)) {
@@ -11143,16 +11351,26 @@ async function startServer() {
       res.status(400).json({ error: 'Identifiant de playlist invalide.' });
       return;
     }
+    const now = Date.now();
     const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
     const playlists = current.filter(
       (playlist) =>
         playlist.id !== id ||
         !isMusicPlaylistOwnedBy(playlist, config.ownerUserId, config.ownerUserId)
     );
-    if (playlists.length !== current.length) {
-      fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
+    const deleted = playlists.length !== current.length;
+    if (deleted) {
+      writeJsonStoreAtomic(STREAMBRIDGE_PLAYLISTS_PATH, playlists);
     }
-    res.json({ deleted: playlists.length !== current.length });
+    const tombstones = readJsonStore<MusicPlaylistTombstone[]>(
+      STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH,
+      []
+    );
+    writeJsonStoreAtomic(
+      STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH,
+      recordPlaylistTombstone(tombstones, id, config.ownerUserId, 'streambridge', now)
+    );
+    res.json({ deleted, deletedAt: now });
   });
 
   // Network discovery & external configuration

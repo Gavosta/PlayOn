@@ -41,9 +41,14 @@ export interface MusicPlaylist {
   name: string;
   description: string;
   trackIds: string[];
+  playableTrackIds?: string[];
+  unavailableTrackCount?: number;
   createdAt: number;
   updatedAt: number;
   artworkUrl?: string;
+  source?: 'playon' | 'streambridge';
+  lastSyncedAt?: number | null;
+  pendingSync?: boolean;
 }
 
 export type TranscodeVideoCodec = 'auto' | 'h264' | 'h265';

@@ -11,6 +11,20 @@ interface IntegrationStatus {
   externalUrl: string;
   musicTrackCount: number;
   sharedPlaylistCount: number;
+  pendingPlaylistSyncCount?: number;
+  lastPlaylistSyncAt?: number | null;
+}
+
+function formatSyncDate(timestamp?: number | null): string {
+  if (!timestamp || !Number.isFinite(timestamp)) return 'Aucune synchronisation enregistrée';
+  try {
+    return new Intl.DateTimeFormat('fr-FR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(new Date(timestamp));
+  } catch {
+    return '—';
+  }
 }
 
 async function readJson<T>(response: Response): Promise<T> {
@@ -108,7 +122,7 @@ export function StreamBridgeIntegrationPanel({ authToken }: StreamBridgeIntegrat
             <h2 className="text-lg font-semibold text-[#F4F5F7]">Connexion PlayOn ↔ StreamBridge</h2>
             <p className="mt-1 text-sm leading-relaxed text-[#9AA3B2]">
               StreamBridge peut lire les morceaux audio hébergés dans la bibliothèque Musique de
-              PlayOn et synchroniser les playlists sans copier les fichiers.
+              PlayOn et synchroniser les playlists dans les deux sens sans copier les fichiers.
             </p>
           </div>
         </div>
@@ -127,24 +141,38 @@ export function StreamBridgeIntegrationPanel({ authToken }: StreamBridgeIntegrat
               {status?.configured ? 'Clé configurée' : 'Pas encore connecté'}
             </p>
             {status?.configured && (
-              <p className="mt-1 text-xs text-[#9AA3B2]">
-                {status.musicTrackCount} morceau(x) disponible(s) ·{' '}
-                {status.sharedPlaylistCount} playlist(s) partagée(s)
-              </p>
+              <>
+                <p className="mt-1 text-xs text-[#9AA3B2]">
+                  {status.musicTrackCount} morceau(x) disponible(s) ·{' '}
+                  {status.sharedPlaylistCount} playlist(s) partagée(s)
+                  {status.pendingPlaylistSyncCount
+                    ? ` · ${status.pendingPlaylistSyncCount} en attente de synchro`
+                    : ''}
+                </p>
+                <p className="mt-1 text-[11px] text-[#9AA3B2]">
+                  Dernière synchro playlists : {formatSyncDate(status.lastPlaylistSyncAt)}
+                </p>
+              </>
             )}
           </div>
         </div>
 
         <div className="rounded-xl border border-white/[0.06] bg-[#090B10] p-4 text-sm leading-relaxed text-[#D1D5DB]">
-          <p className="font-semibold text-[#F4F5F7]">Fonctionnement du partage</p>
+          <p className="font-semibold text-[#F4F5F7]">Synchronisation bidirectionnelle des playlists</p>
           <p className="mt-1">
-            Les fichiers restent dans les dossiers du serveur PlayOn. Les titres importés depuis
-            un appareil ou une source privée dans StreamBridge ne peuvent pas être lus par PlayOn
-            tant qu’ils ne sont pas eux-mêmes accessibles par une URL ou un dossier serveur.
+            Lorsque StreamBridge se synchronise, ses playlists sont importées dans PlayOn (avec
+            association automatique des morceaux par identifiant ou titre/artiste) et toutes les
+            modifications ou suppressions faites dans PlayOn sont renvoyées à StreamBridge sans
+            être écrasées.
           </p>
           <p className="mt-2 text-xs text-[#9AA3B2]">
-            Définissez d’abord l’adresse HTTPS dans l’onglet Réseau, puis générez une clé et
-            renseignez ces deux valeurs dans StreamBridge.
+            Les fichiers restent dans les dossiers du serveur PlayOn. Les pistes propres à
+            StreamBridge qui ne sont pas encore sur PlayOn sont conservées dans la playlist lors
+            de la resynchronisation.
+          </p>
+          <p className="mt-2 text-xs text-[#9AA3B2]">
+            Endpoints : <code className="font-mono">GET / PUT /api/integrations/streambridge/playlists</code>{' '}
+            et <code className="font-mono">POST /api/integrations/streambridge/playlists/sync</code>.
           </p>
           <p className="mt-2 text-xs text-[#FDBA74]">
             Attention : une adresse Tailscale standard en *.ts.net reste privée. Pour que

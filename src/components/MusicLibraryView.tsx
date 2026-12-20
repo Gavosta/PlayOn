@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   Music2,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -11,6 +12,7 @@ import {
   Search,
   Shuffle,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { MediaItem, MusicPlaylist, MusicRepeatMode } from '../types/media';
 import { getFastCoverUrl } from '../utils/format';
@@ -39,11 +41,30 @@ interface MusicLibraryViewProps {
   onConfigureStreamBridge: () => void;
 }
 
+interface PlaylistApiResponse {
+  playlists?: MusicPlaylist[];
+  playlist?: MusicPlaylist;
+  lastStreamBridgeSyncAt?: number | null;
+  pendingSyncCount?: number;
+}
+
 function formatBitrate(bitrateKbps?: number): string {
   if (!bitrateKbps || !Number.isFinite(bitrateKbps)) return '—';
   return bitrateKbps >= 1000
     ? `${(bitrateKbps / 1000).toFixed(1)} Mb/s`
     : `${Math.round(bitrateKbps)} kb/s`;
+}
+
+function formatSyncTimestamp(timestamp?: number | null): string {
+  if (!timestamp || !Number.isFinite(timestamp)) return '';
+  try {
+    return new Intl.DateTimeFormat('fr-FR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(new Date(timestamp));
+  } catch {
+    return '';
+  }
 }
 
 export function MusicLibraryView({
@@ -63,8 +84,19 @@ export function MusicLibraryView({
   const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(new Set());
   const [playlistName, setPlaylistName] = useState('');
   const [playlists, setPlaylists] = useState<MusicPlaylist[]>([]);
+  const [lastStreamBridgeSyncAt, setLastStreamBridgeSyncAt] = useState<number | null>(null);
   const [playlistError, setPlaylistError] = useState('');
+  const [playlistFeedback, setPlaylistFeedback] = useState('');
+  const [isRefreshingPlaylists, setIsRefreshingPlaylists] = useState(false);
   const [isSavingPlaylist, setIsSavingPlaylist] = useState(false);
+
+  // Inline editor state for modifying an existing playlist in PlayOn
+  const [editingPlaylistId, setEditingPlaylistId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editTrackIds, setEditTrackIds] = useState<string[]>([]);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
   const availableGenres = useMemo(() => extractMusicGenres(catalog), [catalog]);
   const effectiveGenreFilter = useMemo(
     () => (availableGenres.includes(selectedGenre) ? selectedGenre : ''),
@@ -74,11 +106,19 @@ export function MusicLibraryView({
     () => filterAndSortMusicTracks(catalog, query, sortDirection, effectiveGenreFilter),
     [catalog, query, sortDirection, effectiveGenreFilter]
   );
-  const totalTracks = useMemo(
+  const musicTracksById = useMemo(
     () =>
-      catalog.filter((item) => item.mediaKind === 'audio' && item.category === 'Musique')
-        .length,
+      new Map(
+        catalog
+          .filter((item) => item.mediaKind === 'audio' && item.category === 'Musique')
+          .map((item) => [item.id, item])
+      ),
     [catalog]
+  );
+  const totalTracks = musicTracksById.size;
+  const pendingSyncCount = useMemo(
+    () => playlists.filter((playlist) => Boolean(playlist.pendingSync)).length,
+    [playlists]
   );
 
   const playlistRequest = useCallback(
@@ -97,25 +137,36 @@ export function MusicLibraryView({
           | null;
         throw new Error(result?.error || 'Impossible de synchroniser les playlists.');
       }
-      return response.json() as Promise<{ playlists?: MusicPlaylist[]; playlist?: MusicPlaylist }>;
+      return response.json() as Promise<PlaylistApiResponse>;
     },
     [authToken]
   );
 
-  const refreshPlaylists = useCallback(async () => {
-    try {
-      const result = await playlistRequest('/api/music/playlists');
-      setPlaylists(result.playlists || []);
-      setPlaylistError('');
-    } catch (error) {
-      setPlaylistError(
-        error instanceof Error ? error.message : 'Impossible de charger les playlists.'
-      );
-    }
-  }, [playlistRequest]);
+  const refreshPlaylists = useCallback(
+    async (showFeedback = false) => {
+      setIsRefreshingPlaylists(true);
+      if (showFeedback) setPlaylistFeedback('');
+      try {
+        const result = await playlistRequest('/api/music/playlists');
+        setPlaylists(result.playlists || []);
+        setLastStreamBridgeSyncAt(result.lastStreamBridgeSyncAt ?? null);
+        setPlaylistError('');
+        if (showFeedback) {
+          setPlaylistFeedback('Playlists actualisées depuis le serveur.');
+        }
+      } catch (error) {
+        setPlaylistError(
+          error instanceof Error ? error.message : 'Impossible de charger les playlists.'
+        );
+      } finally {
+        setIsRefreshingPlaylists(false);
+      }
+    },
+    [playlistRequest]
+  );
 
   useEffect(() => {
-    void refreshPlaylists();
+    void refreshPlaylists(false);
   }, [refreshPlaylists]);
 
   const startPlayback = (queue: MediaItem[], firstTrackId: string) => {
@@ -128,6 +179,14 @@ export function MusicLibraryView({
     if (firstTrack) onPlay(firstTrack, playbackQueue, shuffle, repeatMode);
   };
 
+  const upsertPlaylistInState = (savedPlaylist: MusicPlaylist) => {
+    setPlaylists((current) =>
+      [savedPlaylist, ...current.filter((entry) => entry.id !== savedPlaylist.id)].sort(
+        (a, b) => b.updatedAt - a.updatedAt
+      )
+    );
+  };
+
   const createPlaylist = async () => {
     const name = playlistName.trim();
     if (!name || selectedTrackIds.size === 0) return;
@@ -137,6 +196,7 @@ export function MusicLibraryView({
     if (trackIds.length === 0) return;
     setIsSavingPlaylist(true);
     setPlaylistError('');
+    setPlaylistFeedback('');
     try {
       const generatedId =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -154,11 +214,13 @@ export function MusicLibraryView({
         }),
       });
       if (result.playlist) {
-        const savedPlaylist = result.playlist;
-        setPlaylists((current) => [savedPlaylist, ...current]);
+        upsertPlaylistInState(result.playlist);
       }
       setPlaylistName('');
       setSelectedTrackIds(new Set());
+      setPlaylistFeedback(
+        'Playlist créée. Elle sera synchronisée lors de la prochaine synchronisation depuis StreamBridge.'
+      );
     } catch (error) {
       setPlaylistError(
         error instanceof Error ? error.message : 'Impossible d’enregistrer la playlist.'
@@ -168,13 +230,107 @@ export function MusicLibraryView({
     }
   };
 
+  const startEditingPlaylist = (playlist: MusicPlaylist) => {
+    setEditingPlaylistId(playlist.id);
+    setEditName(playlist.name);
+    setEditDescription(playlist.description || '');
+    setEditTrackIds([...playlist.trackIds]);
+    setPlaylistError('');
+    setPlaylistFeedback('');
+  };
+
+  const cancelEditingPlaylist = () => {
+    setEditingPlaylistId(null);
+    setEditName('');
+    setEditDescription('');
+    setEditTrackIds([]);
+  };
+
+  const moveEditTrack = (index: number, delta: -1 | 1) => {
+    setEditTrackIds((current) => {
+      const nextIndex = index + delta;
+      if (nextIndex < 0 || nextIndex >= current.length) return current;
+      const copy = [...current];
+      const [item] = copy.splice(index, 1);
+      copy.splice(nextIndex, 0, item);
+      return copy;
+    });
+  };
+
+  const removeEditTrack = (trackId: string) => {
+    setEditTrackIds((current) => current.filter((id) => id !== trackId));
+  };
+
+  const addSelectedTracksToEdit = () => {
+    if (selectedTrackIds.size === 0) return;
+    const orderedSelected = filterAndSortMusicTracks(catalog, '', sortDirection)
+      .filter((track) => selectedTrackIds.has(track.id))
+      .map((track) => track.id);
+    setEditTrackIds((current) => {
+      const seen = new Set(current);
+      const next = [...current];
+      for (const id of orderedSelected) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          next.push(id);
+        }
+      }
+      return next;
+    });
+    setSelectedTrackIds(new Set());
+  };
+
+  const saveEditedPlaylist = async (playlist: MusicPlaylist) => {
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      setPlaylistError('Le nom de la playlist ne peut pas être vide.');
+      return;
+    }
+    setIsSavingEdit(true);
+    setPlaylistError('');
+    setPlaylistFeedback('');
+    try {
+      const result = await playlistRequest('/api/music/playlists', {
+        method: 'PUT',
+        body: JSON.stringify({
+          playlist: {
+            id: playlist.id,
+            name: trimmedName,
+            description: editDescription.trim(),
+            trackIds: editTrackIds,
+          },
+        }),
+      });
+      if (result.playlist) {
+        upsertPlaylistInState(result.playlist);
+      }
+      cancelEditingPlaylist();
+      setPlaylistFeedback(
+        'Modifications enregistrées. Elles seront transmises à StreamBridge lors de la prochaine synchronisation.'
+      );
+    } catch (error) {
+      setPlaylistError(
+        error instanceof Error ? error.message : 'Impossible de modifier la playlist.'
+      );
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
   const deletePlaylist = async (playlist: MusicPlaylist) => {
     setPlaylistError('');
+    setPlaylistFeedback('');
     try {
       await playlistRequest(`/api/music/playlists/${encodeURIComponent(playlist.id)}`, {
         method: 'DELETE',
       });
       setPlaylists((current) => current.filter((entry) => entry.id !== playlist.id));
+      if (editingPlaylistId === playlist.id) {
+        cancelEditingPlaylist();
+      }
+      setPlaylistFeedback(
+        'Playlist supprimée. La suppression sera répercutée lors de la prochaine synchronisation StreamBridge.'
+      );
     } catch (error) {
       setPlaylistError(
         error instanceof Error ? error.message : 'Impossible de supprimer la playlist.'
@@ -183,15 +339,13 @@ export function MusicLibraryView({
   };
 
   const getPlaylistTracks = (playlist: MusicPlaylist) => {
-    const byId = new Map(
-      catalog
-        .filter((item) => item.mediaKind === 'audio' && item.category === 'Musique')
-        .map((item) => [item.id, item])
-    );
-    return playlist.trackIds
-      .map((trackId) => byId.get(trackId))
+    const playableIds = playlist.playableTrackIds ?? playlist.trackIds;
+    return playableIds
+      .map((trackId) => musicTracksById.get(trackId))
       .filter((track): track is MediaItem => Boolean(track));
   };
+
+  const lastSyncLabel = formatSyncTimestamp(lastStreamBridgeSyncAt);
 
   return (
     <section className="mx-auto w-full max-w-7xl space-y-5">
@@ -295,10 +449,22 @@ export function MusicLibraryView({
       </header>
 
       <aside className="flex flex-col gap-3 rounded-2xl border border-[#FB923C]/20 bg-[#11151E] p-4 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm leading-relaxed text-[#9AA3B2]">
-          Les playlists sont partagées avec StreamBridge : les changements faits dans l’un sont
-          disponibles dans l’autre, sans copier les fichiers audio.
-        </p>
+        <div className="space-y-1">
+          <p className="text-sm leading-relaxed text-[#9AA3B2]">
+            Les playlists créées dans StreamBridge sont importées automatiquement sur PlayOn lors
+            de la synchronisation. Toute modification effectuée ici est renvoyée à StreamBridge à
+            la prochaine synchronisation depuis StreamBridge.
+          </p>
+          {(lastSyncLabel || pendingSyncCount > 0) && (
+            <p className="text-xs text-[#D1D5DB]">
+              {lastSyncLabel ? `Dernière synchro StreamBridge : ${lastSyncLabel}` : ''}
+              {lastSyncLabel && pendingSyncCount > 0 ? ' · ' : ''}
+              {pendingSyncCount > 0
+                ? `${pendingSyncCount} modification${pendingSyncCount === 1 ? '' : 's'} en attente de synchro`
+                : ''}
+            </p>
+          )}
+        </div>
         {isAdmin && (
           <button
             type="button"
@@ -311,15 +477,16 @@ export function MusicLibraryView({
       </aside>
 
       <section className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#11151E] p-4">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-[#F4F5F7]">Playlists partagées</h2>
           <button
             type="button"
-            onClick={() => void refreshPlaylists()}
-            className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-white/10 px-3 text-xs text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-white"
+            onClick={() => void refreshPlaylists(true)}
+            disabled={isRefreshingPlaylists}
+            className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-white/10 px-3 text-xs text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-white disabled:opacity-50"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Synchroniser StreamBridge
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingPlaylists ? 'animate-spin' : ''}`} />
+            Actualiser les playlists
           </button>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
@@ -346,42 +513,215 @@ export function MusicLibraryView({
         {playlistError && (
           <p role="alert" className="text-sm text-red-300">{playlistError}</p>
         )}
-        {playlists.length > 0 && (
+        {playlistFeedback && !playlistError && (
+          <p role="status" className="text-xs text-[#86EFAC]">{playlistFeedback}</p>
+        )}
+        {playlists.length === 0 ? (
+          <p className="py-2 text-xs text-[#9AA3B2]">
+            Aucune playlist pour le moment. Sélectionnez des morceaux ci-dessous pour en créer une,
+            ou lancez une synchronisation depuis StreamBridge pour importer vos playlists.
+          </p>
+        ) : (
           <ul className="divide-y divide-white/[0.06]">
             {playlists.map((playlist) => {
               const playlistTracks = getPlaylistTracks(playlist);
+              const unavailableCount =
+                playlist.unavailableTrackCount ??
+                Math.max(0, playlist.trackIds.length - playlistTracks.length);
+              const isEditing = editingPlaylistId === playlist.id;
+              const statusLabel = playlist.pendingSync
+                ? 'Modifiée · synchro en attente'
+                : playlist.source === 'streambridge'
+                  ? 'Importée de StreamBridge'
+                  : playlist.lastSyncedAt
+                    ? 'Synchronisée'
+                    : '';
+
               return (
                 <li
                   key={playlist.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
+                  className="py-3 first:pt-1 last:pb-1"
                 >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-[#F4F5F7]">
-                      {playlist.name}
-                    </p>
-                    <p className="text-xs text-[#9AA3B2]">
-                      {playlistTracks.length} morceau{playlistTracks.length === 1 ? '' : 'x'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => startPlayback(playlistTracks, playlistTracks[0]?.id || '')}
-                      disabled={playlistTracks.length === 0}
-                      className="inline-flex min-h-9 items-center gap-2 rounded-lg bg-[#FB923C]/15 px-3 text-sm text-[#FDBA74] hover:bg-[#FB923C]/25 disabled:opacity-40"
-                    >
-                      <Play className="h-4 w-4 fill-current" />
-                      Lire
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void deletePlaylist(playlist)}
-                      aria-label={`Supprimer la playlist ${playlist.name}`}
-                      className="flex h-9 w-9 items-center justify-center rounded-lg text-[#9AA3B2] hover:bg-white/10 hover:text-red-300"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
+                  {isEditing ? (
+                    <div className="space-y-3 rounded-xl border border-[#FB923C]/30 bg-[#090B10] p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-[#FDBA74]">
+                          Modifier la playlist
+                        </p>
+                        <button
+                          type="button"
+                          onClick={cancelEditingPlaylist}
+                          aria-label="Annuler la modification"
+                          className="rounded-lg p-1 text-[#9AA3B2] hover:bg-white/10 hover:text-white"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={editName}
+                          onChange={(event) => setEditName(event.target.value)}
+                          maxLength={120}
+                          aria-label="Nom de la playlist"
+                          placeholder="Nom de la playlist"
+                          className="min-h-10 rounded-lg border border-white/10 bg-[#11151E] px-3 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:border-[#FB923C] focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={editDescription}
+                          onChange={(event) => setEditDescription(event.target.value)}
+                          maxLength={500}
+                          aria-label="Description de la playlist"
+                          placeholder="Description (optionnelle)"
+                          className="min-h-10 rounded-lg border border-white/10 bg-[#11151E] px-3 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:border-[#FB923C] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-[#9AA3B2]">
+                          {editTrackIds.length} morceau{editTrackIds.length === 1 ? '' : 'x'} dans
+                          la playlist
+                        </p>
+                        {selectedTrackIds.size > 0 && (
+                          <button
+                            type="button"
+                            onClick={addSelectedTracksToEdit}
+                            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-[#FB923C]/40 bg-[#FB923C]/10 px-2.5 text-xs font-medium text-[#FDBA74] hover:bg-[#FB923C]/20"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Ajouter la sélection ({selectedTrackIds.size})
+                          </button>
+                        )}
+                      </div>
+
+                      {editTrackIds.length > 0 ? (
+                        <ul className="max-h-56 divide-y divide-white/[0.05] overflow-y-auto rounded-lg border border-white/[0.06] bg-[#11151E]">
+                          {editTrackIds.map((trackId, index) => {
+                            const track = musicTracksById.get(trackId);
+                            return (
+                              <li
+                                key={`${trackId}-${index}`}
+                                className="flex items-center justify-between gap-2 px-3 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-medium text-[#F4F5F7]">
+                                    {track ? track.title || track.filename : 'Piste StreamBridge'}
+                                  </p>
+                                  <p className="truncate text-[11px] text-[#9AA3B2]">
+                                    {track
+                                      ? [track.artistName, track.collectionName]
+                                          .filter(Boolean)
+                                          .join(' · ') || 'PlayOn'
+                                      : 'Indisponible sur PlayOn (conservée pour StreamBridge)'}
+                                  </p>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => moveEditTrack(index, -1)}
+                                    disabled={index === 0}
+                                    aria-label="Monter le morceau"
+                                    className="flex h-7 w-7 items-center justify-center rounded-md text-[#9AA3B2] hover:bg-white/10 hover:text-white disabled:opacity-30"
+                                  >
+                                    <ArrowUp className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => moveEditTrack(index, 1)}
+                                    disabled={index === editTrackIds.length - 1}
+                                    aria-label="Descendre le morceau"
+                                    className="flex h-7 w-7 items-center justify-center rounded-md text-[#9AA3B2] hover:bg-white/10 hover:text-white disabled:opacity-30"
+                                  >
+                                    <ArrowDown className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeEditTrack(trackId)}
+                                    aria-label="Retirer le morceau de la playlist"
+                                    className="flex h-7 w-7 items-center justify-center rounded-md text-[#9AA3B2] hover:bg-white/10 hover:text-red-300"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <p className="text-xs text-[#9AA3B2]">
+                          Aucun morceau. Cochez des titres dans la bibliothèque ci-dessous puis
+                          cliquez sur « Ajouter la sélection ».
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={cancelEditingPlaylist}
+                          className="min-h-9 rounded-lg border border-white/10 px-3 text-xs text-[#D1D5DB] hover:bg-white/5"
+                        >
+                          Annuler
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void saveEditedPlaylist(playlist)}
+                          disabled={!editName.trim() || isSavingEdit}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#FB923C] px-3.5 text-xs font-semibold text-[#090B10] hover:bg-[#FDBA74] disabled:opacity-40"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          Enregistrer
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-[#F4F5F7]">
+                          {playlist.name}
+                        </p>
+                        {playlist.description && (
+                          <p className="mt-0.5 truncate text-xs text-[#9AA3B2]">
+                            {playlist.description}
+                          </p>
+                        )}
+                        <p className="mt-0.5 text-xs text-[#9AA3B2]">
+                          {playlistTracks.length} morceau{playlistTracks.length === 1 ? '' : 'x'}
+                          {unavailableCount > 0
+                            ? ` · ${unavailableCount} indisponible${unavailableCount === 1 ? '' : 's'} sur PlayOn`
+                            : ''}
+                          {statusLabel ? ` · ${statusLabel}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => startPlayback(playlistTracks, playlistTracks[0]?.id || '')}
+                          disabled={playlistTracks.length === 0}
+                          className="inline-flex min-h-9 items-center gap-2 rounded-lg bg-[#FB923C]/15 px-3 text-sm text-[#FDBA74] hover:bg-[#FB923C]/25 disabled:opacity-40"
+                        >
+                          <Play className="h-4 w-4 fill-current" />
+                          Lire
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => startEditingPlaylist(playlist)}
+                          aria-label={`Modifier la playlist ${playlist.name}`}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg text-[#9AA3B2] hover:bg-white/10 hover:text-white"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void deletePlaylist(playlist)}
+                          aria-label={`Supprimer la playlist ${playlist.name}`}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg text-[#9AA3B2] hover:bg-white/10 hover:text-red-300"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </li>
               );
             })}
