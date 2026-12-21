@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
-import { parseMediaFromPath } from './metadataLookup';
+import { extractExplicitYearFromText, parseMediaFromPath } from './metadataLookup';
 
 test('classifies a year-labelled movie under a series library as a film', () => {
   const root = path.resolve('/media/Series');
@@ -41,5 +41,19 @@ test('extracts release year from standalone 2026 subfolder without treating 2026
   assert.equal(parsed.year, 2026);
   assert.equal(parsed.detectedCategory, 'Film');
   assert.equal(parsed.detectedGenre, undefined);
+});
+
+test('extracts bracketed and underscore-delimited release years from filenames', () => {
+  const root = path.resolve('/media/Films');
+  const bracketed = parseMediaFromPath(
+    path.join(root, 'Nouveau Film [2026] [1080p].mkv'),
+    root,
+    'Film'
+  );
+  assert.equal(bracketed.cleanTitle, 'Nouveau Film');
+  assert.equal(bracketed.year, 2026);
+
+  assert.equal(extractExplicitYearFromText('Nouveau Film [2026] [1080p].mkv'), 2026);
+  assert.equal(extractExplicitYearFromText('Nouveau_Film_2026_1080p.mkv'), 2026);
 });
 

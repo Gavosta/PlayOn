@@ -68,10 +68,17 @@ const GENERIC_WRAPPER_DIR_REGEX =
 const GENERIC_MEDIA_FILENAME_REGEX =
   /^(?:video|movie|film|media|main|feature|stream|track|audio|song|piste|episode|ep|disc|cd|part|partie|clip|output|recording|vid|mov|img)?[\s._-]*\d{0,4}$|^s\d{1,2}\s*e\d{1,3}$|^\d{1,2}x\d{1,3}$/i;
 
+function normalizeBracketedYears(raw: string): string {
+  return raw
+    .replace(/\[\s*(19\d{2}|20[0-3]\d)\s*\]/g, ' $1 ')
+    .replace(/\(\s*(19\d{2}|20[0-3]\d)\s*\)/g, ' $1 ');
+}
+
 export function extractExplicitYearFromText(raw: string): number | undefined {
   if (!raw) return undefined;
-  const cleaned = raw
+  const cleaned = normalizeBracketedYears(raw)
     .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[._]+/g, ' ')
     .replace(/\b(2160p|1080p|720p|480p|x264|x265|h264|h265)\b/gi, ' ');
   const matches = [...cleaned.matchAll(/\b(19\d{2}|20[0-3]\d)\b/g)];
   if (matches.length === 0) return undefined;
@@ -199,9 +206,8 @@ function buildImdbQueryVariants(query: string): string[] {
 }
 
 function extractTitleAndYear(raw: string): { title: string; year?: number } {
-  let working = raw
+  let working = normalizeBracketedYears(raw)
     .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\(\s*(?:19\d{2}|20\d{2})\s*\)/g, (m) => ` ${m.replace(/[()]/g, '').trim()} `)
     .replace(/[._]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -237,9 +243,8 @@ export function parseMediaFilename(
   parentFolderName?: string
 ): ParsedFilenameInfo {
   const baseNoExt = path.basename(rawName, path.extname(rawName));
-  let working = baseNoExt
+  let working = normalizeBracketedYears(baseNoExt)
     .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\(\s*(?:19\d{2}|20\d{2})\s*\)/g, (m) => ` ${m.replace(/[()]/g, '').trim()} `)
     .replace(/[._]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

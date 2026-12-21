@@ -3340,7 +3340,12 @@ async function applyMetadataCandidateToItem(
     genre: nextGenre,
     collectionName: nextCollectionName,
     description: nextDescription,
-    seriesName: item.seriesName || chosen.seriesName,
+    seriesName:
+      nextCategory === 'Séries' ||
+      item.seasonNumber !== undefined ||
+      item.episodeNumber !== undefined
+        ? item.seriesName || chosen.seriesName
+        : item.seriesName,
     actors: chosen.actors?.length ? chosen.actors : item.actors,
     posterUrl: finalPoster,
     backdropUrl: finalBackdrop,
@@ -4007,8 +4012,14 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
             existingMatch.metadataSource !== 'Manuel' &&
             existingMatch.metadataSource !== 'Upload local'
           ) {
+            const isStandaloneNonSeries =
+              (nextCategory === 'Film' || nextCategory === 'Documentaire') &&
+              parsed.seasonNumber === undefined &&
+              parsed.episodeNumber === undefined &&
+              existingMatch.seasonNumber === undefined &&
+              existingMatch.episodeNumber === undefined;
             const nextSeriesName =
-              parsed.seriesName || (nextCategory === 'Film' ? undefined : existingMatch.seriesName);
+              parsed.seriesName || (isStandaloneNonSeries ? undefined : existingMatch.seriesName);
             const nextSeasonNumber =
               parsed.seasonNumber ??
               (nextCategory === 'Film' ? undefined : existingMatch.seasonNumber);

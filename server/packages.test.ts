@@ -87,6 +87,20 @@ describe('Windows Player package', () => {
     assert.match(playerSource, /mainForm\.Hide\(\);\s*\n\s*if \(mainForm\.ShowInTaskbar\) mainForm\.ShowInTaskbar = false;/);
     assert.match(playerSource, /QuitCompletely\(\)/);
     assert.match(playerSource, /releases\/expanded_assets/);
+    const clientIss = built.entries.find((entry) => entry.name.endsWith('/PlayOn-Client-Setup.iss'))
+      ?.content;
+    const installClientPs1 = built.entries.find((entry) =>
+      entry.name.endsWith('/Install-Windows-Client.ps1')
+    )?.content;
+    assert.ok(clientIss);
+    assert.ok(installClientPs1);
+    assert.match(clientIss, /UsePreviousTasks=yes/);
+    assert.match(clientIss, /Name: "desktopicon"/);
+    assert.match(clientIss, /Name: "startmenuicon"/);
+    assert.match(clientIss, /Name: "\{autodesktop\}\\PlayOn Player"; .*Tasks: desktopicon/);
+    assert.match(clientIss, /Name: "\{group\}\\PlayOn Player"; .*Tasks: startmenuicon/);
+    assert.match(installClientPs1, /Read-Host "Creer un raccourci PlayOn Player sur le Bureau/);
+    assert.match(installClientPs1, /Read-Host "Creer un raccourci PlayOn Player dans le menu Demarrer/);
   });
 });
 
@@ -163,6 +177,17 @@ describe('Windows Host Admin package', () => {
     assert.match(hostSource, /CompareSemver\(latestHostVersion, "[^"]+"\) <= 0/);
     assert.match(preUpdateSource, /PlayOn-InnoSetup-PreUpdate\.log/);
     assert.match(startPs1, /Length -gt 1024/);
+    const installHostPs1 = built.entries.find((entry) =>
+      entry.name.endsWith('/Install-Windows-Host.ps1')
+    )?.content;
+    assert.ok(installHostPs1);
+    assert.match(issSource, /UsePreviousTasks=yes/);
+    assert.match(issSource, /Name: "desktopicon"/);
+    assert.match(issSource, /Name: "startmenuicon"/);
+    assert.match(issSource, /Name: "\{autodesktop\}\\PlayOn Host Admin"; .*Tasks: desktopicon/);
+    assert.match(issSource, /Name: "\{group\}\\PlayOn Host Admin"; .*Tasks: startmenuicon/);
+    assert.match(installHostPs1, /Read-Host "Creer un raccourci PlayOn Host Admin sur le Bureau/);
+    assert.match(installHostPs1, /Read-Host "Creer un raccourci PlayOn Host Admin dans le menu Demarrer/);
   });
 });
 

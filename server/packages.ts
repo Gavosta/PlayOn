@@ -3140,8 +3140,29 @@ $WshShell = New-Object -ComObject WScript.Shell
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $StartMenu = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs"
 $IcoPath = Join-Path $PSScriptRoot "playon.ico"
+$CreateDesktopShortcut = $true
+$CreateStartMenuShortcut = $true
+if ([Environment]::UserInteractive) {
+  try {
+    $DesktopChoice = Read-Host "Creer un raccourci PlayOn Host Admin sur le Bureau ? (O/n)"
+    if ($DesktopChoice -match '^(n|non|no|0)$') { $CreateDesktopShortcut = $false }
+    $StartMenuChoice = Read-Host "Creer un raccourci PlayOn Host Admin dans le menu Demarrer ? (O/n)"
+    if ($StartMenuChoice -match '^(n|non|no|0)$') { $CreateStartMenuShortcut = $false }
+  } catch {}
+}
+$TargetDirs = @()
+if ($CreateDesktopShortcut) { $TargetDirs += $Desktop }
+if ($CreateStartMenuShortcut) { $TargetDirs += $StartMenu }
 foreach ($dir in @($Desktop, $StartMenu)) {
   Remove-Item (Join-Path $dir "LibreStream Host Admin.lnk") -Force -ErrorAction SilentlyContinue
+}
+if (-not $CreateDesktopShortcut) {
+  Remove-Item (Join-Path $Desktop "PlayOn Host Admin.lnk") -Force -ErrorAction SilentlyContinue
+}
+if (-not $CreateStartMenuShortcut) {
+  Remove-Item (Join-Path $StartMenu "PlayOn Host Admin.lnk") -Force -ErrorAction SilentlyContinue
+}
+foreach ($dir in $TargetDirs) {
   $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "PlayOn Host Admin.lnk"))
   if (Test-Path $ExePath) {
     $Shortcut.TargetPath = $ExePath
@@ -3156,7 +3177,14 @@ foreach ($dir in @($Desktop, $StartMenu)) {
   $Shortcut.Save()
 }
 
-Write-Host "[OK] Raccourcis Bureau & Menu Demarrer crees (PlayOn Host Admin)." -ForegroundColor Green
+$CreatedLabels = @()
+if ($CreateDesktopShortcut) { $CreatedLabels += "Bureau" }
+if ($CreateStartMenuShortcut) { $CreatedLabels += "Menu Demarrer" }
+if ($CreatedLabels.Count -gt 0) {
+  Write-Host "[OK] Raccourcis crees ($($CreatedLabels -join ' & ')) : PlayOn Host Admin." -ForegroundColor Green
+} else {
+  Write-Host "[OK] Aucun raccourci cree (selon votre choix)." -ForegroundColor Green
+}
 if (Test-Path $ExePath) {
   Start-Process $ExePath
 } else {
@@ -3333,12 +3361,15 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 DisableFinishedPage=yes
+UsePreviousTasks=yes
 RestartIfNeededByRun=no
 CloseApplications=force
 RestartApplications=no
 CloseApplicationsFilter=PlayOn-Host-Admin.exe,PlayOn-Player.exe,node.exe,cloudflared.exe,ffmpeg.exe,ffprobe.exe
 
 [Tasks]
+Name: "desktopicon"; Description: "Creer un raccourci sur le Bureau"; GroupDescription: "Raccourcis :"
+Name: "startmenuicon"; Description: "Creer un raccourci dans le menu Demarrer"; GroupDescription: "Raccourcis :"
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec Windows (en arriere-plan)"; Flags: unchecked
 
 [Files]
@@ -3359,8 +3390,8 @@ Type: files; Name: "{userstartup}\\LibreStream-Host-Admin.lnk"
 Type: files; Name: "{userstartup}\\PlayOn-Host-Admin.lnk"
 
 [Icons]
-Name: "{group}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"
-Name: "{autodesktop}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"
+Name: "{group}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"; Tasks: startmenuicon
+Name: "{autodesktop}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnHostAdmin"; ValueData: """{app}\\PlayOn-Host-Admin.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
@@ -5756,7 +5787,26 @@ $WshShell = New-Object -ComObject WScript.Shell
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $StartMenu = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs"
 
-foreach ($dir in @($Desktop, $StartMenu)) {
+$CreateDesktopShortcut = $true
+$CreateStartMenuShortcut = $true
+if ([Environment]::UserInteractive) {
+  try {
+    $DesktopChoice = Read-Host "Creer un raccourci PlayOn Player sur le Bureau ? (O/n)"
+    if ($DesktopChoice -match '^(n|non|no|0)$') { $CreateDesktopShortcut = $false }
+    $StartMenuChoice = Read-Host "Creer un raccourci PlayOn Player dans le menu Demarrer ? (O/n)"
+    if ($StartMenuChoice -match '^(n|non|no|0)$') { $CreateStartMenuShortcut = $false }
+  } catch {}
+}
+$TargetDirs = @()
+if ($CreateDesktopShortcut) { $TargetDirs += $Desktop }
+if ($CreateStartMenuShortcut) { $TargetDirs += $StartMenu }
+if (-not $CreateDesktopShortcut) {
+  Remove-Item (Join-Path $Desktop "PlayOn Player.lnk") -Force -ErrorAction SilentlyContinue
+}
+if (-not $CreateStartMenuShortcut) {
+  Remove-Item (Join-Path $StartMenu "PlayOn Player.lnk") -Force -ErrorAction SilentlyContinue
+}
+foreach ($dir in $TargetDirs) {
   $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "PlayOn Player.lnk"))
   if (Test-Path $ExePath) {
     $Shortcut.TargetPath = $ExePath
@@ -5862,12 +5912,15 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 DisableFinishedPage=yes
+UsePreviousTasks=yes
 RestartIfNeededByRun=no
 CloseApplications=force
 RestartApplications=no
 CloseApplicationsFilter=PlayOn-Player.exe
 
 [Tasks]
+Name: "desktopicon"; Description: "Creer un raccourci sur le Bureau"; GroupDescription: "Raccourcis :"
+Name: "startmenuicon"; Description: "Creer un raccourci dans le menu Demarrer"; GroupDescription: "Raccourcis :"
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Player avec Windows (en arriere-plan)"
 
 [Files]
@@ -5883,8 +5936,8 @@ Type: files; Name: "{autoprograms}\\PlayOn Player.lnk"
 Type: files; Name: "{userprograms}\\PlayOn Player\\PlayOn Player.lnk"
 
 [Icons]
-Name: "{group}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
-Name: "{autodesktop}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
+Name: "{group}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"; Tasks: startmenuicon
+Name: "{autodesktop}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnPlayer"; ValueData: """{app}\\PlayOn-Player.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
