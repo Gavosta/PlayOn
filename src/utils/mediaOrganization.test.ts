@@ -993,6 +993,34 @@ test('Nouveautés Films keeps explicit/verified 2026 films ahead of unverified m
   );
 });
 
+test('Nouveautés Films prioritizes explicit (2026) in filename or title over stale auto-matched yearVerified', () => {
+  const refNowMs = Date.UTC(2026, 11, 20);
+  const mismatchedRemake = mediaItem('remake-2026', 'Film', '2026-12-19T12:00:00.000Z', {
+    title: 'Classic Remake',
+    filename: 'Classic Remake (2026).mkv',
+    sourcePath: 'D:\\Nouveaute Films\\Classic Remake (2026).mkv',
+    year: 1998,
+    yearVerified: true,
+    releaseDate: '1998-04-12',
+    metadataSource: 'IMDb',
+  });
+  const older2025 = mediaItem('film-2025', 'Film', '2026-12-18T12:00:00.000Z', {
+    title: 'Older Film',
+    filename: 'Older Film (2025).mkv',
+    year: 2025,
+    yearVerified: true,
+    releaseDate: '2025-07-01',
+    metadataSource: 'IMDb',
+  });
+  const shelves = buildLibraryShelves([older2025, mismatchedRemake], {}, refNowMs);
+  const recentFilms = shelves.find((s) => s.filterKind === 'recent-films');
+  assert.ok(recentFilms);
+  assert.deepEqual(
+    recentFilms.entries.map((e) => e.item.id),
+    ['remake-2026', 'film-2025']
+  );
+});
+
 test('Nouveautés Films retains all current-year films beyond RECENT_SHELF_LIMIT when showing all', () => {
   const refNowMs = Date.UTC(2026, 11, 17);
   const currentYearFilms = Array.from({ length: 115 }, (_, index) =>

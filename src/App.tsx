@@ -4734,11 +4734,16 @@ export default function App() {
       setSelectedCategory('Tous');
       if (
         shelf.category === 'Séries' ||
+        shelf.filterKind === 'recent-films' ||
         shelf.filterKind === 'recent-series' ||
         shelf.filterKind === 'recent-seasons' ||
         isSeasonalThemeShelfId(shelf.id)
       ) {
         setSelectedProvenance('Toutes');
+      }
+      if (shelf.filterKind === 'recent-films') {
+        setSelectedYear('Toutes');
+        setSelectedActor('Tous');
       }
       setSelectedShelf(shelf);
       setActiveTab('home');

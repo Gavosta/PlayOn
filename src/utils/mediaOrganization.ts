@@ -2764,12 +2764,33 @@ function normalizeSeriesLooseKey(raw?: string | null): string {
     .trim();
 }
 
+function extractExplicitBracketedSourceYear(
+  item: Pick<MediaItem, 'filename' | 'sourcePath' | 'title'>,
+  currentYear: number
+): number {
+  const maxValidYear = currentYear + 2;
+  const regex = /[(\[]\s*((?:19\d{2}|20[0-3]\d))\s*[)\]]/g;
+  const candidates = [item.filename, item.sourcePath, item.title];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const matches = [...raw.matchAll(regex)];
+    if (matches.length === 0) continue;
+    const last = matches[matches.length - 1];
+    const parsed = parseInt(last[1], 10);
+    if (parsed >= 1888 && parsed <= maxValidYear) {
+      return parsed;
+    }
+  }
+  return 0;
+}
+
 function isYearExplicitOrVerified(
   item: Pick<MediaItem, 'year' | 'releaseDate' | 'yearVerified' | 'metadataSource' | 'filename' | 'sourcePath' | 'title'>,
   currentYear: number
 ): boolean {
   const maxValidYear = currentYear + 2;
   if (item.yearVerified === true || item.metadataSource === 'Manuel') return true;
+  if (extractExplicitBracketedSourceYear(item, currentYear) > 0) return true;
   if (item.releaseDate) {
     const parsedRelease = parseIsoDateUtcMidday(item.releaseDate);
     if (parsedRelease && parsedRelease.year >= 1888 && parsedRelease.year <= maxValidYear) {
@@ -2803,7 +2824,14 @@ function getEffectiveShelfSortYear(
       ? parsedRelease.year
       : 0;
 
-  if (item.yearVerified === true || item.metadataSource === 'Manuel') {
+  if (item.metadataSource === 'Manuel') {
+    return validRawYear || validReleaseYear;
+  }
+  const explicitBracketedYear = extractExplicitBracketedSourceYear(item, currentYear);
+  if (explicitBracketedYear > 0) {
+    return explicitBracketedYear;
+  }
+  if (item.yearVerified === true) {
     return validRawYear || validReleaseYear;
   }
   if (validRawYear > 0 && hasExplicitYearInSource(item as MediaItem, validRawYear)) {

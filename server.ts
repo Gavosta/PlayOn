@@ -3227,8 +3227,15 @@ async function applyMetadataCandidateToItem(
     }
     const candidates = await lookupPromise;
     chosen = candidates.find((c) => c.posterUrl) || candidates[0];
+    const targetReleaseYear = chosen?.year || item.year;
     extraReleaseDate =
-      chosen?.releaseDate || candidates.find((c) => c.releaseDate)?.releaseDate;
+      chosen?.releaseDate ||
+      candidates.find((c) => {
+        if (!c.releaseDate) return false;
+        const m = /^(\d{4})/.exec(c.releaseDate.trim());
+        const candRelYear = m ? parseInt(m[1], 10) : undefined;
+        return !targetReleaseYear || !candRelYear || candRelYear === targetReleaseYear;
+      })?.releaseDate;
   } else {
     extraReleaseDate = chosen.releaseDate;
   }
@@ -3288,9 +3295,17 @@ async function applyMetadataCandidateToItem(
     extractExplicitYearFromText(item.filename || '') ||
     extractExplicitYearFromText(item.sourcePath || '') ||
     extractExplicitYearFromText(item.title || '');
+  const maxValidSourceYear = new Date().getFullYear() + 2;
+  const hasValidExplicitSourceYear =
+    Boolean(explicitSourceYear) &&
+    item.mediaKind !== 'audio' &&
+    !isManualMetadataLocked(item) &&
+    explicitSourceYear! >= 1888 &&
+    explicitSourceYear! <= maxValidSourceYear;
   const hasLockedYear = Boolean(
     item.yearVerified === true ||
       isManualMetadataLocked(item) ||
+      hasValidExplicitSourceYear ||
       (explicitSourceYear && explicitSourceYear === item.year)
   );
   const rawCandidateReleaseDate = extraReleaseDate || chosen.releaseDate;
@@ -3311,8 +3326,13 @@ async function applyMetadataCandidateToItem(
     nextYear = resolvedCandidateYear || item.year || new Date().getFullYear();
     nextYearVerified = Boolean(resolvedCandidateYear || nextReleaseDate || item.yearVerified);
   } else if (hasLockedYear) {
-    nextYear = item.year || resolvedCandidateYear || new Date().getFullYear();
+    nextYear = hasValidExplicitSourceYear
+      ? explicitSourceYear!
+      : item.year || resolvedCandidateYear || new Date().getFullYear();
     nextYearVerified = true;
+    if (nextReleaseDate && !nextReleaseDate.trim().startsWith(String(nextYear))) {
+      nextReleaseDate = undefined;
+    }
     const relMatchesLockedYear =
       Boolean(rawCandidateReleaseDate) &&
       (!candidateReleaseYear || !nextYear || candidateReleaseYear === nextYear);
@@ -3324,7 +3344,10 @@ async function applyMetadataCandidateToItem(
       nextYear = resolvedCandidateYear;
       nextYearVerified = true;
     }
-    if (!nextReleaseDate && rawCandidateReleaseDate) {
+    const relMatchesNextYear =
+      Boolean(rawCandidateReleaseDate) &&
+      (!candidateReleaseYear || !nextYear || candidateReleaseYear === nextYear);
+    if (!nextReleaseDate && relMatchesNextYear) {
       nextReleaseDate = rawCandidateReleaseDate;
       nextYearVerified = true;
     }
@@ -4040,18 +4063,26 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
             }
           }
         }
-        if (parsed.year && !isManualMetadataLocked(existingMatch)) {
-          if (!existingMatch.yearVerified && existingMatch.year !== parsed.year) {
-            existingMatch.year = parsed.year;
+        const explicitExistingYear =
+          existingMatch.mediaKind === 'audio'
+            ? reprobedForExisting?.year || parsed.year
+            : parsed.year || reprobedForExisting?.year;
+        const hasParsedVideoYear = existingMatch.mediaKind !== 'audio' && Boolean(parsed.year);
+        if (explicitExistingYear && !isManualMetadataLocked(existingMatch)) {
+          if (
+            (hasParsedVideoYear || !existingMatch.yearVerified) &&
+            existingMatch.year !== explicitExistingYear
+          ) {
+            existingMatch.year = explicitExistingYear;
             if (
               existingMatch.releaseDate &&
-              !existingMatch.releaseDate.startsWith(String(parsed.year))
+              !existingMatch.releaseDate.startsWith(String(explicitExistingYear))
             ) {
               existingMatch.releaseDate = undefined;
             }
             existingMatch.yearVerified = true;
             itemUpdated = true;
-          } else if (!existingMatch.yearVerified && existingMatch.year === parsed.year) {
+          } else if (!existingMatch.yearVerified && existingMatch.year === explicitExistingYear) {
             existingMatch.yearVerified = true;
             itemUpdated = true;
           }
@@ -4180,7 +4211,10 @@ async function runSyncHostFoldersInternal(targetFolderId?: string): Promise<{
         mediaKind === 'audio'
           ? await persistAudioCoverFromFile(fullFilePath, { allowFolderCover: false })
           : null;
-      const explicitScannedYear = probed?.year || parsed.year;
+      const explicitScannedYear =
+        mediaKind === 'audio'
+          ? probed?.year || parsed.year
+          : parsed.year || probed?.year;
       const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
         title: audioMetadata?.title || parsed.cleanTitle,
