@@ -276,3 +276,43 @@ test('keeps legacy ownerless playlists strictly isolated from other users during
   );
 });
 
+test('never deletes PlayOn server playlists when StreamBridge sends deletedPlaylistIds or has legacy streambridge tombstones', () => {
+  const now = 30_000;
+  const legacySbTombstone = recordPlaylistTombstone([], 'pl-server', 'alice', 'streambridge', 20_000);
+  const merged = mergeStreamBridgePlaylists({
+    existingPlaylists: [
+      {
+        id: 'pl-server',
+        ownerUserId: 'alice',
+        name: 'Ma Playlist Serveur',
+        description: 'Créée sur PlayOn',
+        trackIds: ['t1', 't2'],
+        createdAt: 1_000,
+        updatedAt: 10_000,
+        source: 'playon',
+        lastSyncedAt: 10_000,
+      },
+    ],
+    existingTombstones: legacySbTombstone,
+    incomingPlaylists: [],
+    incomingDeletedIds: [{ id: 'pl-server', deletedAt: 25_000 }],
+    ownerUserId: 'alice',
+    catalogTracks: [
+      { id: 't1', title: 'Track 1' },
+      { id: 't2', title: 'Track 2' },
+    ],
+    now,
+  });
+
+  assert.equal(merged.ok, true);
+  if (!merged.ok) return;
+  assert.deepEqual(
+    merged.ownerPlaylists.map((playlist) => playlist.id),
+    ['pl-server']
+  );
+  assert.deepEqual(merged.deletedPlaylistIds, []);
+  assert.equal(merged.summary.deletedOnStreamBridgeCount, 0);
+  assert.equal(merged.summary.keptFromPlayOnCount, 1);
+  assert.equal(merged.tombstones.length, 0);
+});
+

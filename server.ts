@@ -12201,7 +12201,7 @@ async function startServer() {
       now
     );
     const deletedPlaylistIds = tombstones
-      .filter((entry) => entry.ownerUserId === owner.id)
+      .filter((entry) => entry.ownerUserId === owner.id && entry.source === 'playon')
       .map((entry) => entry.id);
 
     const prevSyncState = readJsonStore<StreamBridgeSyncState>(STREAMBRIDGE_SYNC_STATE_PATH, {
@@ -12433,7 +12433,7 @@ async function startServer() {
       res.status(401).json({ error: 'Clé StreamBridge invalide, révoquée ou accès musique désactivé.' });
       return;
     }
-    const { owner, legacyOwnerUserId } = auth;
+    const { owner } = auth;
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,120}$/.test(id)) {
       res.status(400).json({ error: 'Identifiant de playlist invalide.' });
@@ -12441,25 +12441,14 @@ async function startServer() {
     }
     const now = Date.now();
     touchStreamBridgeKeyLastUsed(owner.id, now);
-    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
-    const playlists = current.filter(
-      (playlist) =>
-        playlist.id !== id ||
-        !isMusicPlaylistOwnedBy(playlist, owner.id, legacyOwnerUserId)
-    );
-    const deleted = playlists.length !== current.length;
-    if (deleted) {
-      writeJsonStoreAtomic(STREAMBRIDGE_PLAYLISTS_PATH, playlists);
-    }
-    const tombstones = readJsonStore<MusicPlaylistTombstone[]>(
-      STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH,
-      []
-    );
-    writeJsonStoreAtomic(
-      STREAMBRIDGE_PLAYLIST_TOMBSTONES_PATH,
-      recordPlaylistTombstone(tombstones, id, owner.id, 'streambridge', now)
-    );
-    res.json({ deleted, deletedAt: now });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      deleted: false,
+      preserved: true,
+      deletedAt: null,
+      message:
+        'Les playlists sont conservées sur PlayOn. Supprimez la playlist depuis PlayOn si vous souhaitez la retirer définitivement.',
+    });
   });
 
   // Network discovery & external configuration

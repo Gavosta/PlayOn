@@ -314,6 +314,7 @@ export function MusicLibraryView({
   const [editDescription, setEditDescription] = useState('');
   const [editTrackIds, setEditTrackIds] = useState<string[]>([]);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [confirmDeletePlaylistId, setConfirmDeletePlaylistId] = useState<string | null>(null);
 
   const allMusicTracks = useMemo(
     () => catalog.filter((item) => item.mediaKind === 'audio' && item.category === 'Musique'),
@@ -935,6 +936,7 @@ export function MusicLibraryView({
       setPlaylists((current) => current.filter((entry) => entry.id !== playlist.id));
       if (editingPlaylistId === playlist.id) cancelEditingPlaylist();
       if (activePlaylistId === playlist.id) setActivePlaylistId(null);
+      setConfirmDeletePlaylistId(null);
       setPlaylistFeedback('Playlist supprimée.');
     } catch (error) {
       setPlaylistError(
@@ -1487,14 +1489,34 @@ export function MusicLibraryView({
                   <Pencil className="h-4 w-4" />
                   Modifier
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void deletePlaylist(activePlaylist)}
-                  aria-label={`Supprimer la playlist ${activePlaylist.name}`}
-                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 text-[#9AA3B2] transition-colors hover:border-red-400/30 hover:bg-red-500/10 hover:text-red-300"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                {confirmDeletePlaylistId === activePlaylist.id ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/10 px-2 py-1">
+                    <span className="text-xs font-medium text-red-200 px-1">Supprimer ?</span>
+                    <button
+                      type="button"
+                      onClick={() => void deletePlaylist(activePlaylist)}
+                      className="rounded-lg bg-red-500/80 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-red-500"
+                    >
+                      Confirmer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeletePlaylistId(null)}
+                      className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] hover:bg-white/10 hover:text-white"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeletePlaylistId(activePlaylist.id)}
+                    aria-label={`Supprimer la playlist ${activePlaylist.name}`}
+                    className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 text-[#9AA3B2] transition-colors hover:border-red-400/30 hover:bg-red-500/10 hover:text-red-300"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             </div>
           )}

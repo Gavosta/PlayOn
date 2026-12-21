@@ -364,8 +364,9 @@ export function StreamBridgeIntegrationPanel({ authToken }: StreamBridgeIntegrat
           <p className="font-semibold text-[#F4F5F7]">Isolation et synchronisation bidirectionnelle</p>
           <p className="mt-1">
             Chaque clé privée ne donne accès qu’au catalogue autorisé et aux playlists de son
-            propriétaire. Lorsque StreamBridge se synchronise, les playlists et suppressions sont
-            rattachées strictement au compte lié à la clé utilisée.
+            propriétaire. PlayOn conserve toujours les playlists sur le serveur (seule une
+            suppression manuelle dans PlayOn les retire), ce qui permet à tout utilisateur qui
+            installe ou réinstalle StreamBridge de récupérer ses playlists.
           </p>
           <p className="mt-2 text-xs text-[#9AA3B2]">
             Endpoints : <code className="font-mono">GET / PUT /api/integrations/streambridge/playlists</code>{' '}

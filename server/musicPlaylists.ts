@@ -307,10 +307,13 @@ export function mergeStreamBridgePlaylists(params: {
 
   const tombstoneMap = new Map<string, MusicPlaylistTombstone>();
   for (const entry of prunePlaylistTombstones(existingTombstones, now)) {
+    if (entry.source !== 'playon') continue;
     tombstoneMap.set(`${entry.ownerUserId}::${entry.id}`, entry);
   }
 
-  // 1) Process explicit deletions reported by StreamBridge
+  // 1) Never delete server playlists on behalf of StreamBridge — only explicit deletion
+  //    inside PlayOn by the user removes a playlist, so reinstalling StreamBridge always
+  //    restores the playlists saved on the server.
   for (const deletion of incomingDeletedIds) {
     const existing = playlistMap.get(deletion.id);
     if (existing && !isMusicPlaylistOwnedBy(existing, ownerUserId, legacyOwnerUserId)) {
@@ -320,22 +323,9 @@ export function mergeStreamBridgePlaylists(params: {
         error: 'Une playlist privée utilise déjà cet identifiant.',
       };
     }
-    const deletedAt = sanitizeSyncTimestamp(deletion.deletedAt, now, now);
     if (existing) {
-      if (existing.updatedAt > deletedAt) {
-        // Modified in PlayOn after StreamBridge deleted it — keep the PlayOn version
-        summary.keptFromPlayOnCount += 1;
-        continue;
-      }
-      playlistMap.delete(deletion.id);
-      summary.deletedOnStreamBridgeCount += 1;
+      summary.keptFromPlayOnCount += 1;
     }
-    tombstoneMap.set(`${ownerUserId}::${deletion.id}`, {
-      id: deletion.id,
-      ownerUserId,
-      deletedAt,
-      source: 'streambridge',
-    });
   }
 
   // 2) Merge incoming playlists from StreamBridge using last-write-wins & tombstones
@@ -486,7 +476,7 @@ export function mergeStreamBridgePlaylists(params: {
     isMusicPlaylistOwnedBy(playlist, ownerUserId, legacyOwnerUserId)
   );
   const deletedPlaylistIds = prunedTombstones
-    .filter((entry) => entry.ownerUserId === ownerUserId)
+    .filter((entry) => entry.ownerUserId === ownerUserId && entry.source === 'playon')
     .map((entry) => entry.id);
 
   return {
