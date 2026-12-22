@@ -164,6 +164,14 @@ describe('Windows Host Admin package', () => {
     assert.match(hostSource, /releases\/expanded_assets\//);
     assert.match(hostSource, /\[UpdateCheck-ERR\]/);
 
+    // Silent update checks with cooldown and zero MessageBox popups
+    assert.match(hostSource, /nextAutoUpdateCheckUtc = DateTime\.UtcNow\.AddMinutes\(5\)/);
+    assert.match(hostSource, /CheckAndInstallHostUpdateSync\(true, false\)/);
+    assert.match(hostSource, /Interlocked\.CompareExchange\(ref updateCheckInFlight, 1, 0\)/);
+    assert.doesNotMatch(hostSource, /Impossible de contacter GitHub pour verifier les mises a jour\. Verifiez votre connexion Internet\./);
+    assert.doesNotMatch(hostSource, /MessageBox\.Show\("Mise a jour v/);
+    assert.doesNotMatch(hostSource, /if \(!updateChecked\)\s*\{\s*CheckAndInstallHostUpdateSync\(true\);/);
+
     // Inno Setup & pre-update scripts wait for port release, clear signal files, and never pre-delete dist/server files
     assert.match(issSource, /StartsWith\(\$appDir/);
     assert.match(issSource, /PlayOn-Host-Remote-Update\.request/);

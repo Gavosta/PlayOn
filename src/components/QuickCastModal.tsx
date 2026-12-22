@@ -7,7 +7,6 @@ import {
   Pause,
   Play,
   RefreshCw,
-  Repeat,
   Square,
   Tv,
   Volume2,
@@ -34,11 +33,8 @@ import {
   shouldShowDlnaPlayerOverlay,
 } from '../utils/clientVersion';
 import {
-  getDlnaAutoAdvancePref,
-  setDlnaAutoAdvancePref,
   setDlnaPlayerExpanded,
   startDlnaCastSession,
-  updateDlnaCastSession,
   useDlnaCastStore,
 } from '../utils/dlnaCastStore';
 import { buildContinuousEpisodeQueue } from '../utils/playerQueue';
@@ -94,9 +90,6 @@ export function QuickCastModal({
 }: QuickCastModalProps) {
   const [playonScreens, setPlayonScreens] = useState<CastSessionState[]>([]);
   const [dlnaDevices, setDlnaDevices] = useState<DiscoveredDlnaDevice[]>([]);
-  const [dlnaAutoAdvance, setDlnaAutoAdvance] = useState<boolean>(() =>
-    getDlnaAutoAdvancePref(true)
-  );
   const [loadingScreens, setLoadingScreens] = useState(false);
   const [loadingDlna, setLoadingDlna] = useState(false);
   const [probingIp, setProbingIp] = useState(false);
@@ -106,12 +99,6 @@ export function QuickCastModal({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const { session: activeDlnaCast } = useDlnaCastStore();
-
-  useEffect(() => {
-    if (typeof activeDlnaCast?.autoAdvance === 'boolean') {
-      setDlnaAutoAdvance(activeDlnaCast.autoAdvance);
-    }
-  }, [activeDlnaCast?.autoAdvance]);
 
   const resolveStartPositionSec = useCallback(
     (media: MediaItem | null | undefined): number => {
@@ -277,7 +264,9 @@ export function QuickCastModal({
           ? formatDuration(activeMedia.durationSec)
           : undefined;
       const queueMediaIds = buildContinuousEpisodeQueue(activeMedia, catalog).map((item) => item.id);
-      const autoAdvance = dlnaAutoAdvance;
+      const autoAdvance = Boolean(
+        activeMedia.seriesName || activeMedia.category === 'Séries' || queueMediaIds.length > 1
+      );
       const response = await fetch('/api/cast/dlna/play', {
         method: 'POST',
         headers: authHeaders(true),
@@ -641,41 +630,9 @@ export function QuickCastModal({
               <p className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
                 Téléviseurs disponibles (DLNA · LG webOS · Wi-Fi)
               </p>
-              <div className="flex items-center gap-2">
-                {loadingDlna && (
-                  <span className="text-[11px] text-[#9AA3B2]">Scan réseau…</span>
-                )}
-                <button
-                  type="button"
-                  aria-pressed={dlnaAutoAdvance}
-                  onClick={() => {
-                    const nextVal = !dlnaAutoAdvance;
-                    setDlnaAutoAdvance(nextVal);
-                    setDlnaAutoAdvancePref(nextVal);
-                    if (activeDlnaCast) {
-                      const activeDeviceId = activeDlnaCast.deviceId;
-                      updateDlnaCastSession((prev) => ({
-                        ...prev,
-                        autoAdvance: nextVal,
-                      }));
-                      void fetch(`/api/cast/dlna/active/${encodeURIComponent(activeDeviceId)}`, {
-                        method: 'PATCH',
-                        headers: authHeaders(true),
-                        credentials: 'include',
-                        body: JSON.stringify({ autoAdvance: nextVal }),
-                      }).catch(() => {});
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 min-h-[30px] rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
-                    dlnaAutoAdvance
-                      ? 'bg-[#FB923C]/18 border-[#FB923C]/55 text-[#FDBA74]'
-                      : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
-                  }`}
-                >
-                  <Repeat className="w-3 h-3 shrink-0" />
-                  <span>{dlnaAutoAdvance ? 'En continu : Actif' : 'En continu'}</span>
-                </button>
-              </div>
+              {loadingDlna && (
+                <span className="text-[11px] text-[#9AA3B2]">Scan réseau…</span>
+              )}
             </div>
 
             {dlnaDevices.length > 0 ? (

@@ -81,6 +81,7 @@ import {
 } from '../utils/clientVersion';
 import {
   getWatchPartyPositionAt,
+  resolveWatchPartyDriftCorrection,
   shouldApplyWatchPartySeek,
   shouldRestartTranscodedPlaybackForPartySeek,
 } from '../utils/watchPartySync';
@@ -453,6 +454,8 @@ export function VideoPlayerModal({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const isApplyingRemoteSync = useRef(false);
+  const lastPartyPlaybackKeyRef = useRef('');
+  const lastPartyPlaybackStampRef = useRef<number>(0);
   const lastServerSyncRef = useRef<number>(0);
   const silentAudioCheckedRef = useRef(false);
   const zeroFrameCheckedRef = useRef(false);
@@ -1025,8 +1028,25 @@ export function VideoPlayerModal({
   }, [getActualCurrentTime, getEffectiveDuration, media]);
 
   useEffect(() => {
-    partyStateReceivedAtRef.current = Date.now();
-  }, [watchParty?.updatedAt]);
+    const stamp = watchParty?.playbackUpdatedAt ?? watchParty?.updatedAt ?? 0;
+    if (!watchParty) {
+      lastPartyPlaybackStampRef.current = 0;
+      lastPartyPlaybackKeyRef.current = '';
+      const el = mediaElRef.current;
+      if (el && Math.abs(el.playbackRate - 1) > 0.005) {
+        try {
+          el.playbackRate = 1;
+        } catch {
+          // Ignore
+        }
+      }
+      return;
+    }
+    if (stamp !== lastPartyPlaybackStampRef.current) {
+      lastPartyPlaybackStampRef.current = stamp;
+      partyStateReceivedAtRef.current = Date.now();
+    }
+  }, [watchParty?.roomCode, watchParty?.playbackUpdatedAt, watchParty?.updatedAt]);
 
   useEffect(() => {
     if (
@@ -1043,6 +1063,7 @@ export function VideoPlayerModal({
     const timer = window.setInterval(() => {
       const state = partyStateRef.current;
       if (!state || state.status !== 'playing') return;
+      if (Date.now() < seekLockUntilRef.current) return;
       const el = mediaElRef.current;
       const useLocalClock = Boolean(el && !el.paused && !playbackError);
       const positionSec = useLocalClock
@@ -2402,12 +2423,22 @@ export function VideoPlayerModal({
     ]
   );
 
-  // Apply incoming Watch Party synchronization
+  // Apply incoming Watch Party synchronization (ignores pure chat / participant updates)
   useEffect(() => {
     const el = mediaElRef.current;
     if (!el || !watchParty || trailerMode) return;
+    const baseRate =
+      Number.isFinite(watchParty.playbackRate) && watchParty.playbackRate > 0
+        ? watchParty.playbackRate
+        : 1;
+    const playbackStamp = watchParty.playbackUpdatedAt ?? watchParty.updatedAt;
+    const playbackKey = `${watchParty.roomCode}|${watchParty.mediaId || ''}|${watchParty.status}|${Math.round(watchParty.positionSec * 10)}|${baseRate}|${playbackStamp}`;
     const joinedRoom = previousPartyRoomCodeRef.current !== watchParty.roomCode;
+    if (!joinedRoom && lastPartyPlaybackKeyRef.current === playbackKey) {
+      return;
+    }
     previousPartyRoomCodeRef.current = watchParty.roomCode;
+    lastPartyPlaybackKeyRef.current = playbackKey;
     isApplyingRemoteSync.current = true;
 
     const targetPositionSec = getWatchPartyPositionAt(
@@ -2415,13 +2446,50 @@ export function VideoPlayerModal({
       partyStateReceivedAtRef.current
     );
     const currentActual = getActualCurrentTime();
+    const isLiveTranscode = isLiveTranscodeRef.current;
     const seekThresholdSec =
-      clientCaps.isAppleWebKit && isLiveTranscodeRef.current ? 4.5 : 1.8;
-    if (shouldApplyWatchPartySeek(currentActual, targetPositionSec, seekThresholdSec)) {
+      clientCaps.isAppleWebKit && isLiveTranscode ? 4.5 : isLiveTranscode ? 2.4 : 1.8;
+    const allowRateAdjust =
+      watchParty.status === 'playing' &&
+      !el.paused &&
+      !(clientCaps.isAppleWebKit && isLiveTranscode) &&
+      el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+
+    const drift = resolveWatchPartyDriftCorrection({
+      currentPositionSec: currentActual,
+      targetPositionSec,
+      basePlaybackRate: baseRate,
+      softThresholdSec: 0.55,
+      hardSeekThresholdSec: seekThresholdSec,
+      allowRateAdjust,
+    });
+
+    if (drift.kind === 'rate' && Math.abs(el.playbackRate - drift.targetRate) > 0.005) {
+      try {
+        el.playbackRate = drift.targetRate;
+      } catch {
+        // Ignore browsers blocking fractional playbackRate
+      }
+    } else if (drift.kind === 'none' && Math.abs(el.playbackRate - baseRate) > 0.005) {
+      try {
+        el.playbackRate = baseRate;
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (drift.kind === 'seek' && shouldApplyWatchPartySeek(currentActual, targetPositionSec, seekThresholdSec)) {
+      if (Math.abs(el.playbackRate - baseRate) > 0.005) {
+        try {
+          el.playbackRate = baseRate;
+        } catch {
+          // Ignore
+        }
+      }
       if (el.readyState < HTMLMediaElement.HAVE_METADATA) {
         pendingNativeSeekRef.current = targetPositionSec;
         setCurrentTime(targetPositionSec);
-      } else if (!isLiveTranscodeRef.current) {
+      } else if (!isLiveTranscode) {
         seekLockUntilRef.current = Date.now() + 850;
         el.currentTime = targetPositionSec;
         setCurrentTime(targetPositionSec);
@@ -2469,11 +2537,23 @@ export function VideoPlayerModal({
         !isClosedOrUnmountedRef.current
       ) {
         userPausedRef.current = false;
-        el.play().catch(() => {});
+        el.play().catch(() => {
+          if (!el.muted && !isClosedOrUnmountedRef.current && !userPausedRef.current) {
+            el.muted = true;
+            mutedRef.current = true;
+            setMuted(true);
+            el.play().catch(() => {});
+          }
+        });
       }
     } else if (watchParty.status === 'paused' && !el.paused) {
       playAttemptTokenRef.current += 1;
       userPausedRef.current = true;
+      try {
+        el.playbackRate = baseRate;
+      } catch {
+        // Ignore
+      }
       el.pause();
       setIsPlaying(false);
       setIsBuffering(false);

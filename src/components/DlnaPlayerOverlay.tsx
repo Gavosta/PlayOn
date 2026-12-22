@@ -7,7 +7,6 @@ import {
   Minimize2,
   Pause,
   Play,
-  Repeat,
   SkipBack,
   SkipForward,
   Square,
@@ -28,7 +27,6 @@ import {
 import {
   clearDlnaCastSession,
   hydrateDlnaCastSessionFromServer,
-  setDlnaAutoAdvancePref,
   setDlnaNotifMode,
   setDlnaPlayerExpanded,
   updateDlnaCastSession,
@@ -195,7 +193,8 @@ export function DlnaPlayerOverlay({
       ? queueItems[currentQueueIndex + 1] || null
       : null;
 
-  const autoAdvanceEnabled = Boolean(session?.autoAdvance);
+  const autoAdvanceEnabled =
+    typeof session?.autoAdvance === 'boolean' ? session.autoAdvance : queueItems.length > 1;
 
   const nextQueueItemRef = useRef(nextQueueItem);
   nextQueueItemRef.current = nextQueueItem;
@@ -565,32 +564,6 @@ export function DlnaPlayerOverlay({
     },
     [authHeaders, queueItems]
   );
-
-  const toggleAutoAdvance = useCallback(() => {
-    const current = sessionRef.current;
-    if (!current) return;
-    const nextValue = !current.autoAdvance;
-    setDlnaAutoAdvancePref(nextValue);
-    const nextQueueIds =
-      queueItems.length > 0 ? queueItems.map((item) => item.id) : current.queueMediaIds || [];
-    updateDlnaCastSession((prev) => ({
-      ...prev,
-      autoAdvance: nextValue,
-      queueMediaIds: nextQueueIds,
-      notice: nextValue
-        ? 'Écoute continue activée — les épisodes s’enchaîneront automatiquement.'
-        : 'Écoute continue désactivée.',
-    }));
-    void fetch(`/api/cast/dlna/active/${encodeURIComponent(current.deviceId)}`, {
-      method: 'PATCH',
-      headers: authHeaders(true),
-      credentials: 'include',
-      body: JSON.stringify({
-        autoAdvance: nextValue,
-        queueMediaIds: nextQueueIds,
-      }),
-    }).catch(() => {});
-  }, [authHeaders, queueItems]);
 
   const removeQueueItem = useCallback(
     (mediaIdToRemove: string) => {
@@ -1001,19 +974,6 @@ export function DlnaPlayerOverlay({
         void sendCommand(payload.action);
       } else if (payload.action === 'next' && nextQueueItemRef.current) {
         void playTargetMedia(nextQueueItemRef.current);
-      } else if (payload.action === 'toggle_continuous') {
-        const nextVal =
-          typeof payload.autoAdvance === 'boolean'
-            ? payload.autoAdvance
-            : !current.autoAdvance;
-        setDlnaAutoAdvancePref(nextVal);
-        updateDlnaCastSession((prev) => ({
-          ...prev,
-          autoAdvance: nextVal,
-          notice: nextVal
-            ? 'Écoute continue activée — les épisodes s’enchaîneront automatiquement.'
-            : 'Écoute continue désactivée.',
-        }));
       } else if (payload.action === 'open') {
         setDlnaNotifMode('card');
       }
@@ -1328,7 +1288,7 @@ export function DlnaPlayerOverlay({
             <p className="text-[11px] text-[#9AA3B2] truncate">
               {autoAdvanceEnabled
                 ? 'Lecture continue activée'
-                : 'Activez « En continu » pour enchaîner'}
+                : 'Enchaînement désactivé pour cette session'}
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -1500,9 +1460,9 @@ export function DlnaPlayerOverlay({
         </button>
       </div>
 
-      {/* Continuous Playback & Episode Queue Controls */}
-      <div className="flex items-center gap-2">
-        {canQueueSeries && (
+      {/* Episode Queue Controls (continuous playback is enabled by default for series) */}
+      {canQueueSeries && (
+        <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={commandBusy || !previousQueueItem}
@@ -1513,54 +1473,39 @@ export function DlnaPlayerOverlay({
           >
             <SkipBack className="w-4 h-4" />
           </button>
-        )}
 
-        <button
-          type="button"
-          onClick={toggleAutoAdvance}
-          aria-pressed={autoAdvanceEnabled}
-          className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
-            autoAdvanceEnabled
-              ? 'bg-[#FB923C]/18 border-[#FB923C]/55 text-[#FDBA74]'
-              : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
-          }`}
-        >
-          <Repeat className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">
-            {autoAdvanceEnabled ? 'En continu : Actif' : canQueueSeries ? 'Enfiler les épisodes' : 'En continu'}
-          </span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setQueueOpen((prev) => !prev)}
+            aria-expanded={queueOpen}
+            title="Voir la file d’attente"
+            className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+              queueOpen
+                ? 'bg-white/12 border-[#FB923C]/50 text-[#F4F5F7]'
+                : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
+            }`}
+          >
+            <ListVideo className="w-3.5 h-3.5" />
+            <span>
+              File d’attente{' '}
+              <span className="tabular-nums text-[#FDBA74]">
+                ({upcomingCount > 0 ? `+${upcomingCount}` : queueItems.length})
+              </span>
+            </span>
+          </button>
 
-        {canQueueSeries && (
-          <>
-            <button
-              type="button"
-              onClick={() => setQueueOpen((prev) => !prev)}
-              aria-expanded={queueOpen}
-              title="Voir la file d’attente"
-              className={`inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-xl border text-xs font-medium transition-colors cursor-pointer shrink-0 ${
-                queueOpen
-                  ? 'bg-white/12 border-[#FB923C]/50 text-[#F4F5F7]'
-                  : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
-              }`}
-            >
-              <ListVideo className="w-3.5 h-3.5" />
-              <span className="tabular-nums">{upcomingCount > 0 ? `+${upcomingCount}` : queueItems.length}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={commandBusy || !nextQueueItem}
-              onClick={() => nextQueueItem && void playTargetMedia(nextQueueItem)}
-              aria-label="Épisode suivant"
-              title={nextQueueItem ? `Suivant : ${nextQueueItem.title}` : 'Aucun épisode suivant'}
-              className="w-10 min-h-[38px] rounded-xl bg-[#171C28] border border-white/10 text-[#E5E7EB] hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <SkipForward className="w-4 h-4" />
-            </button>
-          </>
-        )}
-      </div>
+          <button
+            type="button"
+            disabled={commandBusy || !nextQueueItem}
+            onClick={() => nextQueueItem && void playTargetMedia(nextQueueItem)}
+            aria-label="Épisode suivant"
+            title={nextQueueItem ? `Suivant : ${nextQueueItem.title}` : 'Aucun épisode suivant'}
+            className="w-10 min-h-[38px] rounded-xl bg-[#171C28] border border-white/10 text-[#E5E7EB] hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer shrink-0"
+          >
+            <SkipForward className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {renderQueueDrawer()}
 
@@ -1676,20 +1621,6 @@ export function DlnaPlayerOverlay({
               className="w-9 h-9 rounded-xl playon-btn-primary flex items-center justify-center cursor-pointer disabled:opacity-60"
             >
               {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={toggleAutoAdvance}
-              aria-pressed={autoAdvanceEnabled}
-              aria-label={autoAdvanceEnabled ? 'Désactiver la lecture en continu' : 'Activer la lecture en continu'}
-              title={autoAdvanceEnabled ? 'En continu : Actif' : 'En continu : Inactif'}
-              className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
-                autoAdvanceEnabled
-                  ? 'bg-[#FB923C]/18 border-[#FB923C]/55 text-[#FDBA74]'
-                  : 'bg-[#171C28] border-white/10 text-[#CBD5E1] hover:bg-white/10'
-              }`}
-            >
-              <Repeat className="w-3.5 h-3.5" />
             </button>
             {nextQueueItem && (
               <button

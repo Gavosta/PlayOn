@@ -308,6 +308,7 @@ export interface WatchPartyState {
   playbackRate: number;
   updatedBy: string;
   updatedAt: number;
+  playbackUpdatedAt?: number;
   participants: WatchPartyParticipant[];
   messages: WatchPartyMessage[];
 }

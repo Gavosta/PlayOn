@@ -415,7 +415,6 @@ class DlnaForegroundService : Service() {
         val posSec = json.optInt("positionSec", 0).coerceAtLeast(0)
         val durSec = json.optInt("durationSec", 0).coerceAtLeast(0)
         val hasNext = json.optBoolean("hasNext", false)
-        val autoAdvance = json.optBoolean("autoAdvance", false)
 
         val timeSuffix = if (durSec > 0) formatTime(posSec) + " / " + formatTime(durSec) else ""
         val contentText = when {
@@ -519,14 +518,6 @@ class DlnaForegroundService : Service() {
             actionCount += 1
         }
 
-        val continuousAction = Notification.Action.Builder(
-            android.R.drawable.ic_menu_rotate,
-            if (autoAdvance) "Continu: ON" else "Enfiler",
-            buildServicePendingIntent(ACTION_TOGGLE_CONTINUOUS, 4204)
-        ).build()
-        builder.addAction(continuousAction)
-        actionCount += 1
-
         val stopAction = Notification.Action.Builder(
             android.R.drawable.ic_menu_close_clear_cancel,
             "Arrêter",
@@ -536,7 +527,11 @@ class DlnaForegroundService : Service() {
         actionCount += 1
 
         mediaSession?.let { session ->
-            val compactIndices = intArrayOf(0, 1, actionCount - 1)
+            val compactIndices = if (actionCount >= 3) {
+                intArrayOf(0, 1, actionCount - 1)
+            } else {
+                intArrayOf(0, actionCount - 1)
+            }
             val style = Notification.MediaStyle()
                 .setMediaSession(session.sessionToken)
                 .setShowActionsInCompactView(*compactIndices)
@@ -785,7 +780,7 @@ class DlnaForegroundService : Service() {
                 consecutiveIdleCount = 0
             } else if (
                 status == "idle" &&
-                active.optBoolean("autoAdvance", false) &&
+                active.optBoolean("autoAdvance", active.optBoolean("hasNext", false)) &&
                 active.optBoolean("hasNext", false) &&
                 hasPlayed
             ) {
@@ -1354,6 +1349,8 @@ namespace PlayOnHostAdmin
         private static string lastErrorLine = "";
         private static string substantiveErrorLine = "";
         private static bool updateChecked = false;
+        private static DateTime nextAutoUpdateCheckUtc = DateTime.MinValue;
+        private static int updateCheckInFlight = 0;
         private static bool httpsConfirmedShown = false;
         private static bool isUpdating = false;
         private static bool serverReady = false;
@@ -2505,9 +2502,10 @@ namespace PlayOnHostAdmin
                     }
                     catch { }
 
-                    if (!updateChecked)
+                    if (!updateChecked && DateTime.UtcNow >= nextAutoUpdateCheckUtc)
                     {
-                        CheckAndInstallHostUpdateSync(true);
+                        nextAutoUpdateCheckUtc = DateTime.UtcNow.AddMinutes(5);
+                        CheckAndInstallHostUpdateSync(true, false);
                     }
 
                     bool uiReadyNow = runningUiReady && ProbeRootPageReadySync("http://127.0.0.1:3000/");
@@ -2564,10 +2562,10 @@ namespace PlayOnHostAdmin
 
         static void CheckAndInstallHostUpdateAsync(bool triggerInstallIfFound)
         {
-            if (isUpdating) return;
+            if (isUpdating || Interlocked.CompareExchange(ref updateCheckInFlight, 0, 0) != 0) return;
             updateLink.Enabled = false;
             updateLink.Text = "Verification GitHub...";
-            ThreadPool.QueueUserWorkItem(_ => CheckAndInstallHostUpdateSync(triggerInstallIfFound));
+            ThreadPool.QueueUserWorkItem(_ => CheckAndInstallHostUpdateSync(triggerInstallIfFound, true));
         }
 
         static string RunCurlGetText(string url, string acceptHeader, int timeoutSec, bool headersOnly)
@@ -2717,8 +2715,11 @@ namespace PlayOnHostAdmin
             return true;
         }
 
-        static void CheckAndInstallHostUpdateSync(bool triggerInstallIfFound)
+        static void CheckAndInstallHostUpdateSync(bool triggerInstallIfFound, bool showUserFeedback)
         {
+            if (Interlocked.CompareExchange(ref updateCheckInFlight, 1, 0) != 0) return;
+            try
+            {
             string updLatest = "";
             string updGhUrl = "";
             string setupAssetUrl = "";
@@ -2816,9 +2817,11 @@ namespace PlayOnHostAdmin
                 {
                     updateLink.Text = "M.A.J dispo : v" + updLatest;
                     updateLink.LinkColor = Color.FromArgb(251, 146, 60);
-                    if (triggerInstallIfFound)
+                    AppendLog("[UpdateCheck] Mise a jour v" + updLatest + " disponible sur GitHub, installateur .exe encore en cours de publication.");
+                    if (showUserFeedback && !isUpdating)
                     {
-                        MessageBox.Show("Mise a jour v" + updLatest + " disponible sur GitHub, mais le fichier .exe est encore en cours de publication. Reessayez dans un instant.", "PlayOn Host Admin");
+                        statusLabel.ForeColor = Color.FromArgb(251, 146, 60);
+                        statusLabel.Text = "Mise a jour v" + updLatest + " disponible sur GitHub, installateur en cours de publication.";
                     }
                 }
                 else if (fetchedUpdate)
@@ -2829,14 +2832,28 @@ namespace PlayOnHostAdmin
                 }
                 else
                 {
-                    updateLink.Text = "v${RELEASE_VERSION} · Verifier M.A.J";
+                    updateLink.Text = showUserFeedback ? "v${RELEASE_VERSION} · Hors ligne" : "v${RELEASE_VERSION} · Verifier M.A.J";
                     updateLink.LinkColor = Color.FromArgb(251, 146, 60);
-                    if (triggerInstallIfFound)
+                    if (showUserFeedback)
                     {
-                        MessageBox.Show("Impossible de contacter GitHub pour verifier les mises a jour. Verifiez votre connexion Internet.", "PlayOn Host Admin");
+                        AppendLog("[UpdateCheck] Verification manuelle impossible : GitHub inaccessible.");
+                        if (!isUpdating)
+                        {
+                            statusLabel.ForeColor = Color.FromArgb(154, 163, 178);
+                            statusLabel.Text = "Impossible de contacter GitHub pour verifier les mises a jour (hors ligne ?).";
+                        }
+                    }
+                    else
+                    {
+                        AppendLog("[UpdateCheck] GitHub inaccessible (hors ligne ?) - nouvelle tentative automatique dans 5 minutes.");
                     }
                 }
             }));
+            }
+            finally
+            {
+                Interlocked.Exchange(ref updateCheckInFlight, 0);
+            }
         }
 
         static int CompareSemver(string a, string b)
@@ -5486,27 +5503,21 @@ namespace PlayOnPlayer
                     }
                     else if (fetched && hasUpdate)
                     {
-                        updateLink.Text = "M.A.J v" + latest + " disponible sur GitHub";
+                        updateLink.Text = "M.A.J v" + latest + " en publication...";
                         updateLink.LinkColor = Color.FromArgb(251, 146, 60);
-                        if (triggerInstallIfFound)
-                        {
-                            MessageBox.Show("Mise a jour v" + latest + " detectee, mais l'installateur est encore en cours de generation.", "PlayOn Player");
-                        }
                     }
                     else if (fetched)
                     {
                         updateLink.Text = "PlayOn Player v${RELEASE_VERSION} · A jour";
                         updateLink.LinkColor = Color.FromArgb(34, 197, 94);
                         if (trayUpdateItem != null) trayUpdateItem.Text = "PlayOn Player v${RELEASE_VERSION} a jour (re-verifier)";
-                        if (triggerInstallIfFound)
-                        {
-                            MessageBox.Show("PlayOn Player v${RELEASE_VERSION} est deja a jour (derniere version GitHub : v" + latest + ").", "PlayOn Player");
-                        }
                     }
-                    else if (triggerInstallIfFound)
+                    else
                     {
-                        updateLink.Text = "PlayOn Player v${RELEASE_VERSION} · Verifier M.A.J";
-                        MessageBox.Show("Impossible de verifier la mise a jour sur GitHub. Verifiez votre connexion Internet.", "PlayOn Player");
+                        updateLink.Text = triggerInstallIfFound
+                            ? "PlayOn Player v${RELEASE_VERSION} · Hors ligne"
+                            : "PlayOn Player v${RELEASE_VERSION} · Verifier M.A.J";
+                        updateLink.LinkColor = Color.FromArgb(251, 146, 60);
                     }
                 }));
             });

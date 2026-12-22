@@ -841,7 +841,12 @@ async function castMediaItemToDlnaInternal(options: {
     autoAdvance:
       typeof options.autoAdvance === 'boolean'
         ? options.autoAdvance
-        : sameOwnerExisting?.autoAdvance ?? Boolean(options.mediaItem.seriesName),
+        : sameOwnerExisting?.autoAdvance ??
+          Boolean(
+            options.mediaItem.seriesName ||
+              options.mediaItem.category === 'Séries' ||
+              nextQueueIds.length > 1
+          ),
     queueMediaIds: nextQueueIds,
     serverUrl,
     userId: options.userId,
@@ -5186,10 +5191,38 @@ function closeWatchPartyRecord(roomCode: string): void {
   watchParties.delete(roomCode);
 }
 
+function advanceWatchPartyPosition(record: WatchPartyRecord, nowMs = Date.now()): void {
+  const prevAnchor =
+    typeof record.state.playbackUpdatedAt === 'number' && record.state.playbackUpdatedAt > 0
+      ? record.state.playbackUpdatedAt
+      : record.state.updatedAt;
+  if (record.state.status === 'playing' && prevAnchor > 0 && nowMs > prevAnchor) {
+    const rate =
+      Number.isFinite(record.state.playbackRate) && record.state.playbackRate > 0
+        ? record.state.playbackRate
+        : 1;
+    const elapsedSec = (nowMs - prevAnchor) / 1000;
+    record.state.positionSec = Math.max(0, record.state.positionSec + elapsedSec * rate);
+    record.state.playbackUpdatedAt = nowMs;
+  } else if (typeof record.state.playbackUpdatedAt !== 'number') {
+    record.state.playbackUpdatedAt = prevAnchor || nowMs;
+  }
+}
+
 function broadcastWatchParty(record: WatchPartyRecord): void {
   const payload = `data: ${JSON.stringify(record.state)}\n\n`;
-  for (const res of record.subscribers) {
-    res.write(payload);
+  for (const res of Array.from(record.subscribers)) {
+    try {
+      if (res.writableEnded || res.destroyed) {
+        record.subscribers.delete(res);
+        record.subscriberParticipants.delete(res);
+        continue;
+      }
+      res.write(payload);
+    } catch {
+      record.subscribers.delete(res);
+      record.subscriberParticipants.delete(res);
+    }
   }
 }
 
@@ -13904,6 +13937,7 @@ async function startServer() {
         playbackRate: 1,
         updatedBy: userName,
         updatedAt: now,
+        playbackUpdatedAt: now,
         participants: [{ id: participantId, name: userName, joinedAt: now }],
         messages: [],
       },
@@ -13944,15 +13978,17 @@ async function startServer() {
         : caller?.displayName || caller?.username || `Invité-${crypto.randomInt(10, 99)}`;
     const participantId = crypto.randomUUID();
 
+    const now = Date.now();
+    advanceWatchPartyPosition(record, now);
     const participant = {
       id: participantId,
       name: userName,
-      joinedAt: Date.now(),
+      joinedAt: now,
     };
     record.state.participants.push(participant);
     record.knownParticipants.set(participantId, participant);
     record.participantNames.add(userName);
-    record.state.updatedAt = Date.now();
+    record.state.updatedAt = now;
     upsertWatchPartyHistory(record, 'active');
     broadcastWatchParty(record);
     res.json({ state: record.state, participantId });
@@ -13979,7 +14015,9 @@ async function startServer() {
     if (record.state.participants.length === 0) {
       closeWatchPartyRecord(roomCode);
     } else {
-      record.state.updatedAt = Date.now();
+      const now = Date.now();
+      advanceWatchPartyPosition(record, now);
+      record.state.updatedAt = now;
       upsertWatchPartyHistory(record, 'active');
       broadcastWatchParty(record);
     }
@@ -14016,17 +14054,31 @@ async function startServer() {
     }
 
     req.socket?.setTimeout?.(0);
+    req.socket?.setNoDelay?.(true);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
+    advanceWatchPartyPosition(record, Date.now());
     record.subscribers.add(res);
     if (participantId) record.subscriberParticipants.set(res, participantId);
-    res.write(`retry: 2000\ndata: ${JSON.stringify(record.state)}\n\n`);
+    res.write(`retry: 1500\ndata: ${JSON.stringify(record.state)}\n\n`);
 
     const keepAlive = setInterval(() => {
-      res.write(': ping\n\n');
+      try {
+        if (res.writableEnded || res.destroyed) {
+          clearInterval(keepAlive);
+          record.subscribers.delete(res);
+          record.subscriberParticipants.delete(res);
+          return;
+        }
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        record.subscribers.delete(res);
+        record.subscriberParticipants.delete(res);
+      }
     }, 20000);
 
     req.on('close', () => {
@@ -14089,7 +14141,14 @@ async function startServer() {
       return;
     }
 
+    const now = Date.now();
     let historyDirty = false;
+    let playbackChanged = false;
+    const hasExplicitPosition =
+      typeof body.positionSec === 'number' && Number.isFinite(body.positionSec);
+    if (!hasExplicitPosition) {
+      advanceWatchPartyPosition(record, now);
+    }
     if (typeof body.mediaId === 'string' && body.mediaId.trim()) {
       const nextId = body.mediaId.trim();
       const item = readCatalog().find((m) => m.id === nextId);
@@ -14104,6 +14163,7 @@ async function startServer() {
           record.mediaLog.push(label);
         }
         historyDirty = true;
+        playbackChanged = true;
       }
     }
     if (typeof body.autoPlayNextEpisode === 'boolean') {
@@ -14112,17 +14172,23 @@ async function startServer() {
     }
     if (body.status === 'playing' || body.status === 'paused') {
       record.state.status = body.status;
+      playbackChanged = true;
     }
-    if (typeof body.positionSec === 'number' && Number.isFinite(body.positionSec)) {
+    if (hasExplicitPosition) {
       record.state.positionSec = Math.max(0, body.positionSec);
+      playbackChanged = true;
     }
     if (typeof body.playbackRate === 'number' && body.playbackRate > 0) {
       record.state.playbackRate = body.playbackRate;
+      playbackChanged = true;
     }
     if (typeof body.updatedBy === 'string' && body.updatedBy.trim()) {
       record.state.updatedBy = body.updatedBy.trim().slice(0, 32);
     }
-    record.state.updatedAt = Date.now();
+    record.state.updatedAt = now;
+    if (playbackChanged) {
+      record.state.playbackUpdatedAt = now;
+    }
     if (historyDirty) {
       upsertWatchPartyHistory(record, 'active');
     }
@@ -14154,11 +14220,13 @@ async function startServer() {
       res.status(400).json({ error: 'Message vide.' });
       return;
     }
+    const now = Date.now();
+    advanceWatchPartyPosition(record, now);
     record.state.messages = [
       ...record.state.messages.slice(-24),
-      { id: crypto.randomUUID(), author, text, timestamp: Date.now() },
+      { id: crypto.randomUUID(), author, text, timestamp: now },
     ];
-    record.state.updatedAt = Date.now();
+    record.state.updatedAt = now;
     broadcastWatchParty(record);
     res.json(record.state);
   });

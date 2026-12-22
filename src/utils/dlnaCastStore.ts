@@ -88,7 +88,14 @@ function readPersistedState(): DlnaCastStoreState {
           typeof session.durationSec === 'number' && Number.isFinite(session.durationSec)
             ? Math.max(0, session.durationSec)
             : 0,
-        autoAdvance: Boolean(session.autoAdvance),
+        autoAdvance:
+          typeof session.autoAdvance === 'boolean'
+            ? session.autoAdvance
+            : Boolean(
+                session.media?.seriesName ||
+                  session.media?.category === 'Séries' ||
+                  (Array.isArray(session.queueMediaIds) && session.queueMediaIds.length > 1)
+              ),
         queueMediaIds: Array.isArray(session.queueMediaIds)
           ? session.queueMediaIds.filter((id): id is string => typeof id === 'string' && Boolean(id))
           : undefined,
@@ -175,7 +182,11 @@ export function startDlnaCastSession(session: ActiveDlnaCastSession): void {
     autoAdvance:
       typeof session.autoAdvance === 'boolean'
         ? session.autoAdvance
-        : getDlnaAutoAdvancePref(Boolean(session.media?.seriesName)),
+        : Boolean(
+            session.media?.seriesName ||
+              session.media?.category === 'Séries' ||
+              (Array.isArray(session.queueMediaIds) && session.queueMediaIds.length > 1)
+          ),
     queueMediaIds: Array.isArray(session.queueMediaIds) ? session.queueMediaIds : undefined,
     connectedAt: session.connectedAt || now,
     updatedAt: now,
