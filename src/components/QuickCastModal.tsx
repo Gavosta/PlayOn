@@ -62,6 +62,7 @@ interface QuickCastModalProps {
   network: NetworkStatus | null;
   activeMedia?: MediaItem | null;
   initialPositionSec?: number;
+  activeProfileId?: string;
   progressMap?: Record<string, WatchProgressEntry>;
   onJoinSession: (code: string) => Promise<void>;
   onDisconnectSession?: () => void;
@@ -83,6 +84,7 @@ export function QuickCastModal({
   network,
   activeMedia = null,
   initialPositionSec = 0,
+  activeProfileId = 'default',
   progressMap,
   onJoinSession,
   onDisconnectSession,
@@ -284,6 +286,7 @@ export function QuickCastModal({
           deviceId: device.id,
           deviceName: device.name,
           mediaId: activeMedia.id,
+          profileId: activeProfileId || 'default',
           ...(autoServerUrl ? { serverUrl: autoServerUrl } : {}),
           positionSec: startPositionSec,
           status: 'playing',
@@ -321,6 +324,7 @@ export function QuickCastModal({
         queueMediaIds,
         notice: nextNotice,
         ownerUserId: data.session?.userId,
+        profileId: activeProfileId || 'default',
         media: activeMedia,
       });
       onClose();

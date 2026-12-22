@@ -21,6 +21,7 @@ export interface ActiveDlnaCastSession {
   error?: string;
   notice?: string;
   ownerUserId?: string;
+  profileId?: string;
   media?: Partial<MediaItem>;
 }
 

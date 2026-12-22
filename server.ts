@@ -20,8 +20,11 @@ import {
 } from 'web-push';
 import { parseByteRangeHeader } from './server/byteRange.ts';
 import {
+  isDlnaPlaybackAtCreditsServer,
   isStaleProgressUpdate,
+  resolveDlnaPersistedPosition,
   resolveWatchedState,
+  sanitizeProgressProfileId,
   shouldBypassStaleProgressCheck,
 } from './server/progressSync.ts';
 import {
@@ -549,11 +552,15 @@ interface ActiveDlnaSessionRecord {
   queueMediaIds: string[];
   serverUrl?: string;
   userId?: string;
+  profileId?: string;
   startedAt: number;
   updatedAt: number;
   hasPlayed?: boolean;
   maxObservedPosSec?: number;
   consecutiveIdleCount?: number;
+  lastProgressSavedAt?: number;
+  lastProgressSavedPosSec?: number;
+  lastProgressWatchedMediaId?: string;
 }
 
 const activeDlnaSessions = new Map<string, ActiveDlnaSessionRecord>();
@@ -725,6 +732,7 @@ async function castMediaItemToDlnaInternal(options: {
   requestedServerUrl?: string;
   requestHostHeader?: string;
   userId?: string;
+  profileId?: string;
   positionSec?: number;
   status?: 'playing' | 'paused';
   deviceName?: string;
@@ -823,11 +831,15 @@ async function castMediaItemToDlnaInternal(options: {
     queueMediaIds: nextQueueIds,
     serverUrl,
     userId: options.userId,
+    profileId: sanitizeProgressProfileId(options.profileId || sameOwnerExisting?.profileId),
     startedAt: sameOwnerExisting?.startedAt || now,
     updatedAt: now,
     hasPlayed: status === 'playing',
     maxObservedPosSec: castResult.positionSec,
     consecutiveIdleCount: 0,
+    lastProgressSavedAt: 0,
+    lastProgressSavedPosSec: -1,
+    lastProgressWatchedMediaId: undefined,
   };
   activeDlnaSessions.set(options.deviceId, record);
   persistActiveDlnaSessions();
@@ -5396,6 +5408,116 @@ async function startServer() {
       }
     }
   }
+
+  const readDlnaStatusWithTimeout = async (
+    deviceId: string,
+    timeoutMs: number
+  ): Promise<Awaited<ReturnType<typeof getDlnaPlaybackStatus>> | null> => {
+    try {
+      return await Promise.race([
+        getDlnaPlaybackStatus(deviceId),
+        new Promise<null>((resolve) => {
+          const timer = setTimeout(() => resolve(null), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } catch {
+      return null;
+    }
+  };
+
+  const persistDlnaSessionProgress = (
+    record: ActiveDlnaSessionRecord,
+    options: {
+      positionSec: number;
+      durationSec?: number;
+      force?: boolean;
+      watchedOverride?: boolean;
+      user?: PublicUser | null;
+      sourceTabId?: string;
+      profileIdOverride?: string;
+    }
+  ): WatchProgressEntry | null => {
+    if (record.protocol === 'lg-webos') return null;
+    const settings = readSettings();
+    if (settings.privacy.disableHistory) return null;
+    if (options.user !== undefined && !hasClientPermission(options.user, 'canViewHistory')) {
+      return null;
+    }
+    if (options.user === undefined && record.userId) {
+      const owner = readUsers().find((u) => u.id === record.userId);
+      if (owner && !hasClientPermission(toPublicUser(owner), 'canViewHistory')) {
+        return null;
+      }
+    }
+    const mediaItem = readCatalog().find((m) => m.id === record.mediaId);
+    const safeDur = Math.max(
+      0,
+      Math.floor(
+        options.durationSec && options.durationSec > 0
+          ? options.durationSec
+          : record.durationSec > 0
+            ? record.durationSec
+            : mediaItem?.durationSec || 0
+      )
+    );
+    if (safeDur <= 0) return null;
+    const safePos = Math.max(0, Math.min(Math.floor(options.positionSec), safeDur));
+    const reachedCredits = isDlnaPlaybackAtCreditsServer(safePos, safeDur, mediaItem);
+    const markWatched =
+      typeof options.watchedOverride === 'boolean'
+        ? options.watchedOverride
+        : reachedCredits && record.lastProgressWatchedMediaId !== record.mediaId
+          ? true
+          : undefined;
+    if (safePos < 2 && markWatched !== true) return null;
+
+    const nowMs = Date.now();
+    const lastPos =
+      typeof record.lastProgressSavedPosSec === 'number' ? record.lastProgressSavedPosSec : -1;
+    const lastAt = typeof record.lastProgressSavedAt === 'number' ? record.lastProgressSavedAt : 0;
+    if (
+      !options.force &&
+      markWatched !== true &&
+      (nowMs - lastAt < 15_000 || Math.abs(safePos - lastPos) < 5)
+    ) {
+      return null;
+    }
+
+    const ownerUserId = record.userId || options.user?.id || 'household';
+    const profileId = sanitizeProgressProfileId(options.profileIdOverride || record.profileId);
+    record.profileId = profileId;
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readProgressStore();
+    if (!store[bucketKey]) store[bucketKey] = {};
+    const previous = store[bucketKey][record.mediaId];
+    const watched = resolveWatchedState(previous, markWatched);
+    const clientUpdatedAt = Math.max(nowMs, (previous?.clientUpdatedAt || 0) + 1);
+    const baseEntry: WatchProgressEntry = {
+      mediaId: record.mediaId,
+      positionSec: safePos,
+      durationSec: safeDur,
+      updatedAt: nowMs,
+      clientUpdatedAt,
+      deviceId: `dlna:${record.deviceId}`,
+      ...(typeof watched === 'boolean' ? { watched } : {}),
+    };
+    const enriched = enrichProgressEntry(baseEntry, mediaItem);
+    store[bucketKey][record.mediaId] = enriched;
+    writeProgressStore(store);
+
+    record.lastProgressSavedAt = nowMs;
+    record.lastProgressSavedPosSec = safePos;
+    if (markWatched === true) {
+      record.lastProgressWatchedMediaId = record.mediaId;
+    }
+    broadcastUserSync(ownerUserId, 'progress', profileId, {
+      mediaId: record.mediaId,
+      cleared: false,
+      ...(options.sourceTabId ? { sourceTabId: options.sourceTabId } : {}),
+    });
+    return enriched;
+  };
 
   function clearSystemRestartAnnouncements(): void {
     const existing = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
@@ -12705,6 +12827,7 @@ async function startServer() {
           autoAdvance: record.autoAdvance,
           queueMediaIds: record.queueMediaIds,
           ownerUserId: record.userId,
+          profileId: sanitizeProgressProfileId(record.profileId),
           connectedAt: record.startedAt,
           updatedAt: record.updatedAt,
         };
@@ -12737,6 +12860,9 @@ async function startServer() {
     if (typeof req.body?.positionSec === 'number' && Number.isFinite(req.body.positionSec)) {
       record.positionSec = Math.max(0, req.body.positionSec);
       record.maxObservedPosSec = Math.max(record.maxObservedPosSec || 0, record.positionSec);
+    }
+    if (typeof req.body?.profileId === 'string') {
+      record.profileId = sanitizeProgressProfileId(req.body.profileId);
     }
     record.updatedAt = Date.now();
     persistActiveDlnaSessions();
@@ -12776,6 +12902,7 @@ async function startServer() {
         requestedServerUrl: typeof req.body?.serverUrl === 'string' ? req.body.serverUrl : '',
         requestHostHeader: typeof req.headers.host === 'string' ? req.headers.host : '',
         userId: user?.id,
+        profileId: sanitizeProgressProfileId(req.body?.profileId),
         positionSec: Number(req.body?.positionSec),
         status: req.body?.status === 'paused' ? 'paused' : 'playing',
         deviceName: typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined,
@@ -12864,6 +12991,7 @@ async function startServer() {
           '',
         requestHostHeader: typeof req.headers.host === 'string' ? req.headers.host : '',
         userId: user?.id || currentRecord.userId,
+        profileId: sanitizeProgressProfileId(req.body?.profileId || currentRecord.profileId),
         positionSec: Number(req.body?.positionSec) > 0 ? Number(req.body.positionSec) : 0,
         status: 'playing',
         deviceName: currentRecord.deviceName,
@@ -12919,6 +13047,7 @@ async function startServer() {
         return;
       }
       if (record && status.status !== 'transitioning') {
+        const prevStatus = record.status;
         record.status = status.status;
         if (status.positionSec >= 0) {
           record.positionSec = status.positionSec;
@@ -12932,6 +13061,32 @@ async function startServer() {
           record.consecutiveIdleCount = 0;
         }
         record.updatedAt = Date.now();
+        if (record.protocol !== 'lg-webos' && (status.status === 'playing' || status.status === 'paused')) {
+          const prevSavedPos =
+            typeof record.lastProgressSavedPosSec === 'number' ? record.lastProgressSavedPosSec : -1;
+          const posForSave = resolveDlnaPersistedPosition({
+            action: status.status === 'paused' ? 'pause' : 'status',
+            livePositionSec: status.positionSec,
+            liveStatus: status.status,
+            sessionPositionSec: record.positionSec,
+            maxObservedPosSec: record.maxObservedPosSec,
+            durationSec: record.durationSec,
+          });
+          const forcePauseSave =
+            status.status === 'paused' &&
+            (prevStatus !== 'paused' || Math.abs(posForSave - prevSavedPos) >= 2);
+          const saved = persistDlnaSessionProgress(record, {
+            positionSec: posForSave,
+            durationSec: record.durationSec,
+            force: forcePauseSave,
+            user,
+          });
+          if (saved || prevStatus !== status.status) {
+            persistActiveDlnaSessions();
+          }
+        } else if (prevStatus !== status.status) {
+          persistActiveDlnaSessions();
+        }
       }
       res.json({
         ...status,
@@ -12962,10 +13117,21 @@ async function startServer() {
     const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
     const action = req.body?.action;
     const rawPosition = Number(req.body?.positionSec);
+    const hasClientPos = Number.isFinite(rawPosition) && rawPosition >= 0;
+    const requestedProfileId =
+      typeof req.body?.profileId === 'string'
+        ? sanitizeProgressProfileId(req.body.profileId)
+        : undefined;
+    const sourceTabId =
+      typeof req.body?.tabId === 'string' && req.body.tabId.trim()
+        ? req.body.tabId.trim().slice(0, 64)
+        : typeof req.headers['x-playon-tab-id'] === 'string'
+          ? req.headers['x-playon-tab-id'].trim().slice(0, 64)
+          : undefined;
     if (
       !/^[a-f0-9]{24}$/.test(deviceId) ||
       !['play', 'pause', 'stop', 'seek'].includes(action) ||
-      (action === 'seek' && (!Number.isFinite(rawPosition) || rawPosition < 0))
+      (action === 'seek' && !hasClientPos)
     ) {
       res.status(400).json({ error: 'Commande DLNA invalide.' });
       return;
@@ -12975,42 +13141,164 @@ async function startServer() {
       res.status(404).json({ error: 'Session DLNA active introuvable.' });
       return;
     }
+    if (existingRecord && requestedProfileId) {
+      existingRecord.profileId = requestedProfileId;
+    }
+
+    // Query live TV position BEFORE Stop because UPnP Stop resets RelTime to 0 on most TVs.
+    let preStopStatus: Awaited<ReturnType<typeof getDlnaPlaybackStatus>> | null = null;
+    if (action === 'stop' && existingRecord && existingRecord.protocol !== 'lg-webos') {
+      preStopStatus = await readDlnaStatusWithTimeout(deviceId, 2500);
+      if (preStopStatus) {
+        if (preStopStatus.durationSec > 0) {
+          existingRecord.durationSec = preStopStatus.durationSec;
+        }
+        if (preStopStatus.positionSec >= 2) {
+          existingRecord.positionSec = preStopStatus.positionSec;
+          existingRecord.maxObservedPosSec = Math.max(
+            existingRecord.maxObservedPosSec || 0,
+            preStopStatus.positionSec
+          );
+        }
+      }
+    }
+
+    const persistStopProgress = (): {
+      positionSec: number;
+      durationSec: number;
+      progressEntry: WatchProgressEntry | null;
+    } => {
+      if (!existingRecord) {
+        return {
+          positionSec: hasClientPos ? Math.max(0, Math.floor(rawPosition)) : 0,
+          durationSec: 0,
+          progressEntry: null,
+        };
+      }
+      const mediaItem = readCatalog().find((m) => m.id === existingRecord.mediaId);
+      const effectiveDur = Math.max(
+        0,
+        existingRecord.durationSec || preStopStatus?.durationSec || mediaItem?.durationSec || 0
+      );
+      const finalPos = resolveDlnaPersistedPosition({
+        action: 'stop',
+        livePositionSec: preStopStatus?.positionSec,
+        liveStatus: preStopStatus?.status,
+        clientPositionSec: hasClientPos ? rawPosition : undefined,
+        sessionPositionSec: existingRecord.positionSec,
+        maxObservedPosSec: existingRecord.maxObservedPosSec,
+        durationSec: effectiveDur,
+      });
+      const progressEntry = persistDlnaSessionProgress(existingRecord, {
+        positionSec: finalPos,
+        durationSec: effectiveDur,
+        force: true,
+        user,
+        sourceTabId,
+        profileIdOverride: requestedProfileId,
+      });
+      return { positionSec: finalPos, durationSec: effectiveDur, progressEntry };
+    };
+
     try {
       await controlDlnaRenderer({
         deviceId,
         action,
-        positionSec: Number.isFinite(rawPosition) ? rawPosition : undefined,
+        positionSec: hasClientPos ? rawPosition : undefined,
       });
       if (action === 'stop') {
+        const stopSaved = persistStopProgress();
         activeDlnaSessions.delete(deviceId);
         unpinDlnaRenderer(deviceId);
         persistActiveDlnaSessions();
-      } else {
-        const record = activeDlnaSessions.get(deviceId);
-        if (record) {
-          if (action === 'play') {
-            record.status = 'playing';
-            record.hasPlayed = true;
-            record.consecutiveIdleCount = 0;
-          } else if (action === 'pause') {
-            record.status = 'paused';
-            record.consecutiveIdleCount = 0;
-          } else if (action === 'seek' && Number.isFinite(rawPosition)) {
-            record.positionSec = Math.max(0, rawPosition);
-            record.consecutiveIdleCount = 0;
-          }
-          record.updatedAt = Date.now();
-          persistActiveDlnaSessions();
-        }
+        res.json({
+          ok: true,
+          positionSec: stopSaved.positionSec,
+          durationSec: stopSaved.durationSec,
+          ...(stopSaved.progressEntry ? { progressEntry: stopSaved.progressEntry } : {}),
+        });
+        return;
       }
-      res.json({ ok: true });
+
+      const record = activeDlnaSessions.get(deviceId);
+      let progressEntry: WatchProgressEntry | null = null;
+      let resolvedPosition = hasClientPos ? Math.max(0, Math.floor(rawPosition)) : record?.positionSec || 0;
+      let resolvedDuration = record?.durationSec || 0;
+      if (record) {
+        if (action === 'play') {
+          record.status = 'playing';
+          record.hasPlayed = true;
+          record.consecutiveIdleCount = 0;
+        } else if (action === 'pause') {
+          record.status = 'paused';
+          record.consecutiveIdleCount = 0;
+          if (record.protocol !== 'lg-webos') {
+            const postPauseStatus = await readDlnaStatusWithTimeout(deviceId, 2000);
+            if (postPauseStatus && postPauseStatus.durationSec > 0) {
+              record.durationSec = postPauseStatus.durationSec;
+            }
+            const mediaItem = readCatalog().find((m) => m.id === record.mediaId);
+            resolvedDuration = record.durationSec || mediaItem?.durationSec || 0;
+            resolvedPosition = resolveDlnaPersistedPosition({
+              action: 'pause',
+              livePositionSec: postPauseStatus?.positionSec,
+              liveStatus: postPauseStatus?.status,
+              clientPositionSec: hasClientPos ? rawPosition : undefined,
+              sessionPositionSec: record.positionSec,
+              maxObservedPosSec: record.maxObservedPosSec,
+              durationSec: resolvedDuration,
+            });
+            record.positionSec = resolvedPosition;
+            record.maxObservedPosSec = Math.max(record.maxObservedPosSec || 0, resolvedPosition);
+            progressEntry = persistDlnaSessionProgress(record, {
+              positionSec: resolvedPosition,
+              durationSec: resolvedDuration,
+              force: true,
+              user,
+              sourceTabId,
+              profileIdOverride: requestedProfileId,
+            });
+          }
+        } else if (action === 'seek' && hasClientPos) {
+          record.positionSec = Math.max(0, rawPosition);
+          record.maxObservedPosSec = Math.max(record.maxObservedPosSec || 0, record.positionSec);
+          record.consecutiveIdleCount = 0;
+          resolvedPosition = Math.floor(record.positionSec);
+          resolvedDuration = record.durationSec || 0;
+          if (record.protocol !== 'lg-webos') {
+            progressEntry = persistDlnaSessionProgress(record, {
+              positionSec: resolvedPosition,
+              durationSec: resolvedDuration,
+              force: true,
+              user,
+              sourceTabId,
+              profileIdOverride: requestedProfileId,
+            });
+          }
+        }
+        record.updatedAt = Date.now();
+        persistActiveDlnaSessions();
+      }
+      res.json({
+        ok: true,
+        positionSec: resolvedPosition,
+        durationSec: resolvedDuration,
+        ...(progressEntry ? { progressEntry } : {}),
+      });
     } catch (error) {
       // Allow explicit Stop to disconnect locally even if the TV was already turned off
       if (action === 'stop' && req.body?.forceDisconnect === true) {
+        const stopSaved = persistStopProgress();
         activeDlnaSessions.delete(deviceId);
         unpinDlnaRenderer(deviceId);
         persistActiveDlnaSessions();
-        res.json({ ok: true, disconnectedLocally: true });
+        res.json({
+          ok: true,
+          disconnectedLocally: true,
+          positionSec: stopSaved.positionSec,
+          durationSec: stopSaved.durationSec,
+          ...(stopSaved.progressEntry ? { progressEntry: stopSaved.progressEntry } : {}),
+        });
         return;
       }
       res.status(502).json({
@@ -15201,6 +15489,7 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
                 return;
               }
               if (status.status === 'transitioning') return;
+              const prevStatus = latest.status;
               if (status.positionSec >= 0) {
                 latest.positionSec = status.positionSec;
                 latest.maxObservedPosSec = Math.max(latest.maxObservedPosSec || 0, status.positionSec);
@@ -15210,6 +15499,31 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
               }
               latest.status = status.status;
               latest.updatedAt = Date.now();
+              if (status.status === 'playing' || status.status === 'paused') {
+                const prevSavedPos =
+                  typeof latest.lastProgressSavedPosSec === 'number'
+                    ? latest.lastProgressSavedPosSec
+                    : -1;
+                const posForSave = resolveDlnaPersistedPosition({
+                  action: status.status === 'paused' ? 'pause' : 'status',
+                  livePositionSec: status.positionSec,
+                  liveStatus: status.status,
+                  sessionPositionSec: latest.positionSec,
+                  maxObservedPosSec: latest.maxObservedPosSec,
+                  durationSec: latest.durationSec,
+                });
+                const forcePauseSave =
+                  status.status === 'paused' &&
+                  (prevStatus !== 'paused' || Math.abs(posForSave - prevSavedPos) >= 2);
+                const saved = persistDlnaSessionProgress(latest, {
+                  positionSec: posForSave,
+                  durationSec: latest.durationSec,
+                  force: forcePauseSave,
+                });
+                if (saved || prevStatus !== status.status) {
+                  persistActiveDlnaSessions();
+                }
+              }
               if (status.status === 'playing') {
                 latest.hasPlayed = true;
                 latest.consecutiveIdleCount = 0;
@@ -15236,6 +15550,14 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
                     (item) => item.id === nextMediaId && item.mediaKind === 'video'
                   );
                   if (!nextMedia) return;
+                  if (latest.durationSec > 0) {
+                    persistDlnaSessionProgress(latest, {
+                      positionSec: latest.durationSec,
+                      durationSec: latest.durationSec,
+                      force: true,
+                      watchedOverride: true,
+                    });
+                  }
                   advancingDlnaDevices.add(deviceId);
                   try {
                     await castMediaItemToDlnaInternal({
@@ -15243,6 +15565,7 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
                       mediaItem: nextMedia,
                       requestedServerUrl: latest.serverUrl || '',
                       userId: latest.userId,
+                      profileId: latest.profileId,
                       positionSec: 0,
                       status: 'playing',
                       deviceName: latest.deviceName,

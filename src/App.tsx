@@ -3972,6 +3972,7 @@ export default function App() {
                   catalog={catalog}
                   network={network}
                   authToken={authToken}
+                  activeProfileId={activeProfileId}
                   progressMap={effectiveDisableHistory ? undefined : progressMap}
                   pairedSession={pairedSession}
                   activeCastCode={activeCastCode}
@@ -4266,6 +4267,7 @@ export default function App() {
             catalog={catalog}
             network={network}
             activeMedia={quickCastMedia}
+            activeProfileId={activeProfileId}
             progressMap={effectiveDisableHistory ? undefined : progressMap}
             onJoinSession={joinCastSession}
             onDisconnectSession={disconnectCastSession}

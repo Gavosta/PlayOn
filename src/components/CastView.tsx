@@ -61,6 +61,7 @@ interface CastViewProps {
   catalog: MediaItem[];
   network: NetworkStatus | null;
   authToken?: string | null;
+  activeProfileId?: string;
   progressMap?: Record<string, WatchProgressEntry>;
   pairedSession: CastSessionState | null;
   activeCastCode: string;
@@ -96,6 +97,7 @@ export function CastView({
   catalog,
   network,
   authToken = null,
+  activeProfileId = 'default',
   progressMap,
   watchParty,
   defaultUserName = 'Hôte',
@@ -532,12 +534,17 @@ export function CastView({
       const response = await fetch('/api/cast/dlna/command', {
         method: 'POST',
         headers: authHeaders(true),
-        body: JSON.stringify({ deviceId, action, positionSec }),
+        body: JSON.stringify({
+          deviceId,
+          action,
+          positionSec,
+          profileId: activeProfileId || 'default',
+        }),
       });
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       if (!response.ok) throw new Error(data.error || 'La commande envoyée au téléviseur a échoué.');
     },
-    [authHeaders]
+    [activeProfileId, authHeaders]
   );
 
   const getResumePositionSec = useCallback(
@@ -581,6 +588,7 @@ export function CastView({
           deviceId,
           deviceName: targetDevice?.name || 'Téléviseur DLNA',
           mediaId: media.id,
+          profileId: activeProfileId || 'default',
           ...(serverUrl ? { serverUrl } : {}),
           positionSec: startPositionSec,
           status: party?.status || 'playing',
@@ -619,6 +627,7 @@ export function CastView({
         queueMediaIds,
         notice,
         ownerUserId: data.session?.userId,
+        profileId: activeProfileId || 'default',
         media,
       });
 
