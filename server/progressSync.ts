@@ -145,3 +145,48 @@ export function resolveDlnaPersistedPosition(options: {
   return Math.max(0, Math.floor(chosen));
 }
 
+export const DLNA_IDLE_SESSION_TTL_MS = 5 * 60 * 1000;
+export const DLNA_UNREACHABLE_SESSION_TTL_MS = 3 * 60 * 1000;
+export const DLNA_PAUSED_STALE_TTL_MS = 2 * 60 * 60 * 1000;
+export const DLNA_RESTART_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+
+export function shouldOverwriteDlnaSessionPosition(
+  liveStatus: 'playing' | 'paused' | 'idle' | 'transitioning',
+  livePositionSec: number,
+  currentPositionSec: number
+): boolean {
+  if (!Number.isFinite(livePositionSec) || livePositionSec < 0) return false;
+  if (livePositionSec >= 2) return true;
+  // Never let a TV reporting idle/0s clobber a known watched position.
+  if (liveStatus === 'idle' && currentPositionSec >= 2) return false;
+  if (liveStatus === 'playing' || liveStatus === 'paused') return true;
+  return false;
+}
+
+export function shouldExpireDlnaSession(
+  record: {
+    status: 'playing' | 'paused' | 'idle' | 'transitioning';
+    updatedAt: number;
+    idleSince?: number;
+    unreachableSince?: number;
+  },
+  nowMs = Date.now()
+): 'idle_timeout' | 'unreachable_timeout' | 'paused_timeout' | 'stale_timeout' | null {
+  if (record.unreachableSince && nowMs - record.unreachableSince >= DLNA_UNREACHABLE_SESSION_TTL_MS) {
+    return 'unreachable_timeout';
+  }
+  if (record.status === 'idle') {
+    const idleAnchor = record.idleSince || record.updatedAt || nowMs;
+    if (nowMs - idleAnchor >= DLNA_IDLE_SESSION_TTL_MS) {
+      return 'idle_timeout';
+    }
+  }
+  if (record.status === 'paused' && nowMs - (record.updatedAt || 0) >= DLNA_PAUSED_STALE_TTL_MS) {
+    return 'paused_timeout';
+  }
+  if (nowMs - (record.updatedAt || 0) >= DLNA_RESTART_MAX_AGE_MS) {
+    return 'stale_timeout';
+  }
+  return null;
+}
+

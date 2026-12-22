@@ -2,12 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { WatchProgressEntry } from '../src/types/media.ts';
 import {
+  DLNA_IDLE_SESSION_TTL_MS,
+  DLNA_PAUSED_STALE_TTL_MS,
+  DLNA_RESTART_MAX_AGE_MS,
+  DLNA_UNREACHABLE_SESSION_TTL_MS,
   isDlnaPlaybackAtCreditsServer,
   isStaleProgressUpdate,
   resolveDlnaPersistedPosition,
   resolveWatchedState,
   sanitizeProgressProfileId,
   shouldBypassStaleProgressCheck,
+  shouldExpireDlnaSession,
+  shouldOverwriteDlnaSessionPosition,
 } from './progressSync.ts';
 
 const completed: WatchProgressEntry = {
@@ -126,3 +132,46 @@ test('isDlnaPlaybackAtCreditsServer matches film and episode thresholds', () => 
   );
 });
 
+test('shouldOverwriteDlnaSessionPosition prevents idle 0s from wiping watched progress', () => {
+  assert.equal(shouldOverwriteDlnaSessionPosition('idle', 0, 1200), false);
+  assert.equal(shouldOverwriteDlnaSessionPosition('idle', 500, 480), true);
+  assert.equal(shouldOverwriteDlnaSessionPosition('playing', 0, 1200), true);
+  assert.equal(shouldOverwriteDlnaSessionPosition('paused', 0, 1200), true);
+  assert.equal(shouldOverwriteDlnaSessionPosition('idle', -1, 1200), false);
+});
+
+test('shouldExpireDlnaSession expires idle, unreachable, paused, and stale sessions', () => {
+  const now = 1_000_000_000;
+  assert.equal(
+    shouldExpireDlnaSession({ status: 'playing', updatedAt: now - 10_000 }, now),
+    null
+  );
+  assert.equal(
+    shouldExpireDlnaSession(
+      { status: 'idle', updatedAt: now - 10_000, idleSince: now - DLNA_IDLE_SESSION_TTL_MS - 1 },
+      now
+    ),
+    'idle_timeout'
+  );
+  assert.equal(
+    shouldExpireDlnaSession(
+      { status: 'playing', updatedAt: now - 10_000, unreachableSince: now - DLNA_UNREACHABLE_SESSION_TTL_MS - 1 },
+      now
+    ),
+    'unreachable_timeout'
+  );
+  assert.equal(
+    shouldExpireDlnaSession(
+      { status: 'paused', updatedAt: now - DLNA_PAUSED_STALE_TTL_MS - 1 },
+      now
+    ),
+    'paused_timeout'
+  );
+  assert.equal(
+    shouldExpireDlnaSession(
+      { status: 'playing', updatedAt: now - DLNA_RESTART_MAX_AGE_MS - 1 },
+      now
+    ),
+    'stale_timeout'
+  );
+});

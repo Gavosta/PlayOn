@@ -33,6 +33,8 @@ export interface DlnaCastStoreState {
 
 const DLNA_SESSION_STORAGE_KEY = 'playon_active_dlna_session_v1';
 const DLNA_AUTO_ADVANCE_PREF_KEY = 'playon_dlna_auto_advance_v1';
+const DLNA_LOCAL_IDLE_TTL_MS = 5 * 60 * 1000;
+const DLNA_LOCAL_STALE_TTL_MS = 6 * 60 * 60 * 1000;
 
 interface PersistedDlnaStorePayload {
   session: ActiveDlnaCastSession;
@@ -55,6 +57,20 @@ function readPersistedState(): DlnaCastStoreState {
       typeof session.mediaId !== 'string' ||
       !session.mediaId
     ) {
+      return { session: null, expanded: false, notifMode: 'card' };
+    }
+    const lastUpdatedAt =
+      typeof session.updatedAt === 'number' && Number.isFinite(session.updatedAt)
+        ? session.updatedAt
+        : typeof session.connectedAt === 'number' && Number.isFinite(session.connectedAt)
+          ? session.connectedAt
+          : 0;
+    const ageMs = lastUpdatedAt > 0 ? Date.now() - lastUpdatedAt : Infinity;
+    if (
+      ageMs >= DLNA_LOCAL_STALE_TTL_MS ||
+      (session.status === 'idle' && ageMs >= DLNA_LOCAL_IDLE_TTL_MS)
+    ) {
+      window.localStorage.removeItem(DLNA_SESSION_STORAGE_KEY);
       return { session: null, expanded: false, notifMode: 'card' };
     }
     const notifMode: DlnaNotificationMode =

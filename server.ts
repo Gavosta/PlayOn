@@ -26,6 +26,8 @@ import {
   resolveWatchedState,
   sanitizeProgressProfileId,
   shouldBypassStaleProgressCheck,
+  shouldExpireDlnaSession,
+  shouldOverwriteDlnaSessionPosition,
 } from './server/progressSync.ts';
 import {
   isExistingDirectory,
@@ -558,6 +560,8 @@ interface ActiveDlnaSessionRecord {
   hasPlayed?: boolean;
   maxObservedPosSec?: number;
   consecutiveIdleCount?: number;
+  idleSince?: number;
+  unreachableSince?: number;
   lastProgressSavedAt?: number;
   lastProgressSavedPosSec?: number;
   lastProgressWatchedMediaId?: string;
@@ -591,6 +595,8 @@ function loadActiveDlnaSessions(): void {
       fs.readFileSync(DLNA_ACTIVE_SESSIONS_PATH, 'utf8')
     ) as ActiveDlnaSessionRecord[];
     if (!Array.isArray(raw)) return;
+    const now = Date.now();
+    let prunedCount = 0;
     for (const item of raw) {
       if (
         item &&
@@ -599,7 +605,7 @@ function loadActiveDlnaSessions(): void {
         typeof item.mediaId === 'string' &&
         item.mediaId
       ) {
-        activeDlnaSessions.set(item.deviceId, {
+        const normalized: ActiveDlnaSessionRecord = {
           ...item,
           protocol: item.protocol === 'lg-webos' ? 'lg-webos' : 'dlna',
           autoAdvance: Boolean(item.autoAdvance),
@@ -609,9 +615,17 @@ function loadActiveDlnaSessions(): void {
           positionSec: Number.isFinite(item.positionSec) ? Math.max(0, item.positionSec) : 0,
           durationSec: Number.isFinite(item.durationSec) ? Math.max(0, item.durationSec) : 0,
           consecutiveIdleCount: 0,
-        });
+        };
+        if (shouldExpireDlnaSession(normalized, now)) {
+          prunedCount += 1;
+          continue;
+        }
+        activeDlnaSessions.set(item.deviceId, normalized);
         pinDlnaRenderer(item.deviceId);
       }
+    }
+    if (prunedCount > 0) {
+      persistActiveDlnaSessions();
     }
   } catch {
     // Ignore malformed active DLNA sessions file
@@ -837,6 +851,8 @@ async function castMediaItemToDlnaInternal(options: {
     hasPlayed: status === 'playing',
     maxObservedPosSec: castResult.positionSec,
     consecutiveIdleCount: 0,
+    idleSince: undefined,
+    unreachableSince: undefined,
     lastProgressSavedAt: 0,
     lastProgressSavedPosSec: -1,
     lastProgressWatchedMediaId: undefined,
@@ -5517,6 +5533,46 @@ async function startServer() {
       ...(options.sourceTabId ? { sourceTabId: options.sourceTabId } : {}),
     });
     return enriched;
+  };
+
+  const expireDlnaSession = (
+    deviceId: string,
+    record: ActiveDlnaSessionRecord,
+    user?: PublicUser | null
+  ): void => {
+    if (record.protocol !== 'lg-webos') {
+      const mediaItem = readCatalog().find((m) => m.id === record.mediaId);
+      const effectiveDur = Math.max(0, record.durationSec || mediaItem?.durationSec || 0);
+      const finalPos = resolveDlnaPersistedPosition({
+        action: 'stop',
+        liveStatus: 'idle',
+        sessionPositionSec: record.positionSec,
+        maxObservedPosSec: record.maxObservedPosSec,
+        durationSec: effectiveDur,
+      });
+      if (finalPos >= 2 && effectiveDur > 0) {
+        persistDlnaSessionProgress(record, {
+          positionSec: finalPos,
+          durationSec: effectiveDur,
+          force: true,
+          user,
+        });
+      }
+    }
+    activeDlnaSessions.delete(deviceId);
+    unpinDlnaRenderer(deviceId);
+    persistActiveDlnaSessions();
+  };
+
+  const pruneExpiredDlnaSessions = (nowMs = Date.now()): number => {
+    let removed = 0;
+    for (const [deviceId, record] of Array.from(activeDlnaSessions.entries())) {
+      if (shouldExpireDlnaSession(record, nowMs)) {
+        expireDlnaSession(deviceId, record);
+        removed += 1;
+      }
+    }
+    return removed;
   };
 
   function clearSystemRestartAnnouncements(): void {
@@ -12809,6 +12865,7 @@ async function startServer() {
       res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
       return;
     }
+    pruneExpiredDlnaSessions();
     const sessions = Array.from(activeDlnaSessions.values())
       .filter((record) => canUserAccessDlnaSession(user, record))
       .map((record) => {
@@ -13039,6 +13096,11 @@ async function startServer() {
       res.status(404).json({ error: 'Session DLNA active introuvable.' });
       return;
     }
+    if (existingRecord && shouldExpireDlnaSession(existingRecord)) {
+      expireDlnaSession(deviceId, existingRecord, user);
+      res.status(404).json({ error: 'Session DLNA expirée.' });
+      return;
+    }
     try {
       const status = await getDlnaPlaybackStatus(deviceId);
       const record = activeDlnaSessions.get(deviceId);
@@ -13047,10 +13109,15 @@ async function startServer() {
         return;
       }
       if (record && status.status !== 'transitioning') {
+        const now = Date.now();
         const prevStatus = record.status;
+        const hadUnreachable = Boolean(record.unreachableSince);
+        record.unreachableSince = undefined;
         record.status = status.status;
-        if (status.positionSec >= 0) {
+        if (shouldOverwriteDlnaSessionPosition(status.status, status.positionSec, record.positionSec)) {
           record.positionSec = status.positionSec;
+        }
+        if (status.positionSec >= 2) {
           record.maxObservedPosSec = Math.max(record.maxObservedPosSec || 0, status.positionSec);
         }
         if (status.durationSec > 0) {
@@ -13059,8 +13126,14 @@ async function startServer() {
         if (status.status === 'playing') {
           record.hasPlayed = true;
           record.consecutiveIdleCount = 0;
+          record.idleSince = undefined;
+        } else if (status.status === 'paused') {
+          record.consecutiveIdleCount = 0;
+          record.idleSince = undefined;
+        } else if (status.status === 'idle') {
+          record.idleSince = record.idleSince || now;
         }
-        record.updatedAt = Date.now();
+        record.updatedAt = now;
         if (record.protocol !== 'lg-webos' && (status.status === 'playing' || status.status === 'paused')) {
           const prevSavedPos =
             typeof record.lastProgressSavedPosSec === 'number' ? record.lastProgressSavedPosSec : -1;
@@ -13081,10 +13154,36 @@ async function startServer() {
             force: forcePauseSave,
             user,
           });
-          if (saved || prevStatus !== status.status) {
+          if (saved || prevStatus !== status.status || hadUnreachable) {
             persistActiveDlnaSessions();
           }
-        } else if (prevStatus !== status.status) {
+        } else if (record.protocol !== 'lg-webos' && status.status === 'idle') {
+          const transitionedToIdle = prevStatus === 'playing' || prevStatus === 'paused';
+          if (transitionedToIdle) {
+            const finalPos = resolveDlnaPersistedPosition({
+              action: 'stop',
+              livePositionSec: status.positionSec,
+              liveStatus: 'idle',
+              sessionPositionSec: record.positionSec,
+              maxObservedPosSec: record.maxObservedPosSec,
+              durationSec: record.durationSec,
+            });
+            persistDlnaSessionProgress(record, {
+              positionSec: finalPos,
+              durationSec: record.durationSec,
+              force: true,
+              user,
+            });
+          }
+          if (shouldExpireDlnaSession(record, now)) {
+            expireDlnaSession(deviceId, record, user);
+            res.status(404).json({ error: 'Session DLNA terminée.' });
+            return;
+          }
+          if (transitionedToIdle || hadUnreachable) {
+            persistActiveDlnaSessions();
+          }
+        } else if (prevStatus !== status.status || hadUnreachable) {
           persistActiveDlnaSessions();
         }
       }
@@ -13093,12 +13192,45 @@ async function startServer() {
         ...(record
           ? {
               mediaId: record.mediaId,
+              positionSec:
+                status.status === 'idle' && status.positionSec < 2 && record.positionSec >= 2
+                  ? record.positionSec
+                  : status.positionSec,
               autoAdvance: record.autoAdvance,
               queueMediaIds: record.queueMediaIds,
             }
           : {}),
       });
     } catch (error) {
+      const record = activeDlnaSessions.get(deviceId);
+      if (record && canUserAccessDlnaSession(user, record)) {
+        const now = Date.now();
+        const firstUnreachable = !record.unreachableSince;
+        record.unreachableSince = record.unreachableSince || now;
+        if (firstUnreachable && record.protocol !== 'lg-webos') {
+          const finalPos = resolveDlnaPersistedPosition({
+            action: 'stop',
+            liveStatus: 'idle',
+            sessionPositionSec: record.positionSec,
+            maxObservedPosSec: record.maxObservedPosSec,
+            durationSec: record.durationSec,
+          });
+          if (finalPos >= 2 && record.durationSec > 0) {
+            persistDlnaSessionProgress(record, {
+              positionSec: finalPos,
+              durationSec: record.durationSec,
+              force: true,
+              user,
+            });
+          }
+          persistActiveDlnaSessions();
+        }
+        if (shouldExpireDlnaSession(record, now)) {
+          expireDlnaSession(deviceId, record, user);
+          res.status(404).json({ error: 'Téléviseur déconnecté — session DLNA fermée.' });
+          return;
+        }
+      }
       res.status(502).json({
         error:
           error instanceof Error
@@ -13106,6 +13238,107 @@ async function startServer() {
             : 'Impossible de lire la position sur le téléviseur.',
       });
     }
+  });
+
+  app.post('/api/cast/dlna/sync-progress', requireMediaViewer, async (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
+    const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
+    if (!/^[a-f0-9]{24}$/.test(deviceId)) {
+      res.status(400).json({ error: 'Téléviseur invalide.' });
+      return;
+    }
+    const record = activeDlnaSessions.get(deviceId);
+    if (!record || !canUserAccessDlnaSession(user, record)) {
+      res.status(404).json({ error: 'Session DLNA active introuvable.' });
+      return;
+    }
+    const requestedProfileId =
+      typeof req.body?.profileId === 'string'
+        ? sanitizeProgressProfileId(req.body.profileId)
+        : undefined;
+    const rawPosition = Number(req.body?.positionSec);
+    const hasClientPos = Number.isFinite(rawPosition) && rawPosition >= 0;
+    const sourceTabId =
+      typeof req.body?.tabId === 'string' && req.body.tabId.trim()
+        ? req.body.tabId.trim().slice(0, 64)
+        : typeof req.headers['x-playon-tab-id'] === 'string'
+          ? req.headers['x-playon-tab-id'].trim().slice(0, 64)
+          : undefined;
+    if (requestedProfileId) {
+      record.profileId = requestedProfileId;
+    }
+    if (record.protocol === 'lg-webos') {
+      res.json({ ok: true, synced: false });
+      return;
+    }
+    const liveStatus = await readDlnaStatusWithTimeout(deviceId, 2500);
+    const now = Date.now();
+    if (liveStatus) {
+      record.unreachableSince = undefined;
+      if (liveStatus.durationSec > 0) {
+        record.durationSec = liveStatus.durationSec;
+      }
+      if (liveStatus.status !== 'transitioning') {
+        record.status = liveStatus.status;
+        if (shouldOverwriteDlnaSessionPosition(liveStatus.status, liveStatus.positionSec, record.positionSec)) {
+          record.positionSec = liveStatus.positionSec;
+        }
+        if (liveStatus.positionSec >= 2) {
+          record.maxObservedPosSec = Math.max(record.maxObservedPosSec || 0, liveStatus.positionSec);
+        }
+        if (liveStatus.status === 'idle') {
+          record.idleSince = record.idleSince || now;
+        } else {
+          record.idleSince = undefined;
+          if (liveStatus.status === 'playing') record.hasPlayed = true;
+        }
+      }
+    } else {
+      record.unreachableSince = record.unreachableSince || now;
+    }
+    const mediaItem = readCatalog().find((m) => m.id === record.mediaId);
+    const effectiveDur = Math.max(
+      0,
+      record.durationSec || liveStatus?.durationSec || mediaItem?.durationSec || 0
+    );
+    const finalPos = resolveDlnaPersistedPosition({
+      action: liveStatus?.status === 'idle' || !liveStatus ? 'stop' : 'pause',
+      livePositionSec: liveStatus?.positionSec,
+      liveStatus: liveStatus?.status,
+      clientPositionSec: hasClientPos ? rawPosition : undefined,
+      sessionPositionSec: record.positionSec,
+      maxObservedPosSec: record.maxObservedPosSec,
+      durationSec: effectiveDur,
+    });
+    if (finalPos >= 2) {
+      record.positionSec = Math.max(record.positionSec, finalPos);
+      record.maxObservedPosSec = Math.max(record.maxObservedPosSec || 0, finalPos);
+    }
+    record.updatedAt = now;
+    const progressEntry = persistDlnaSessionProgress(record, {
+      positionSec: finalPos,
+      durationSec: effectiveDur,
+      force: true,
+      user,
+      sourceTabId,
+      profileIdOverride: requestedProfileId,
+    });
+    if (shouldExpireDlnaSession(record, now)) {
+      expireDlnaSession(deviceId, record, user);
+    } else {
+      persistActiveDlnaSessions();
+    }
+    res.json({
+      ok: true,
+      synced: Boolean(progressEntry),
+      positionSec: finalPos,
+      durationSec: effectiveDur,
+      ...(progressEntry ? { progressEntry } : {}),
+    });
   });
 
   app.post('/api/cast/dlna/command', requireMediaViewer, async (req, res) => {
@@ -15468,17 +15701,18 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
     if (!dlnaWatcherTimer) {
       dlnaWatcherTimer = setInterval(() => {
         if (shuttingDown || activeDlnaSessions.size === 0) return;
+        const nowTick = Date.now();
+        pruneExpiredDlnaSessions(nowTick);
         for (const [deviceId, record] of Array.from(activeDlnaSessions.entries())) {
           if (
             record.protocol !== 'dlna' ||
-            !record.autoAdvance ||
             advancingDlnaDevices.has(deviceId) ||
-            Date.now() - record.startedAt < 10_000
+            nowTick - record.startedAt < 10_000
           ) {
             continue;
           }
-          // Skip polling if a client updated very recently and isn't idle
-          if (Date.now() - record.updatedAt < 4500 && record.status !== 'idle') {
+          // Skip polling if a client updated very recently and TV is actively playing/paused
+          if (nowTick - record.updatedAt < 4500 && record.status !== 'idle' && !record.unreachableSince) {
             continue;
           }
           void (async () => {
@@ -15489,17 +15723,23 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
                 return;
               }
               if (status.status === 'transitioning') return;
+              const now = Date.now();
               const prevStatus = latest.status;
-              if (status.positionSec >= 0) {
+              const hadUnreachable = Boolean(latest.unreachableSince);
+              latest.unreachableSince = undefined;
+              if (shouldOverwriteDlnaSessionPosition(status.status, status.positionSec, latest.positionSec)) {
                 latest.positionSec = status.positionSec;
+              }
+              if (status.positionSec >= 2) {
                 latest.maxObservedPosSec = Math.max(latest.maxObservedPosSec || 0, status.positionSec);
               }
               if (status.durationSec > 0) {
                 latest.durationSec = status.durationSec;
               }
               latest.status = status.status;
-              latest.updatedAt = Date.now();
+              latest.updatedAt = now;
               if (status.status === 'playing' || status.status === 'paused') {
+                latest.idleSince = undefined;
                 const prevSavedPos =
                   typeof latest.lastProgressSavedPosSec === 'number'
                     ? latest.lastProgressSavedPosSec
@@ -15520,7 +15760,7 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
                   durationSec: latest.durationSec,
                   force: forcePauseSave,
                 });
-                if (saved || prevStatus !== status.status) {
+                if (saved || prevStatus !== status.status || hadUnreachable) {
                   persistActiveDlnaSessions();
                 }
               }
@@ -15532,6 +15772,32 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
               if (status.status === 'paused') {
                 latest.consecutiveIdleCount = 0;
                 return;
+              }
+              if (status.status === 'idle') {
+                const transitionedToIdle = prevStatus === 'playing' || prevStatus === 'paused';
+                latest.idleSince = latest.idleSince || now;
+                if (transitionedToIdle) {
+                  const finalPos = resolveDlnaPersistedPosition({
+                    action: 'stop',
+                    livePositionSec: status.positionSec,
+                    liveStatus: 'idle',
+                    sessionPositionSec: latest.positionSec,
+                    maxObservedPosSec: latest.maxObservedPosSec,
+                    durationSec: latest.durationSec,
+                  });
+                  persistDlnaSessionProgress(latest, {
+                    positionSec: finalPos,
+                    durationSec: latest.durationSec,
+                    force: true,
+                  });
+                  persistActiveDlnaSessions();
+                } else if (hadUnreachable) {
+                  persistActiveDlnaSessions();
+                }
+                if (shouldExpireDlnaSession(latest, now)) {
+                  expireDlnaSession(deviceId, latest);
+                  return;
+                }
               }
               if (status.status === 'idle' && latest.autoAdvance && latest.hasPlayed) {
                 const minPlayedThreshold = Math.min(20, Math.max(5, (latest.durationSec || 60) * 0.15));
@@ -15581,7 +15847,31 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
                 }
               }
             } catch {
-              // Keep TV connected through transient network glitches
+              const latest = activeDlnaSessions.get(deviceId);
+              if (!latest || latest.mediaId !== record.mediaId) return;
+              const now = Date.now();
+              const firstUnreachable = !latest.unreachableSince;
+              latest.unreachableSince = latest.unreachableSince || now;
+              if (firstUnreachable) {
+                const finalPos = resolveDlnaPersistedPosition({
+                  action: 'stop',
+                  liveStatus: 'idle',
+                  sessionPositionSec: latest.positionSec,
+                  maxObservedPosSec: latest.maxObservedPosSec,
+                  durationSec: latest.durationSec,
+                });
+                if (finalPos >= 2 && latest.durationSec > 0) {
+                  persistDlnaSessionProgress(latest, {
+                    positionSec: finalPos,
+                    durationSec: latest.durationSec,
+                    force: true,
+                  });
+                }
+                persistActiveDlnaSessions();
+              }
+              if (shouldExpireDlnaSession(latest, now)) {
+                expireDlnaSession(deviceId, latest);
+              }
             }
           })();
         }
