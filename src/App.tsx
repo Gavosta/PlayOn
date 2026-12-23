@@ -4297,6 +4297,14 @@ export default function App() {
           accountId={authState.user?.id}
           disableHistory={effectiveDisableHistory}
           onProgressUpdated={handlePlayerProgressUpdated}
+          onRefreshProgress={(profileId) => {
+            void refreshProgress(
+              profileId || activeProfileIdRef.current,
+              authTokenRef.current,
+              authUserIdRef.current,
+              { authoritative: true }
+            );
+          }}
         />
       )}
     </div>
@@ -4346,10 +4354,10 @@ export default function App() {
   }, [syncWatchlistItems]);
 
   const handlePlayerProgressUpdated = useCallback(
-    (entry: WatchProgressEntry, syncUi = true) => {
+    (entry: WatchProgressEntry, syncUi = true, forceApply = false) => {
       const prevMap = progressMapRef.current;
       const existing = prevMap[entry.mediaId];
-      if (existing && (existing.updatedAt || 0) > (entry.updatedAt || 0)) {
+      if (!forceApply && existing && (existing.updatedAt || 0) > (entry.updatedAt || 0)) {
         return;
       }
       const prevCompleted = existing
@@ -4365,11 +4373,11 @@ export default function App() {
       const nextMap = { ...prevMap, [entry.mediaId]: entry };
       progressMapRef.current = nextMap;
 
-      if (syncUi || completedChanged || hadPosition !== hasPosition) {
+      if (forceApply || syncUi || completedChanged || hadPosition !== hasPosition) {
         startTransition(() => {
           setProgressMap((prev) => {
             const cur = prev[entry.mediaId];
-            if (cur && (cur.updatedAt || 0) > (entry.updatedAt || 0)) {
+            if (!forceApply && cur && (cur.updatedAt || 0) > (entry.updatedAt || 0)) {
               return prev;
             }
             return { ...prev, [entry.mediaId]: entry };

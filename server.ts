@@ -13072,6 +13072,48 @@ async function startServer() {
 
     advancingDlnaDevices.add(deviceId);
     try {
+      const requestedProfileId = sanitizeProgressProfileId(
+        req.body?.profileId || currentRecord.profileId
+      );
+      const sourceTabId =
+        typeof req.body?.tabId === 'string' && req.body.tabId.trim()
+          ? req.body.tabId.trim().slice(0, 64)
+          : typeof req.headers['x-playon-tab-id'] === 'string'
+            ? req.headers['x-playon-tab-id'].trim().slice(0, 64)
+            : undefined;
+      let previousProgressEntry: WatchProgressEntry | null = null;
+      if (currentRecord.protocol !== 'lg-webos' && currentRecord.mediaId !== nextMedia.id) {
+        const previousMedia = catalog.find((item) => item.id === currentRecord.mediaId);
+        const previousDuration = Math.max(
+          0,
+          currentRecord.durationSec || previousMedia?.durationSec || 0
+        );
+        const rawPrevPos = Number(req.body?.previousPositionSec);
+        const hasClientPrevPos = Number.isFinite(rawPrevPos) && rawPrevPos >= 0;
+        const markPreviousWatched = req.body?.markPreviousWatched === true;
+        const prevPos = markPreviousWatched && previousDuration > 0
+          ? previousDuration
+          : resolveDlnaPersistedPosition({
+              action: 'stop',
+              liveStatus: currentRecord.status,
+              clientPositionSec: hasClientPrevPos ? rawPrevPos : undefined,
+              sessionPositionSec: currentRecord.positionSec,
+              maxObservedPosSec: currentRecord.maxObservedPosSec,
+              durationSec: previousDuration,
+            });
+        if (previousDuration > 0 && (prevPos >= 2 || markPreviousWatched)) {
+          previousProgressEntry = persistDlnaSessionProgress(currentRecord, {
+            positionSec: prevPos,
+            durationSec: previousDuration,
+            force: true,
+            ...(markPreviousWatched ? { watchedOverride: true } : {}),
+            user,
+            sourceTabId,
+            profileIdOverride: requestedProfileId,
+          });
+        }
+      }
+
       const result = await castMediaItemToDlnaInternal({
         deviceId,
         mediaItem: nextMedia,
@@ -13081,7 +13123,7 @@ async function startServer() {
           '',
         requestHostHeader: typeof req.headers.host === 'string' ? req.headers.host : '',
         userId: user?.id || currentRecord.userId,
-        profileId: sanitizeProgressProfileId(req.body?.profileId || currentRecord.profileId),
+        profileId: requestedProfileId,
         positionSec: Number(req.body?.positionSec) > 0 ? Number(req.body.positionSec) : 0,
         status: 'playing',
         deviceName: currentRecord.deviceName,
@@ -13099,6 +13141,7 @@ async function startServer() {
         seekApplied: result.seekApplied,
         positionSec: result.positionSec,
         session: result.record,
+        ...(previousProgressEntry ? { previousProgressEntry } : {}),
       });
     } catch (error) {
       res.status(502).json({

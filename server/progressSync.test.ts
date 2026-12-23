@@ -130,6 +130,27 @@ test('isDlnaPlaybackAtCreditsServer matches film and episode thresholds', () => 
     isDlnaPlaybackAtCreditsServer(5000, 6000, { mediaKind: 'video', category: 'movies' }),
     false
   );
+  // French catalog categories: Séries uses 360s threshold even without seriesName; Musique/Podcast are not films
+  assert.equal(
+    isDlnaPlaybackAtCreditsServer(1900, 2700, { mediaKind: 'video', category: 'Séries' }),
+    false
+  );
+  assert.equal(
+    isDlnaPlaybackAtCreditsServer(2350, 2700, { mediaKind: 'video', category: 'Séries' }),
+    true
+  );
+  assert.equal(
+    isDlnaPlaybackAtCreditsServer(1900, 2700, { mediaKind: 'video', category: 'Film' }),
+    true
+  );
+  assert.equal(
+    isDlnaPlaybackAtCreditsServer(1500, 2400, { category: 'Musique' }),
+    false
+  );
+  assert.equal(
+    isDlnaPlaybackAtCreditsServer(1500, 2400, { category: 'Podcast' }),
+    false
+  );
 });
 
 test('shouldOverwriteDlnaSessionPosition prevents idle 0s from wiping watched progress', () => {

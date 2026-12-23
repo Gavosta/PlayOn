@@ -64,13 +64,24 @@ export function isDlnaPlaybackAtCreditsServer(
   if (!Number.isFinite(positionSec) || positionSec <= 0) return false;
   const ratio = positionSec / durationSec;
   const remaining = durationSec - positionSec;
+  const normalizedCategory = (media?.category || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
   const isSeries = Boolean(
     media?.seriesName ||
       (media?.seasonNumber && media.seasonNumber > 0) ||
       (media?.episodeNumber && media.episodeNumber > 0) ||
-      media?.category === 'series'
+      normalizedCategory === 'series' ||
+      normalizedCategory === 'serie'
   );
-  const isFilm = !isSeries && (!media?.mediaKind || media.mediaKind === 'video') && media?.category !== 'music';
+  const isFilm =
+    !isSeries &&
+    (!media?.mediaKind || media.mediaKind === 'video') &&
+    normalizedCategory !== 'music' &&
+    normalizedCategory !== 'musique' &&
+    normalizedCategory !== 'podcast';
   if (isFilm && durationSec >= DLNA_FILM_CREDITS_THRESHOLD_SEC * 2) {
     return (
       (remaining <= DLNA_FILM_CREDITS_THRESHOLD_SEC && ratio >= 0.5) ||
