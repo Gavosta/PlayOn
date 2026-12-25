@@ -9,7 +9,6 @@ import {
   Film,
   Lock,
   Music,
-  BellRing,
   Play,
   Plus,
   RotateCcw,
@@ -61,7 +60,6 @@ import {
   type MediaCollectionGroup,
 } from '../utils/mediaOrganization';
 import { buildContinueWatchingItems } from '../utils/continueWatching';
-import { getContentFollowKey } from '../utils/contentFollow';
 import type { PushRegistrationResult } from '../utils/pushNotifications';
 
 interface MediaShelvesViewProps {
@@ -95,11 +93,9 @@ interface MediaShelvesViewProps {
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
-  followedContentKeys?: Set<string>;
   notifications?: LibraryNotification[];
   notificationError?: string;
   notificationBanner?: PushRegistrationResult | null;
-  onToggleFollow?: (item: MediaItem) => void;
   onMarkNotificationsRead?: () => void;
   onDismissNotification?: (notificationId: string, mediaName?: string) => void;
   onOpenNotification?: (mediaId: string) => void;
@@ -355,9 +351,6 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   onToggleWatchlistItem,
   onToggleFavorite,
   onToggleFavoriteItem,
-  isFollowing = false,
-  onToggleFollow,
-  onToggleFollowItem,
   onExcludeFromTheme,
 }: {
   item: MediaItem;
@@ -382,9 +375,6 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   onToggleWatchlistItem?: (item: MediaItem, isSeriesGroup?: boolean) => void;
   onToggleFavorite?: () => void;
   onToggleFavoriteItem?: (item: MediaItem, isSeriesGroup?: boolean) => void;
-  isFollowing?: boolean;
-  onToggleFollow?: () => void;
-  onToggleFollowItem?: (item: MediaItem) => void;
   onExcludeFromTheme?: (item: MediaItem) => void;
 }) {
   const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
@@ -393,7 +383,6 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   const hasWatchlistAction = !tvNavigation && Boolean(onToggleWatchlist || onToggleWatchlistItem);
   const hasWatchedAction = !tvNavigation && Boolean(onToggleWatched || onToggleWatchedItem);
   const hasFavoriteAction = !tvNavigation && Boolean(onToggleFavorite || onToggleFavoriteItem);
-  const hasFollowAction = !tvNavigation && Boolean(onToggleFollow || onToggleFollowItem);
   const hasExcludeFromThemeAction = Boolean(onExcludeFromTheme);
   const effectiveDur = item.durationSec || durationSec || 0;
   const episodeLabel = isGroupedSeries || isSeasonSpotlight ? '' : formatSeriesEpisodeLabel(item);
@@ -661,37 +650,6 @@ export const MediaPosterCard = memo(function MediaPosterCard({
           </div>
         ) : null}
 
-        {hasFollowAction && getContentFollowKey(item) && (
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              if (onToggleFollowItem) {
-                onToggleFollowItem(item);
-              } else {
-                onToggleFollow?.();
-              }
-            }}
-            aria-label={
-              isFollowing
-                ? `Ne plus suivre ${displayTitle}`
-                : `Suivre ${displayTitle} et recevoir les nouveautés`
-            }
-            title={isFollowing ? 'Notifications activées' : 'Suivre et recevoir les nouveautés'}
-            className={`absolute bottom-2 left-1.5 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-              isFollowing
-                ? 'bg-[#FB923C] border-[#FDBA74] text-[#090B10] shadow-md'
-                : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FDBA74]'
-            }`}
-          >
-            {isFollowing ? (
-              <BellRing className="w-3.5 h-3.5" />
-            ) : (
-              <Bell className="w-3.5 h-3.5" />
-            )}
-          </button>
-        )}
-
         {hasFavoriteAction && (
           <button
             type="button"
@@ -708,7 +666,15 @@ export const MediaPosterCard = memo(function MediaPosterCard({
                 ? `Retirer ${displayTitle} des Favoris`
                 : `Ajouter ${displayTitle} aux Favoris`
             }
-            title={isFavorite ? 'Dans vos Favoris (cliquer pour retirer)' : 'Ajouter aux Favoris'}
+            title={
+              isFavorite
+                ? isSeriesCatalogEntry(item)
+                  ? 'Dans vos Favoris · Alertes actives (cliquer pour retirer)'
+                  : 'Dans vos Favoris (cliquer pour retirer)'
+                : isSeriesCatalogEntry(item)
+                  ? 'Ajouter aux Favoris (alertes nouvelles saisons et épisodes)'
+                  : 'Ajouter aux Favoris'
+            }
             className={`absolute bottom-2 right-1.5 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
               isFavorite
                 ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
@@ -782,11 +748,9 @@ export const MediaShelvesView = memo(function MediaShelvesView({
   onToggleWatched,
   onToggleWatchlist,
   onToggleFavorite,
-  followedContentKeys = new Set(),
   notifications = [],
   notificationError = '',
   notificationBanner = null,
-  onToggleFollow,
   onMarkNotificationsRead,
   onDismissNotification,
   onOpenNotification,
@@ -1038,7 +1002,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   </p>
                   {notificationCards.length === 0 && !notificationError && (
                     <p className="mt-1 text-xs text-[#9a9a9f]">
-                      Touchez la cloche sur une série ou un film pour être averti dès qu’une vidéo est ajoutée.
+                      Ajoutez une série à vos Favoris (icône cœur) pour être averti dès qu’une nouvelle saison ou un nouvel épisode est ajouté.
                     </p>
                   )}
                 </div>
@@ -1288,8 +1252,12 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                         }
                         title={
                           isFav
-                            ? 'Dans vos Favoris (cliquer pour retirer)'
-                            : 'Ajouter aux Favoris'
+                            ? isSeriesCatalogEntry(item)
+                              ? 'Dans vos Favoris · Alertes actives (cliquer pour retirer)'
+                              : 'Dans vos Favoris (cliquer pour retirer)'
+                            : isSeriesCatalogEntry(item)
+                              ? 'Ajouter aux Favoris (alertes nouvelles saisons et épisodes)'
+                              : 'Ajouter aux Favoris'
                         }
                         className={`absolute bottom-2 right-1.5 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
                           isFav
@@ -1389,8 +1357,6 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                   priority={idx < 5}
                   seriesGroup={seriesGroup}
                   actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
-                  isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
-                  onToggleFollowItem={onToggleFollow}
                   onSelectItem={handleSelectCardItem}
                   onToggleWatchedItem={onToggleWatched}
                   onToggleWatchlistItem={onToggleWatchlist}
@@ -1400,7 +1366,7 @@ export const MediaShelvesView = memo(function MediaShelvesView({
             />
           ) : (
             <p className="text-xs text-[#9AA3B2]">
-              Glissez la souris sur une jaquette et cliquez sur l’icône cœur pour ajouter des films ou séries dans vos Favoris.
+              Glissez la souris sur une jaquette et cliquez sur l’icône cœur pour ajouter des films ou séries dans vos Favoris. Les séries favorites activent aussi les notifications de nouvelles saisons et épisodes.
             </p>
           )}
         </section>
@@ -1436,8 +1402,6 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                 priority={idx < 5}
                 seriesGroup={seriesGroup}
                 actionAsSeriesGroup={Boolean(seriesGroup?.isGroupedSeries)}
-                isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
-                onToggleFollowItem={onToggleFollow}
                 onSelectItem={handleSelectCardItem}
                 onToggleWatchedItem={onToggleWatched}
                 onToggleWatchlistItem={onToggleWatchlist}
@@ -1556,10 +1520,6 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                       featured
                       seriesGroup={seriesGroup}
                       actionAsSeriesGroup={isGroupedSeries}
-                      isFollowing={Boolean(
-                        getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!)
-                      )}
-                      onToggleFollowItem={onToggleFollow}
                       onSelectItem={handleSelectCardItem}
                       onToggleWatchedItem={onToggleWatched}
                       onToggleWatchlistItem={onToggleWatchlist}
@@ -1669,8 +1629,6 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                         }
                       : undefined
                   }
-                  isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
-                  onToggleFollowItem={onToggleFollow}
                   onSelectItem={handleSelectCardItem}
                   onToggleWatchedItem={onToggleWatched}
                   onToggleWatchlistItem={onToggleWatchlist}

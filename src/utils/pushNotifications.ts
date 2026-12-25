@@ -147,7 +147,7 @@ export function getNotificationPermissionSnapshot(): PushRegistrationResult {
       status: 'denied',
       actionKind: canRequest ? 'request-native' : canOpenSettings ? 'open-native-settings' : undefined,
       actionLabel: canRequest ? 'Activer les notifications' : canOpenSettings ? 'Ouvrir les réglages' : undefined,
-      hint: 'Suivi enregistré dans PlayOn. Active les notifications système pour recevoir les alertes sur cet appareil.',
+      hint: 'Alertes activées dans PlayOn pour vos séries favorites. Active les notifications système pour les recevoir sur cet appareil.',
     };
   }
 
@@ -160,7 +160,7 @@ export function getNotificationPermissionSnapshot(): PushRegistrationResult {
       osEnabled: false,
       pushSubscribed: false,
       status: 'unsupported',
-      hint: "Suivi actif dans PlayOn. Sur iPhone/iPad, ajoute PlayOn à l'écran d'accueil (Partager → Sur l'écran d'accueil) pour recevoir les notifications push.",
+      hint: "Alertes actives dans PlayOn pour vos séries favorites. Sur iPhone/iPad, ajoute PlayOn à l'écran d'accueil (Partager → Sur l'écran d'accueil) pour recevoir les notifications push.",
     };
   }
 
@@ -185,8 +185,8 @@ export function getNotificationPermissionSnapshot(): PushRegistrationResult {
       actionKind: inIframe ? undefined : 'retry-browser',
       actionLabel: inIframe ? undefined : 'Vérifier à nouveau',
       hint: inIframe
-        ? "Suivi actif dans PlayOn. Ouvre PlayOn dans un onglet navigateur ou l'application installée pour recevoir les notifications système."
-        : "Suivi actif dans PlayOn. Pour afficher aussi les notifications système, autorise les notifications pour ce site dans les réglages du navigateur.",
+        ? "Alertes actives dans PlayOn pour vos séries favorites. Ouvre PlayOn dans un onglet navigateur ou l'application installée pour recevoir les notifications système."
+        : "Alertes actives dans PlayOn pour vos séries favorites. Pour afficher aussi les notifications système, autorise les notifications pour ce site dans les réglages du navigateur.",
     };
   }
 
@@ -204,7 +204,7 @@ export function getNotificationPermissionSnapshot(): PushRegistrationResult {
     status: 'prompted',
     actionKind: 'retry-browser',
     actionLabel: 'Activer les alertes',
-    hint: 'Suivi actif dans PlayOn. Autorise les alertes du navigateur pour être averti dès la sortie d’un nouvel épisode.',
+    hint: 'Alertes actives pour vos séries favorites. Autorise les alertes du navigateur pour être averti dès la sortie d’une nouvelle saison ou d’un nouvel épisode.',
   };
 }
 
@@ -240,7 +240,7 @@ export async function ensurePushSubscription(
         status: 'prompted',
         actionKind: typeof nativeBridge.openNotificationSettings === 'function' ? 'open-native-settings' : 'request-native',
         actionLabel: typeof nativeBridge.openNotificationSettings === 'function' ? 'Réglages notifications' : 'Activer les notifications',
-        hint: 'Suivi enregistré dans PlayOn. Accepte la demande de permission ou active les notifications dans les réglages de l’application.',
+        hint: 'Alertes activées dans PlayOn pour vos séries favorites. Accepte la demande de permission ou active les notifications dans les réglages de l’application.',
       };
     }
 
@@ -411,22 +411,6 @@ export async function dispatchLocalNotificationsIfNeeded(
       // Ignore browser Notification constructor errors
     }
   }
-}
-
-export async function setContentFollow(
-  authToken: string | null,
-  profileId: string,
-  followKey: string,
-  enabled: boolean
-): Promise<string[]> {
-  const response = await fetch('/api/notifications/follows', {
-    method: 'PUT',
-    headers: authHeaders(authToken, true),
-    body: JSON.stringify({ profileId, followKey, enabled }),
-  });
-  if (!response.ok) throw new Error(await readApiError(response, 'Impossible de modifier le suivi.'));
-  const payload = (await response.json()) as { followedKeys: string[] };
-  return payload.followedKeys;
 }
 
 export async function markLibraryNotificationsRead(

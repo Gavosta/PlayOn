@@ -104,7 +104,10 @@ import {
   setActiveProfileId as storeActiveProfileId,
   setActiveProgressAccountId,
 } from './utils/format';
-import { getContentFollowKey } from './utils/contentFollow';
+import {
+  hasAnySeriesFavorite,
+  shouldRemoveNotificationForWatchedMedia,
+} from './utils/contentFollow';
 import {
   dismissLibraryNotification,
   dispatchLocalNotificationsIfNeeded,
@@ -112,7 +115,6 @@ import {
   getNotificationPermissionSnapshot,
   loadLibraryNotifications,
   markLibraryNotificationsRead,
-  setContentFollow,
   triggerNotificationPermissionAction,
   type PushRegistrationResult,
 } from './utils/pushNotifications';
@@ -574,7 +576,6 @@ export default function App() {
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [permissionNotice, setPermissionNotice] = useState('');
   const [libraryNotifications, setLibraryNotifications] = useState<LibraryNotification[]>([]);
-  const [followedContentKeys, setFollowedContentKeys] = useState<Set<string>>(() => new Set());
   const [notificationError, setNotificationError] = useState('');
   const [notificationPromptState, setNotificationPromptState] = useState<PushRegistrationResult | null>(null);
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
@@ -661,8 +662,6 @@ export default function App() {
   authTokenRef.current = authToken;
   const authUserIdRef = useRef(authState.user?.id);
   authUserIdRef.current = authState.user?.id;
-  const followedContentKeysRef = useRef(followedContentKeys);
-  followedContentKeysRef.current = followedContentKeys;
   const libraryNotificationsRef = useRef(libraryNotifications);
   libraryNotificationsRef.current = libraryNotifications;
 
@@ -1330,7 +1329,6 @@ export default function App() {
     if (!authChecked) return;
     if (authState.requireAuthForMedia && !authState.user) {
       setLibraryNotifications([]);
-      setFollowedContentKeys(new Set());
       setNotificationError('');
       setNotificationPromptState(null);
       return;
@@ -1340,13 +1338,14 @@ export default function App() {
       .then((payload) => {
         if (!active) return;
         const nextNotifications = payload.notifications || [];
-        const nextFollowed = payload.followedKeys || [];
+        const hasSeriesAlerts =
+          hasAnySeriesFavorite(favoritesRef.current) ||
+          (payload.followedKeys || []).length > 0;
         void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
         startTransition(() => {
           setLibraryNotifications(nextNotifications);
-          setFollowedContentKeys(new Set(nextFollowed));
           setNotificationError('');
-          if (nextFollowed.length > 0) {
+          if (hasSeriesAlerts) {
             const snap = getNotificationPermissionSnapshot();
             setNotificationPromptState(!snap.osEnabled && snap.hint ? snap : null);
           } else {
@@ -1422,7 +1421,6 @@ export default function App() {
             void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
             startTransition(() => {
               setLibraryNotifications(nextNotifications);
-              setFollowedContentKeys(new Set(payload.followedKeys || []));
             });
           })
           .catch(() => {});
@@ -2815,7 +2813,6 @@ export default function App() {
               progressMap={progressMap}
               watchlist={watchlist}
               favorites={favorites}
-              followedContentKeys={followedContentKeys}
               canUseWatchParty={clientPermissions.canUseWatchParty}
               watchParty={watchParty}
               watchPartyConnection={watchPartyConnection}
@@ -2847,7 +2844,6 @@ export default function App() {
               onToggleSeasonWatched={handleToggleSeasonWatched}
               onToggleWatchlist={handleToggleWatchlist}
               onToggleFavorite={handleToggleFavorite}
-              onToggleFollow={handleToggleContentFollow}
               onCreateWatchParty={createWatchParty}
               onJoinWatchParty={joinWatchParty}
               onLeaveWatchParty={leaveWatchParty}
@@ -3404,8 +3400,6 @@ export default function App() {
                   onToggleSeasonWatched={handleToggleSeasonWatched}
                   onToggleWatchlist={handleToggleWatchlist}
                   onToggleFavorite={handleToggleFavorite}
-                  followedContentKeys={followedContentKeys}
-                  onToggleFollow={handleToggleContentFollow}
                   onOpenCast={
                     clientPermissions.canCastTv
                       ? (item) => {
@@ -3909,11 +3903,9 @@ export default function App() {
                           progressMap={progressMap}
                           watchlist={watchlist}
                           favorites={favorites}
-                          followedContentKeys={followedContentKeys}
                           notifications={libraryNotifications}
                           notificationError={notificationError}
                           notificationBanner={notificationPromptState}
-                          onToggleFollow={handleToggleContentFollow}
                           onMarkNotificationsRead={handleMarkNotificationsRead}
                           onDismissNotification={handleDismissNotification}
                           onNotificationAction={handleNotificationPermissionAction}
@@ -4388,9 +4380,19 @@ export default function App() {
       const mediaItem = catalogRef.current.find((m) => m.id === entry.mediaId);
       if (
         entry.watched ||
-        isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
+        isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec, mediaItem)
       ) {
         pruneCompletedFromWatchlist(entry.mediaId, nextMap);
+        const currentNotifs = libraryNotificationsRef.current;
+        if (currentNotifs.length > 0) {
+          const catalogById = new Map(catalogRef.current.map((item) => [item.id, item]));
+          const remaining = currentNotifs.filter(
+            (notif) => !shouldRemoveNotificationForWatchedMedia(notif, entry.mediaId, catalogById)
+          );
+          if (remaining.length !== currentNotifs.length) {
+            setLibraryNotifications(remaining);
+          }
+        }
       }
     },
     [pruneCompletedFromWatchlist]
@@ -4524,6 +4526,23 @@ export default function App() {
     } catch {
       // Local optimistic copy remains saved
     }
+
+    const isSeriesTarget = Boolean(isSeriesGroup || isSeriesCatalogEntry(item));
+    if (isSeriesTarget) {
+      if (!currentlyInFavorites) {
+        try {
+          const pushResult = await ensurePushSubscription(token, profileId);
+          setNotificationPromptState(!pushResult.osEnabled && pushResult.hint ? pushResult : null);
+        } catch {
+          // Keep favorites saved even if OS notification prompt fails
+        }
+      } else {
+        const catalogById = new Map(catalogRef.current.map((entry) => [entry.id, entry]));
+        if (!hasAnySeriesFavorite(nextList, catalogById)) {
+          setNotificationPromptState(null);
+        }
+      }
+    }
   }, []);
 
   const applyWatchedBatch = useCallback(async (
@@ -4558,6 +4577,19 @@ export default function App() {
 
     if (watched && watchlistItemId) {
       pruneCompletedFromWatchlist(watchlistItemId, nextProgressMap);
+    }
+    if (watched && libraryNotificationsRef.current.length > 0) {
+      const catalogById = new Map(catalogRef.current.map((item) => [item.id, item]));
+      const watchedIds = targets.map((t) => t.id);
+      const remaining = libraryNotificationsRef.current.filter(
+        (notif) =>
+          !watchedIds.some((id) =>
+            shouldRemoveNotificationForWatchedMedia(notif, id, catalogById)
+          )
+      );
+      if (remaining.length !== libraryNotificationsRef.current.length) {
+        setLibraryNotifications(remaining);
+      }
     }
 
     if (effectiveDisableHistoryRef.current) return;
@@ -4635,29 +4667,6 @@ export default function App() {
     if (seasonEpisodes.length === 0) return;
     await applyWatchedBatch(seasonEpisodes, explicitWatched, seasonEpisodes[0].id);
   }, [applyWatchedBatch]);
-
-  const handleToggleContentFollow = useCallback(async (item: MediaItem) => {
-    const followKey = getContentFollowKey(item);
-    if (!followKey) return;
-    const token = authTokenRef.current;
-    const profileId = activeProfileIdRef.current;
-    const enabled = !followedContentKeysRef.current.has(followKey);
-    try {
-      const followedKeys = await setContentFollow(token, profileId, followKey, enabled);
-      setFollowedContentKeys(new Set(followedKeys));
-      setNotificationError('');
-      if (enabled) {
-        const pushResult = await ensurePushSubscription(token, profileId);
-        setNotificationPromptState(!pushResult.osEnabled && pushResult.hint ? pushResult : null);
-      } else if (followedKeys.length === 0) {
-        setNotificationPromptState(null);
-      }
-    } catch (error) {
-      setNotificationError(
-        error instanceof Error ? error.message : 'Impossible de modifier le suivi des nouveautés.'
-      );
-    }
-  }, []);
 
   const handleNotificationPermissionAction = useCallback(async () => {
     try {

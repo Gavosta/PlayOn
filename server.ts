@@ -86,7 +86,12 @@ import {
   type StreamBridgeSyncState,
 } from './server/streamBridgeKeys.ts';
 import { applyNativeWebViewCors } from './server/nativeCors.ts';
-import { getContentFollowKey } from './src/utils/contentFollow.ts';
+import {
+  buildSeriesReleaseNotification,
+  getContentFollowKey,
+  getFavoriteSeriesKeys,
+  shouldRemoveNotificationForWatchedMedia,
+} from './src/utils/contentFollow.ts';
 import {
   buildCastReceiverHtml,
   buildClientPackage,
@@ -1488,32 +1493,166 @@ function getVapidKeys(): VapidKeys {
   return cachedVapidKeys;
 }
 
-async function dispatchCatalogNotifications(newItems: MediaItem[]): Promise<void> {
+function readNonSeriesFollows(): Record<string, string[]> {
+  const raw = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+  const cleaned: Record<string, string[]> = {};
+  let changed = false;
+  for (const [bucketKey, keys] of Object.entries(raw)) {
+    const filtered = Array.isArray(keys) ? keys.filter((key) => !key.startsWith('series:')) : [];
+    if (filtered.length !== (Array.isArray(keys) ? keys.length : 0)) changed = true;
+    if (filtered.length > 0) cleaned[bucketKey] = filtered;
+  }
+  if (changed) {
+    try {
+      fs.writeFileSync(PUSH_FOLLOWS_PATH, JSON.stringify(cleaned), 'utf8');
+    } catch {
+      // Ignore cleanup write error
+    }
+  }
+  return cleaned;
+}
+
+function getComputedFollowedKeysForBucket(bucketKey: string, catalogItems: MediaItem[]): string[] {
+  const favoritesStore = readFavoritesStore();
+  const nonSeriesFollows = readNonSeriesFollows();
+  const catalogById = new Map(catalogItems.map((item) => [item.id, item]));
+  const combined = new Set<string>(nonSeriesFollows[bucketKey] || []);
+  for (const key of getFavoriteSeriesKeys(favoritesStore[bucketKey] || [], catalogById)) {
+    combined.add(key);
+  }
+  return [...combined].sort();
+}
+
+function isServerProgressEntryCompleted(
+  entry: WatchProgressEntry | undefined,
+  mediaItem?: MediaItem
+): boolean {
+  if (!entry) return false;
+  if (entry.watched === true) return true;
+  if (entry.watched === false) return false;
+  const dur = mediaItem?.durationSec || entry.durationSec || 0;
+  return isDlnaPlaybackAtCreditsServer(entry.positionSec || 0, dur, mediaItem || entry);
+}
+
+function pruneWatchedNotificationsForBucket(
+  bucketKey: string,
+  watchedMediaIds: string[],
+  catalogItems?: MediaItem[]
+): StoredLibraryNotification[] {
+  const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(
+    NOTIFICATIONS_PATH,
+    {}
+  );
+  const current = notifications[bucketKey] || [];
+  if (current.length === 0 || watchedMediaIds.length === 0) return current;
+  const catalogById = new Map((catalogItems || readCatalog()).map((item) => [item.id, item]));
+  const remaining = current.filter(
+    (notification) =>
+      !watchedMediaIds.some((mediaId) =>
+        shouldRemoveNotificationForWatchedMedia(notification, mediaId, catalogById)
+      )
+  );
+  if (remaining.length !== current.length) {
+    notifications[bucketKey] = remaining;
+    fs.writeFileSync(NOTIFICATIONS_PATH, JSON.stringify(notifications), 'utf8');
+  }
+  return remaining;
+}
+
+async function dispatchCatalogNotifications(
+  newItems: MediaItem[],
+  previousItems: MediaItem[] = []
+): Promise<void> {
   if (newItems.length === 0) return;
-  const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+  const nonSeriesFollows = readNonSeriesFollows();
+  const favoritesStore = readFavoritesStore();
   const storedSubscriptions = readJsonStore<StoredPushSubscription[]>(PUSH_SUBSCRIPTIONS_PATH, []);
   const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(NOTIFICATIONS_PATH, {});
   const deliveryJobs: Array<Promise<void>> = [];
   let notificationsChanged = false;
 
+  const catalogById = new Map<string, MediaItem>();
+  const existingSeasonsBySeries = new Map<string, Set<number>>();
+  for (const existing of previousItems) {
+    catalogById.set(existing.id, existing);
+    const key = getContentFollowKey(existing);
+    if (key?.startsWith('series:') && typeof existing.seasonNumber === 'number' && existing.seasonNumber > 0) {
+      let seasons = existingSeasonsBySeries.get(key);
+      if (!seasons) {
+        seasons = new Set<number>();
+        existingSeasonsBySeries.set(key, seasons);
+      }
+      seasons.add(Math.trunc(existing.seasonNumber));
+    }
+  }
+  for (const item of newItems) {
+    catalogById.set(item.id, item);
+  }
+
+  const favoriteSeriesByBucket = new Map<string, Set<string>>();
+  for (const [bucketKey, favList] of Object.entries(favoritesStore)) {
+    if (!Array.isArray(favList) || favList.length === 0) continue;
+    const keys = getFavoriteSeriesKeys(favList, catalogById);
+    if (keys.size > 0) favoriteSeriesByBucket.set(bucketKey, keys);
+  }
+
+  const notifiedNewSeasonsInBatch = new Set<string>();
+
   for (const item of newItems) {
     const followKey = getContentFollowKey(item);
     if (!followKey) continue;
 
-    for (const [bucketKey, followedKeys] of Object.entries(follows)) {
-      if (!followedKeys.includes(followKey)) continue;
+    const isSeries = followKey.startsWith('series:');
+    const targetBuckets: string[] = [];
+    let notifTitle = 'Une suite est disponible';
+    let notifBody = item.title;
+    let displayMediaName = item.title;
+    let notifTag = `playon-${followKey}`;
+
+    if (isSeries) {
+      for (const [bucketKey, seriesKeys] of favoriteSeriesByBucket.entries()) {
+        if (seriesKeys.has(followKey)) targetBuckets.push(bucketKey);
+      }
+      if (targetBuckets.length === 0) continue;
+
+      const seasonNum =
+        typeof item.seasonNumber === 'number' && Number.isFinite(item.seasonNumber) && item.seasonNumber > 0
+          ? Math.trunc(item.seasonNumber)
+          : undefined;
+      const existingSeasons = existingSeasonsBySeries.get(followKey);
+      const isNewSeason =
+        seasonNum !== undefined &&
+        existingSeasons !== undefined &&
+        existingSeasons.size > 0 &&
+        !existingSeasons.has(seasonNum);
+
+      if (isNewSeason && seasonNum !== undefined) {
+        const batchSeasonKey = `${followKey}:s${seasonNum}`;
+        if (notifiedNewSeasonsInBatch.has(batchSeasonKey)) {
+          continue;
+        }
+        notifiedNewSeasonsInBatch.add(batchSeasonKey);
+        notifTag = `playon-${followKey}-s${seasonNum}`;
+      }
+
+      const content = buildSeriesReleaseNotification(item, isNewSeason);
+      notifTitle = content.title;
+      notifBody = content.body;
+      displayMediaName = content.mediaName;
+    } else {
+      for (const [bucketKey, followedKeys] of Object.entries(nonSeriesFollows)) {
+        if (followedKeys.includes(followKey)) targetBuckets.push(bucketKey);
+      }
+      if (targetBuckets.length === 0) continue;
+    }
+
+    for (const bucketKey of targetBuckets) {
       const [ownerUserId, profileId] = bucketKey.split(':');
       if (!ownerUserId || !profileId) continue;
-      const isSeries =
-        item.category === 'Séries' ||
-        Boolean(item.seriesName?.trim()) ||
-        item.seasonNumber !== undefined ||
-        item.episodeNumber !== undefined;
-      const displayMediaName = isSeries ? item.seriesName || item.title : item.title;
       const notification: StoredLibraryNotification = {
         id: crypto.randomUUID(),
-        title: isSeries ? 'Nouvel épisode disponible' : 'Une suite est disponible',
-        body: displayMediaName,
+        title: notifTitle,
+        body: notifBody,
         mediaId: item.id,
         mediaName: displayMediaName,
         posterUrl: item.posterUrl || item.backdropUrl || undefined,
@@ -1533,7 +1672,7 @@ async function dispatchCatalogNotifications(newItems: MediaItem[]): Promise<void
               title: notification.title,
               body: notification.body,
               url: `/?notifications=1&media=${encodeURIComponent(item.id)}`,
-              tag: `playon-${followKey}`,
+              tag: notifTag,
             })
           )
             .then(() => undefined)
@@ -1565,11 +1704,12 @@ function writeCatalog(
   items: MediaItem[],
   opts?: { skipWarmup?: boolean; warmCoverUrls?: string[]; silentRevision?: boolean }
 ): void {
-  const previousIds = catalogCache
-    ? new Set(catalogCache.items.map((item) => item.id))
+  const previousItems = catalogCache
+    ? catalogCache.items.map((item) => ({ ...item }))
     : fs.existsSync(CATALOG_PATH)
-      ? new Set(readCatalog().map((item) => item.id))
-      : new Set<string>();
+      ? readCatalog()
+      : [];
+  const previousIds = new Set(previousItems.map((item) => item.id));
   if (!opts?.silentRevision) bumpCatalogRevision();
   fs.writeFileSync(CATALOG_PATH, JSON.stringify(items), 'utf8');
   try {
@@ -1584,7 +1724,7 @@ function writeCatalog(
   }
   const newItems = items.filter((item) => !previousIds.has(item.id));
   if (newItems.length > 0) {
-    void dispatchCatalogNotifications(newItems).catch((error: unknown) => {
+    void dispatchCatalogNotifications(newItems, previousItems).catch((error: unknown) => {
       console.error('[Notifications] Unable to create library notifications:', error);
     });
   }
@@ -5560,6 +5700,9 @@ async function startServer() {
     if (markWatched === true) {
       record.lastProgressWatchedMediaId = record.mediaId;
     }
+    if (isServerProgressEntryCompleted(enriched, mediaItem)) {
+      pruneWatchedNotificationsForBucket(bucketKey, [record.mediaId]);
+    }
     broadcastUserSync(ownerUserId, 'progress', profileId, {
       mediaId: record.mediaId,
       cleared: false,
@@ -8243,6 +8386,9 @@ async function startServer() {
     };
     store[bucketKey][mediaId] = enrichProgressEntry(baseEntry, mediaItem);
     writeProgressStore(store);
+    if (isServerProgressEntryCompleted(store[bucketKey][mediaId], mediaItem)) {
+      pruneWatchedNotificationsForBucket(bucketKey, [mediaId]);
+    }
     broadcastUserSync(ownerUserId, 'progress', profileId, {
       mediaId,
       cleared: false,
@@ -8771,16 +8917,25 @@ async function startServer() {
         ? req.query.profileId
         : 'default';
     const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
-    const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(
-      NOTIFICATIONS_PATH,
-      {}
-    );
-    const enrichedNotifications = enrichStoredNotifications(notifications[bucketKey] || []);
-    const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+    const catalogItems = readCatalog();
+    const catalogById = new Map(catalogItems.map((entry) => [entry.id, entry]));
+    const progressBucket = readProgressStore()[bucketKey] || {};
+    const watchedMediaIds = Object.entries(progressBucket)
+      .filter(([mediaId, entry]) =>
+        isServerProgressEntryCompleted(entry, catalogById.get(mediaId))
+      )
+      .map(([mediaId]) => mediaId);
+    const activeEntries =
+      watchedMediaIds.length > 0
+        ? pruneWatchedNotificationsForBucket(bucketKey, watchedMediaIds, catalogItems)
+        : readJsonStore<Record<string, StoredLibraryNotification[]>>(NOTIFICATIONS_PATH, {})[
+            bucketKey
+          ] || [];
+    const enrichedNotifications = enrichStoredNotifications(activeEntries);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       notifications: enrichedNotifications,
-      followedKeys: follows[bucketKey] || [],
+      followedKeys: getComputedFollowedKeysForBucket(bucketKey, catalogItems),
     });
   });
 
@@ -8839,19 +8994,23 @@ async function startServer() {
         : '';
     const followKey = typeof req.body?.followKey === 'string' ? req.body.followKey : '';
     const enabled = req.body?.enabled === true;
-    if (!profileId || !/^(series|film):[a-z0-9-]{1,100}$/.test(followKey)) {
-      res.status(400).json({ error: 'Série ou saga invalide pour les notifications.' });
+    if (!profileId || !/^film:[a-z0-9-]{1,100}$/.test(followKey)) {
+      res.status(400).json({
+        error: followKey.startsWith('series:')
+          ? 'Le suivi des séries est désormais géré directement par les Favoris.'
+          : 'Saga invalide pour les notifications.',
+      });
       return;
     }
 
     const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
-    const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+    const follows = readNonSeriesFollows();
     const bucket = new Set(follows[bucketKey] || []);
     if (enabled) bucket.add(followKey);
     else bucket.delete(followKey);
     follows[bucketKey] = [...bucket].sort();
     fs.writeFileSync(PUSH_FOLLOWS_PATH, JSON.stringify(follows), 'utf8');
-    res.json({ followedKeys: follows[bucketKey] });
+    res.json({ followedKeys: getComputedFollowedKeysForBucket(bucketKey, readCatalog()) });
   });
 
   app.post('/api/notifications/read', requireMediaViewer, (req, res) => {
