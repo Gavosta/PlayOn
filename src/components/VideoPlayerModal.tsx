@@ -2751,6 +2751,47 @@ export function VideoPlayerModal({
     }
   }, [attemptPlay, emitPartySync, getActualCurrentTime, revealControls, sendPlaybackHeartbeat]);
 
+  const pausePlaybackForCast = useCallback(() => {
+    const el = mediaElRef.current;
+    const exo = nativeExoControlRef.current;
+    const pos = getActualCurrentTime();
+    playAttemptTokenRef.current += 1;
+    userPausedRef.current = true;
+    recentLocalPauseUntilRef.current = Date.now() + 2500;
+    if (exo.active && exo.bridge) {
+      try {
+        const paused = exo.bridge.pauseExoPlayer?.();
+        if (!paused) {
+          exo.bridge.stopExoPlayer?.();
+        }
+      } catch {
+        // Ignore bridge pause error
+      }
+    }
+    if (el && !el.paused) {
+      try {
+        el.pause();
+      } catch {
+        // Ignore pause error
+      }
+    }
+    setIsPlaying(false);
+    setIsBuffering(false);
+    if (el || exo.active) {
+      sendPlaybackHeartbeat('paused', pos);
+    }
+  }, [getActualCurrentTime, sendPlaybackHeartbeat]);
+
+  useEffect(() => {
+    const handlePauseLocalPlayback = () => {
+      pausePlaybackForCast();
+    };
+    window.addEventListener('playon-pause-local-playback', handlePauseLocalPlayback);
+    return () => {
+      window.removeEventListener('playon-pause-local-playback', handlePauseLocalPlayback);
+    };
+  }, [pausePlaybackForCast]);
+
   const handleSkipBy = useCallback(
     (deltaSec: number) => {
       const base =
@@ -5756,6 +5797,7 @@ export function VideoPlayerModal({
                   type="button"
                   onClick={() => {
                     revealControls();
+                    pausePlaybackForCast();
                     setQuickCastOpen(true);
                   }}
                   aria-label="Diffuser sur une TV ou un autre écran"
@@ -6470,17 +6512,8 @@ export function VideoPlayerModal({
           onDisconnectSession={onDisconnectCastSession}
           onSendCommand={onSendCastCommand}
           onCastToCode={async (code, targetMedia, positionSec) => {
+            pausePlaybackForCast();
             await onCastToCode(code, targetMedia, positionSec);
-            const el = mediaElRef.current;
-            if (el && !el.paused) {
-              userPausedRef.current = true;
-              try {
-                el.pause();
-              } catch {
-                // Ignore
-              }
-              setIsPlaying(false);
-            }
           }}
         />
       )}

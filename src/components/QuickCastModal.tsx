@@ -252,6 +252,7 @@ export function QuickCastModal({
         : ''
     );
     setBusyKey(`dlna:${device.id}`);
+    window.dispatchEvent(new CustomEvent('playon-pause-local-playback'));
     try {
       const epLabel = formatSeriesEpisodeLabel(activeMedia);
       const rawCover = activeMedia.posterUrl || activeMedia.backdropUrl || '';

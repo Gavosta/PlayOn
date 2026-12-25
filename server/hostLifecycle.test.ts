@@ -34,6 +34,14 @@ describe('server hostLifecycle scripts', () => {
     assert.ok(script.includes('$ExpectedVersion'));
     assert.ok(script.includes('Mise a jour incomplete'));
     assert.ok(script.indexOf('PlayOn-Host-Admin') < script.indexOf('$ServerPid -gt 0'));
+    assert.ok(!/taskkill\.exe\s+[^\r\n]*\/T\b/i.test(script));
+    assert.ok(script.includes('$_.ProcessId -ne $PID'));
+    assert.ok(script.includes('$l.OwningProcess -ne $PID'));
+    assert.ok(script.includes('PlayOn-SelfUpdate-LastAttempt.txt'));
+    const catchIdx = script.indexOf('} catch {');
+    assert.ok(catchIdx > 0);
+    assert.ok(script.slice(catchIdx).includes('PlayOn-Host-Remote-Update.request'));
+    assert.ok(script.slice(catchIdx).includes('PlayOn-Host-Remote-Restart.request'));
   });
 
   it('restart script waits for port release, supports readyPath, and falls back to Node if Host exe/ps1 are absent', () => {
@@ -53,6 +61,9 @@ describe('server hostLifecycle scripts', () => {
     assert.ok(text.includes('Start-Process -FilePath $NodeExec'));
     assert.ok(text.includes('PlayOn-Host-Remote-Update.request'));
     assert.ok(text.includes('PlayOn-Host-Remote-Restart.request'));
+    assert.ok(!/taskkill\.exe\s+[^\r\n]*\/T\b/i.test(text));
+    assert.ok(text.includes('$_.ProcessId -ne $PID'));
+    assert.ok(text.includes('$l.OwningProcess -ne $PID'));
   });
 });
 

@@ -3199,6 +3199,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  window.dispatchEvent(new CustomEvent('playon-pause-local-playback'));
                   setQuickCastMedia(activeDetailMedia || null);
                   setQuickCastOpen(true);
                 }}
@@ -3403,6 +3404,7 @@ export default function App() {
                   onOpenCast={
                     clientPermissions.canCastTv
                       ? (item) => {
+                          window.dispatchEvent(new CustomEvent('playon-pause-local-playback'));
                           setQuickCastMedia(item || activeDetailMedia || null);
                           setQuickCastOpen(true);
                         }

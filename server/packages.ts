@@ -1367,6 +1367,9 @@ namespace PlayOnHostAdmin
         private static bool autoOpenBrowserPending = false;
         private static bool isRestarting = false;
         private static int checkInFlight = 0;
+        private static string lastMismatchVersion = "";
+        private static int mismatchRestartCount = 0;
+        private static bool mismatchRestartExhausted = false;
         private static Mutex singleInstanceMutex;
         private static EventWaitHandle wakeShowEvent;
         private const string WakeEventName = @"Local\\PlayOnHostAdminWakeEvent";
@@ -1836,6 +1839,9 @@ namespace PlayOnHostAdmin
         {
             if (isRestarting || isUpdating) return;
             isRestarting = true;
+            lastMismatchVersion = "";
+            mismatchRestartCount = 0;
+            mismatchRestartExhausted = false;
             AppendLog("[Restart] Redemarrage du serveur PlayOn demande depuis la barre des taches...");
             if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
             {
@@ -2067,7 +2073,8 @@ namespace PlayOnHostAdmin
             if (pid <= 0) return;
             try
             {
-                var tk = new ProcessStartInfo("taskkill.exe", "/T /F /PID " + pid);
+                string tkArgs = isUpdating ? ("/F /PID " + pid) : ("/T /F /PID " + pid);
+                var tk = new ProcessStartInfo("taskkill.exe", tkArgs);
                 tk.UseShellExecute = false;
                 tk.CreateNoWindow = true;
                 var p = Process.Start(tk);
@@ -2481,7 +2488,31 @@ namespace PlayOnHostAdmin
                     }
                     if (!string.Equals(runningVer, "${RELEASE_VERSION}", StringComparison.OrdinalIgnoreCase) && runningPid > 0)
                     {
-                        AppendLog("[Health] Ancienne version v" + runningVer + " detectee sur le port 3000 -> redemarrage sur v${RELEASE_VERSION}...");
+                        if (!string.Equals(lastMismatchVersion, runningVer, StringComparison.OrdinalIgnoreCase))
+                        {
+                            lastMismatchVersion = runningVer;
+                            mismatchRestartCount = 0;
+                            mismatchRestartExhausted = false;
+                        }
+                        if (mismatchRestartCount >= 2)
+                        {
+                            if (!mismatchRestartExhausted)
+                            {
+                                mismatchRestartExhausted = true;
+                                AppendLog("[Health] Version serveur v" + runningVer + " persistante apres " + mismatchRestartCount + " redemarrages (attendu v${RELEASE_VERSION}). Arret des redemarrages automatiques.");
+                            }
+                            if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                            {
+                                mainForm.BeginInvoke((Action)(() => {
+                                    if (forceExit || isUpdating) return;
+                                    statusLabel.ForeColor = Color.FromArgb(251, 146, 60);
+                                    statusLabel.Text = "Version v" + runningVer + " != Hote v${RELEASE_VERSION}. Redemarrages auto arretes.";
+                                }));
+                            }
+                            return;
+                        }
+                        mismatchRestartCount++;
+                        AppendLog("[Health] Version v" + runningVer + " detectee sur le port 3000 -> redemarrage (" + mismatchRestartCount + "/2) sur v${RELEASE_VERSION}...");
                         KillProcessTreeByPid(runningPid);
                         KillStaleServerProcesses();
                         WaitForPortReleased(4000);
@@ -2490,6 +2521,9 @@ namespace PlayOnHostAdmin
                         StartServerProcess();
                         return;
                     }
+                    lastMismatchVersion = "";
+                    mismatchRestartCount = 0;
+                    mismatchRestartExhausted = false;
 
                     string ext = "";
                     try
@@ -2811,7 +2845,23 @@ namespace PlayOnHostAdmin
                         trayUpdateItem.Text = "Installer mise a jour v" + updLatest + " (donnees conservees)";
                         trayUpdateItem.Enabled = true;
                     }
-                    if (triggerInstallIfFound) DownloadAndInstallHostUpdateAsync();
+                    if (triggerInstallIfFound)
+                    {
+                        if (!ShouldSkipAutoUpdateAttempt(updLatest))
+                        {
+                            RecordAutoUpdateAttempt(updLatest);
+                            DownloadAndInstallHostUpdateAsync();
+                        }
+                        else
+                        {
+                            AppendLog("[UpdateCheck] Tentative automatique deja effectuee recemment pour v" + updLatest + " -> clic manuel requis pour eviter une boucle de redemarrage.");
+                            if (showUserFeedback || !isUpdating)
+                            {
+                                statusLabel.ForeColor = Color.FromArgb(251, 146, 60);
+                                statusLabel.Text = "M.A.J v" + updLatest + " disponible. Cliquez sur le lien ci-dessus pour reessayer.";
+                            }
+                        }
+                    }
                 }
                 else if (fetchedUpdate && hasUpdate)
                 {
@@ -2870,6 +2920,43 @@ namespace PlayOnHostAdmin
                 if (va != vb) return va.CompareTo(vb);
             }
             return 0;
+        }
+
+        static string GetAutoUpdateAttemptFilePath()
+        {
+            return Path.Combine(Path.GetTempPath(), "PlayOn-SelfUpdate-LastAttempt.txt");
+        }
+
+        static bool ShouldSkipAutoUpdateAttempt(string targetVersion)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(targetVersion)) return false;
+                string marker = GetAutoUpdateAttemptFilePath();
+                if (!File.Exists(marker)) return false;
+                string content = File.ReadAllText(marker, Encoding.ASCII).Trim();
+                string[] parts = content.Split('|');
+                if (parts.Length < 2) return false;
+                if (!string.Equals(parts[0].Trim(), targetVersion.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+                long ticks;
+                if (!long.TryParse(parts[1].Trim(), out ticks)) return false;
+                var elapsed = DateTime.UtcNow - new DateTime(ticks, DateTimeKind.Utc);
+                return elapsed.TotalMinutes >= -5 && elapsed.TotalMinutes < 30;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static void RecordAutoUpdateAttempt(string targetVersion)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(targetVersion)) return;
+                File.WriteAllText(GetAutoUpdateAttemptFilePath(), targetVersion.Trim() + "|" + DateTime.UtcNow.Ticks.ToString(), Encoding.ASCII);
+            }
+            catch { }
         }
 
         static void DownloadAndInstallHostUpdateAsync()
@@ -2952,51 +3039,102 @@ namespace PlayOnHostAdmin
                         string escDir = appDir.Replace("'", "''");
                         string escInnoLog = innoLog.Replace("'", "''");
                         string escLogFile = logFile.Replace("'", "''");
+                        string escVer = (latestHostVersion ?? "").Trim().Replace("'", "''");
                         string psBody =
                             "$ErrorActionPreference = 'Continue'\\r\\n" +
                             "$Inst = '" + escInst + "'\\r\\n" +
                             "$AppDir = '" + escDir + "'\\r\\n" +
+                            "$ExpectedVer = '" + escVer + "'\\r\\n" +
                             "$InnoLog = '" + escInnoLog + "'\\r\\n" +
                             "$LogFile = '" + escLogFile + "'\\r\\n" +
                             "$HostExe = Join-Path $AppDir 'PlayOn-Host-Admin.exe'\\r\\n" +
                             "$StartPs1 = Join-Path $AppDir 'Start-PlayOn-Server.ps1'\\r\\n" +
-                            "Start-Sleep -Milliseconds 700\\r\\n" +
-                            "Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
-                            "$escapedDir = [regex]::Escape($AppDir)\\r\\n" +
-                            "$portPattern = 'PlayOnHostAdmin|server\\\\.(mjs|ts)|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000'\\r\\n" +
-                            "$deadline = (Get-Date).AddSeconds(12)\\r\\n" +
-                            "while ((Get-Date) -lt $deadline) {\\r\\n" +
-                            "  Get-Process -Name 'PlayOn-Player','PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
-                            "  try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($AppDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}\\r\\n" +
-                            "  try { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(node|tsx|cloudflared|ffmpeg|ffprobe)\\\\.exe$' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match $portPattern) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}\\r\\n" +
-                            "  $listeners = @()\\r\\n" +
-                            "  try { $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) } catch { $listeners = @() }\\r\\n" +
-                            "  foreach ($l in $listeners) { if ($l.OwningProcess -gt 0) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }\\r\\n" +
-                            "  $hostAlive = $null -ne (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue)\\r\\n" +
-                            "  if ($listeners.Count -eq 0 -and -not $hostAlive) { break }\\r\\n" +
-                            "  Start-Sleep -Milliseconds 300\\r\\n" +
-                            "}\\r\\n" +
-                            "$needsElevation = $false\\r\\n" +
-                            "try { $probe = Join-Path $AppDir ('.playon-write-' + $PID + '.tmp'); [System.IO.File]::WriteAllText($probe, 'ok'); Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue } catch { $needsElevation = $true }\\r\\n" +
-                            "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\\"' + $InnoLog + '\\" /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
-                            "if ($needsElevation) { $p = Start-Process -FilePath $Inst -ArgumentList $ArgList -Verb RunAs -Wait -PassThru } else { $p = Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru }\\r\\n" +
-                            "$exitCode = if ($p) { $p.ExitCode } else { -1 }\\r\\n" +
-                            "Add-Content -LiteralPath $LogFile -Value ('[' + (Get-Date -Format o) + '] SelfUpdate installateur exit=' + $exitCode) -Encoding UTF8 -ErrorAction SilentlyContinue\\r\\n" +
-                            "if ($exitCode -eq 0) { Remove-Item -LiteralPath $Inst -Force -ErrorAction SilentlyContinue } else { Set-Content -LiteralPath (Join-Path $env:TEMP 'PlayOn-Host-Update-Error.log') -Value ('Installateur termine avec le code ' + $exitCode) -Encoding UTF8 -ErrorAction SilentlyContinue }\\r\\n" +
-                            "Remove-Item -LiteralPath (Join-Path $env:TEMP 'PlayOn-Host-Remote-Update.request'), (Join-Path $env:TEMP 'PlayOn-Host-Remote-Restart.request') -Force -ErrorAction SilentlyContinue\\r\\n" +
-                            "Start-Sleep -Milliseconds 800\\r\\n" +
-                            "if (-not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $HostExe)) {\\r\\n" +
-                            "  Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
-                            "} elseif (Test-Path -LiteralPath $StartPs1) {\\r\\n" +
-                            "  Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"' + $StartPs1 + '\\"') -WorkingDirectory $AppDir\\r\\n" +
+                            "$AttemptMarker = Join-Path $env:TEMP 'PlayOn-SelfUpdate-LastAttempt.txt'\\r\\n" +
+                            "try {\\r\\n" +
+                            "  Start-Sleep -Milliseconds 700\\r\\n" +
+                            "  Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
+                            "  $escapedDir = [regex]::Escape($AppDir)\\r\\n" +
+                            "  $portPattern = 'PlayOnHostAdmin|server\\\\.(mjs|ts)|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000'\\r\\n" +
+                            "  $deadline = (Get-Date).AddSeconds(12)\\r\\n" +
+                            "  while ((Get-Date) -lt $deadline) {\\r\\n" +
+                            "    Get-Process -Name 'PlayOn-Player','PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
+                            "    try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($AppDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}\\r\\n" +
+                            "    try { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID -and $_.Name -match '^(node|tsx|cloudflared|ffmpeg|ffprobe)\\\\.exe$' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match $portPattern) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}\\r\\n" +
+                            "    $listeners = @()\\r\\n" +
+                            "    try { $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) } catch { $listeners = @() }\\r\\n" +
+                            "    foreach ($l in $listeners) { if ($l.OwningProcess -gt 0 -and $l.OwningProcess -ne $PID) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }\\r\\n" +
+                            "    $hostAlive = $null -ne (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue)\\r\\n" +
+                            "    if ($listeners.Count -eq 0 -and -not $hostAlive) { break }\\r\\n" +
+                            "    Start-Sleep -Milliseconds 300\\r\\n" +
+                            "  }\\r\\n" +
+                            "  $needsElevation = $false\\r\\n" +
+                            "  try { $probe = Join-Path $AppDir ('.playon-write-' + $PID + '.tmp'); [System.IO.File]::WriteAllText($probe, 'ok'); Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue } catch { $needsElevation = $true }\\r\\n" +
+                            "  $ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\\"' + $InnoLog + '\\" /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
+                            "  if ($needsElevation) { $p = Start-Process -FilePath $Inst -ArgumentList $ArgList -Verb RunAs -Wait -PassThru } else { $p = Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru }\\r\\n" +
+                            "  $exitCode = if ($p) { $p.ExitCode } else { -1 }\\r\\n" +
+                            "  Add-Content -LiteralPath $LogFile -Value ('[' + (Get-Date -Format o) + '] SelfUpdate installateur exit=' + $exitCode) -Encoding UTF8 -ErrorAction SilentlyContinue\\r\\n" +
+                            "  $versionOk = $true\\r\\n" +
+                            "  $pkgPath = Join-Path $AppDir 'package.json'\\r\\n" +
+                            "  if ($exitCode -eq 0 -and $ExpectedVer -and (Test-Path -LiteralPath $pkgPath)) {\\r\\n" +
+                            "    try {\\r\\n" +
+                            "      $instVer = ((Get-Content -LiteralPath $pkgPath -Raw | ConvertFrom-Json).version).ToString().Trim()\\r\\n" +
+                            "      if ($instVer -and ($instVer -ne $ExpectedVer)) { $versionOk = $false; Add-Content -LiteralPath $LogFile -Value ('[' + (Get-Date -Format o) + '] SelfUpdate version incomplete: v' + $instVer + ' != v' + $ExpectedVer) -Encoding UTF8 -ErrorAction SilentlyContinue }\\r\\n" +
+                            "    } catch {}\\r\\n" +
+                            "  }\\r\\n" +
+                            "  if ($exitCode -eq 0 -and $versionOk) {\\r\\n" +
+                            "    Remove-Item -LiteralPath $Inst -Force -ErrorAction SilentlyContinue\\r\\n" +
+                            "    Remove-Item -LiteralPath $AttemptMarker -Force -ErrorAction SilentlyContinue\\r\\n" +
+                            "  } else {\\r\\n" +
+                            "    if ($ExpectedVer) { Set-Content -LiteralPath $AttemptMarker -Value ($ExpectedVer + '|' + [DateTime]::UtcNow.Ticks) -Encoding ASCII -ErrorAction SilentlyContinue }\\r\\n" +
+                            "    Set-Content -LiteralPath (Join-Path $env:TEMP 'PlayOn-Host-Update-Error.log') -Value ('Installateur termine avec le code ' + $exitCode + ' (versionOk=' + $versionOk + ')') -Encoding UTF8 -ErrorAction SilentlyContinue\\r\\n" +
+                            "  }\\r\\n" +
+                            "} catch {\\r\\n" +
+                            "  if ($ExpectedVer) { try { Set-Content -LiteralPath $AttemptMarker -Value ($ExpectedVer + '|' + [DateTime]::UtcNow.Ticks) -Encoding ASCII -ErrorAction SilentlyContinue } catch {} }\\r\\n" +
+                            "  Add-Content -LiteralPath $LogFile -Value ('[' + (Get-Date -Format o) + '] SelfUpdate ERREUR: ' + $_) -Encoding UTF8 -ErrorAction SilentlyContinue\\r\\n" +
+                            "} finally {\\r\\n" +
+                            "  Remove-Item -LiteralPath (Join-Path $env:TEMP 'PlayOn-Host-Remote-Update.request'), (Join-Path $env:TEMP 'PlayOn-Host-Remote-Restart.request') -Force -ErrorAction SilentlyContinue\\r\\n" +
+                            "  Start-Sleep -Milliseconds 800\\r\\n" +
+                            "  if (-not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $HostExe)) {\\r\\n" +
+                            "    Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
+                            "  } elseif (Test-Path -LiteralPath $StartPs1) {\\r\\n" +
+                            "    Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"' + $StartPs1 + '\\"') -WorkingDirectory $AppDir\\r\\n" +
+                            "  }\\r\\n" +
                             "}\\r\\n";
-                        File.WriteAllText(helperPs1, psBody, Encoding.UTF8);
+                        File.WriteAllText(helperPs1, psBody, new UTF8Encoding(true));
 
-                        var psInfo = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
-                        psInfo.UseShellExecute = false;
-                        psInfo.CreateNoWindow = true;
-                        psInfo.WindowStyle = ProcessWindowStyle.Hidden;
-                        Process.Start(psInfo);
+                        bool launchedDetached = false;
+                        try
+                        {
+                            string escHelper = helperPs1.Replace("'", "''");
+                            string launchPs =
+                                "$helper = '" + escHelper + "'\\r\\n" +
+                                "$dir = '" + escDir + "'\\r\\n" +
+                                "$q = [char]34\\r\\n" +
+                                "$cmd = 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ' + $q + $helper + $q\\r\\n" +
+                                "$si = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]0 } -ClientOnly -ErrorAction SilentlyContinue\\r\\n" +
+                                "$createArgs = @{ CommandLine = $cmd; CurrentDirectory = $dir }\\r\\n" +
+                                "if ($si) { $createArgs['ProcessStartupInformation'] = $si }\\r\\n" +
+                                "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments $createArgs -ErrorAction Stop\\r\\n" +
+                                "if ($r -and $r.ReturnValue -eq 0 -and $r.ProcessId -gt 0) { exit 0 } else { exit 1 }";
+                            string encodedLaunch = Convert.ToBase64String(Encoding.Unicode.GetBytes(launchPs));
+                            var launcherInfo = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand " + encodedLaunch);
+                            launcherInfo.UseShellExecute = false;
+                            launcherInfo.CreateNoWindow = true;
+                            var lp = Process.Start(launcherInfo);
+                            if (lp != null && lp.WaitForExit(8000) && lp.ExitCode == 0)
+                            {
+                                launchedDetached = true;
+                            }
+                        }
+                        catch { }
+                        if (!launchedDetached)
+                        {
+                            var psInfo = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
+                            psInfo.UseShellExecute = false;
+                            psInfo.CreateNoWindow = true;
+                            psInfo.WindowStyle = ProcessWindowStyle.Hidden;
+                            Process.Start(psInfo);
+                        }
                         QuitCompletely();
                     }
                     catch (Exception ex)
@@ -3083,7 +3221,8 @@ namespace PlayOnHostAdmin
                 {
                     try
                     {
-                        var tk = new ProcessStartInfo("taskkill.exe", "/T /F /PID " + serverProc.Id);
+                        string tkArgs = isUpdating ? ("/F /PID " + serverProc.Id) : ("/T /F /PID " + serverProc.Id);
+                        var tk = new ProcessStartInfo("taskkill.exe", tkArgs);
                         tk.UseShellExecute = false;
                         tk.CreateNoWindow = true;
                         var p = Process.Start(tk);
@@ -3435,8 +3574,8 @@ begin
     AppDir := ExpandConstant('{app}');
     StringChangeEx(AppDir, '''', '''''', True);
   end;
-  Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM PlayOn-Player.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   PsCmd := '-NoProfile -WindowStyle Hidden -Command "' +
     '$appDir = ''' + AppDir + '''; ' +
     'if ([string]::IsNullOrWhiteSpace($appDir)) { $appDir = Join-Path ([Environment]::GetFolderPath(''LocalApplicationData'')) ''PlayOnHostAdmin'' }; ' +
@@ -3444,11 +3583,11 @@ begin
     '$deadline = (Get-Date).AddSeconds(9); ' +
     'while ((Get-Date) -lt $deadline) { ' +
       'Get-Process -Name ''PlayOn-Host-Admin'',''PlayOn-Player'' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
-      'try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}; ' +
-      'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$'' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match ''PlayOnHostAdmin|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
+      'try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}; ' +
+      'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID -and $_.Name -match ''^(node|tsx|cloudflared|ffmpeg|ffprobe)\\.exe$'' -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match ''PlayOnHostAdmin|server\\.(mjs|ts)|localhost:3000|127\\.0\\.0\\.1:3000'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
       '$listeners = @(); try { $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) } catch { $listeners = @() }; ' +
-      'foreach ($l in $listeners) { if ($l.OwningProcess -gt 0) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }; ' +
-      '$appAlive = $null -ne (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) }); ' +
+      'foreach ($l in $listeners) { if ($l.OwningProcess -gt 0 -and $l.OwningProcess -ne $PID) { Stop-Process -Id $l.OwningProcess -Force -ErrorAction SilentlyContinue } }; ' +
+      '$appAlive = $null -ne (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) }); ' +
       'if ($listeners.Count -eq 0 -and -not $appAlive) { break }; ' +
       'Start-Sleep -Milliseconds 300; ' +
     '} ' +
