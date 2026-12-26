@@ -69,12 +69,13 @@ test('favorite series keys match explicit series names and catalog episode fallb
     [
       { mediaId: 'ep-1' },
       { mediaId: 's-2', seriesName: 'Silo', category: 'Séries' },
+      { mediaId: 'missing-ep', title: 'Fallout S1E01 - The End', category: 'Séries' },
       { mediaId: 'movie-1', title: 'Dune', category: 'Film' },
     ],
     catalogById
   );
 
-  assert.deepEqual([...keys].sort(), ['series:severance', 'series:silo']);
+  assert.deepEqual([...keys].sort(), ['series:fallout', 'series:severance', 'series:silo']);
   assert.equal(hasAnySeriesFavorite([{ mediaId: 'movie-1', category: 'Film' }], catalogById), false);
   assert.equal(hasAnySeriesFavorite([{ mediaId: 'ep-1' }], catalogById), true);
 });

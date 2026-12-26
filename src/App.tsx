@@ -963,6 +963,45 @@ export default function App() {
     return run;
   };
 
+  const refreshNotifications = useCallback(
+    async (tokenOverride?: string | null, profileIdOverride?: string) => {
+      const activeTok = tokenOverride !== undefined ? tokenOverride : authTokenRef.current;
+      const activeProf = profileIdOverride || activeProfileIdRef.current;
+      if (authState.requireAuthForMedia && !authState.user && !activeTok) {
+        setLibraryNotifications([]);
+        setNotificationError('');
+        setNotificationPromptState(null);
+        return;
+      }
+      try {
+        const payload = await loadLibraryNotifications(activeTok, activeProf);
+        const nextNotifications = payload.notifications || [];
+        const catalogById = new Map(catalogRef.current.map((entry) => [entry.id, entry]));
+        const hasSeriesAlerts =
+          hasAnySeriesFavorite(favoritesRef.current, catalogById) ||
+          (payload.followedKeys || []).length > 0;
+        void dispatchLocalNotificationsIfNeeded(activeProf, nextNotifications);
+        startTransition(() => {
+          setLibraryNotifications(nextNotifications);
+          setNotificationError('');
+          if (hasSeriesAlerts) {
+            const snap = getNotificationPermissionSnapshot();
+            setNotificationPromptState(!snap.osEnabled && snap.hint ? snap : null);
+          } else {
+            setNotificationPromptState(null);
+          }
+        });
+      } catch (error: unknown) {
+        startTransition(() => {
+          setNotificationError(
+            error instanceof Error ? error.message : 'Impossible de charger les notifications.'
+          );
+        });
+      }
+    },
+    [authState.requireAuthForMedia, authState.user]
+  );
+
   const handleSyncCatalog = async (): Promise<{
     addedCount: number;
     removedCount: number;
@@ -993,6 +1032,7 @@ export default function App() {
         catalogRevisionRef.current = nextVer;
       }
       const items = await refreshCatalog();
+      void refreshNotifications();
       return {
         addedCount: data.addedCount || 0,
         removedCount: data.removedCount || 0,
@@ -1414,17 +1454,7 @@ export default function App() {
         }
       }
       await refreshCatalog();
-      if (!authState.requireAuthForMedia || authState.user) {
-        loadLibraryNotifications(authToken, activeProfileId)
-          .then((payload) => {
-            const nextNotifications = payload.notifications || [];
-            void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
-            startTransition(() => {
-              setLibraryNotifications(nextNotifications);
-            });
-          })
-          .catch(() => {});
-      }
+      void refreshNotifications();
     };
 
     const checkCatalogVersion = async (minAgeMs = 0) => {
@@ -1487,6 +1517,7 @@ export default function App() {
       }).catch(() => {});
       refreshWatchlist(activeProfileId, authToken, authState.user?.id).catch(() => {});
       refreshFavorites(activeProfileId, authToken, authState.user?.id).catch(() => {});
+      void refreshNotifications(authToken, activeProfileId);
     };
     const onSseUserSync = (event: Event) => {
       if (authState.requireAuthForMedia && !authState.user) return;
@@ -3013,6 +3044,7 @@ export default function App() {
             onSavePrivacy={handleSavePrivacy}
             onMediaIndexed={async () => {
               await refreshCatalog();
+              void refreshNotifications();
             }}
             onMediaUpdated={(updated) => {
               const list = Array.isArray(updated) ? updated : [updated];
@@ -4007,6 +4039,7 @@ export default function App() {
             onSavePrivacy={handleSavePrivacy}
             onMediaIndexed={async () => {
               await refreshCatalog();
+              void refreshNotifications();
             }}
             onMediaUpdated={(updated) => {
               const list = Array.isArray(updated) ? updated : [updated];
@@ -4473,7 +4506,7 @@ export default function App() {
     const tabId = getClientTabSyncId();
     const currentlyInFavorites = isMediaInFavorites(currentFavorites, item, isSeriesGroup);
     const seriesKey = (item.seriesName || '').trim().toLowerCase();
-    const useSeriesKey = Boolean((isSeriesGroup || item.category === 'Séries') && seriesKey);
+    const useSeriesKey = Boolean((isSeriesGroup || isSeriesCatalogEntry(item)) && seriesKey);
 
     let nextList: FavoriteEntry[];
     if (currentlyInFavorites) {

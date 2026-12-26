@@ -1724,7 +1724,6 @@ function writeCatalog(
       ? readCatalog()
       : [];
   const previousIds = new Set(previousItems.map((item) => item.id));
-  if (!opts?.silentRevision) bumpCatalogRevision();
   fs.writeFileSync(CATALOG_PATH, JSON.stringify(items), 'utf8');
   try {
     const stat = fs.statSync(CATALOG_PATH);
@@ -1742,6 +1741,7 @@ function writeCatalog(
       console.error('[Notifications] Unable to create library notifications:', error);
     });
   }
+  if (!opts?.silentRevision) bumpCatalogRevision();
   if (opts?.warmCoverUrls && opts.warmCoverUrls.length > 0) {
     const seen = new Set<string>();
     for (const rawUrl of opts.warmCoverUrls) {
@@ -8604,14 +8604,32 @@ async function startServer() {
     const rawList = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
     const catalogList = readCatalog();
     const catalogIds = new Set(catalogList.map((item) => item.id));
-    const catalogSeriesKeys = new Set(
-      catalogList
-        .map((item) => (item.seriesName || '').trim().toLowerCase())
-        .filter(Boolean)
-    );
+    const catalogSeriesKeys = new Set<string>();
+    for (const item of catalogList) {
+      const followKey = getContentFollowKey(item);
+      if (followKey?.startsWith('series:')) {
+        catalogSeriesKeys.add(followKey);
+      }
+      const rawSeries = (item.seriesName || '').trim().toLowerCase();
+      if (rawSeries) catalogSeriesKeys.add(rawSeries);
+    }
     const cleaned = rawList.filter((entry) => {
-      const seriesKey = (entry.seriesName || '').trim().toLowerCase();
-      if (seriesKey) return catalogSeriesKeys.has(seriesKey) || catalogIds.has(entry.mediaId);
+      const rawSeries = (entry.seriesName || '').trim();
+      if (rawSeries) {
+        const normalizedKey = getContentFollowKey({
+          category: 'Séries',
+          title: rawSeries,
+          seriesName: undefined,
+          collectionName: undefined,
+          seasonNumber: undefined,
+          episodeNumber: undefined,
+        });
+        return (
+          catalogSeriesKeys.has(rawSeries.toLowerCase()) ||
+          Boolean(normalizedKey && catalogSeriesKeys.has(normalizedKey)) ||
+          catalogIds.has(entry.mediaId)
+        );
+      }
       return catalogIds.has(entry.mediaId);
     });
     if (cleaned.length !== rawList.length) {
@@ -8683,7 +8701,12 @@ async function startServer() {
       (typeof req.body?.seriesName === 'string' && req.body.seriesName.trim()) ||
       mediaItem?.seriesName ||
       undefined;
-    const seriesKey = (isSeriesGroup || mediaItem?.category === 'Séries') && seriesName
+    const isSeriesMedia =
+      isSeriesGroup ||
+      mediaItem?.category === 'Séries' ||
+      mediaItem?.seasonNumber !== undefined ||
+      mediaItem?.episodeNumber !== undefined;
+    const seriesKey = isSeriesMedia && seriesName
       ? seriesName.trim().toLowerCase()
       : '';
 

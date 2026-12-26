@@ -68,7 +68,7 @@ export function getSeriesKeyFromFavorite(
     return getContentFollowKey({
       category: 'Séries',
       title: entry.title.trim(),
-      seriesName: entry.title.trim(),
+      seriesName: undefined,
       collectionName: undefined,
       seasonNumber: undefined,
       episodeNumber: undefined,
