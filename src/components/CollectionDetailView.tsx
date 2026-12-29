@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  Bookmark,
   Check,
   Eye,
   Film,
@@ -9,7 +8,6 @@ import {
   Music,
   Pencil,
   Play,
-  Plus,
   Search,
   Shuffle,
   Tv,
@@ -479,32 +477,6 @@ export function CollectionDetailView({
                       </div>
                     )}
                   </button>
-
-                  {onToggleWatchlist && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleWatchlist(item, false);
-                      }}
-                      aria-label={
-                        inWatchlist
-                          ? `Retirer ${item.title} de À visionner`
-                          : `Ajouter ${item.title} à visionner`
-                      }
-                      className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                        inWatchlist
-                          ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                          : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
-                      }`}
-                    >
-                      {inWatchlist ? (
-                        <Bookmark className="w-3.5 h-3.5 fill-current" />
-                      ) : (
-                        <Plus className="w-4 h-4 stroke-[2.5]" />
-                      )}
-                    </button>
-                  )}
 
                   {onToggleWatched && (
                     <button

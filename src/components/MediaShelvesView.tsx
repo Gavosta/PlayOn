@@ -1,6 +1,5 @@
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bookmark,
   Bell,
   Check,
   ChevronLeft,
@@ -10,7 +9,6 @@ import {
   Lock,
   Music,
   Play,
-  Plus,
   RotateCcw,
   Sparkles,
   X,
@@ -380,7 +378,6 @@ export const MediaPosterCard = memo(function MediaPosterCard({
   const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
   const isSeasonSpotlight = Boolean(seasonSpotlight);
   const effectiveSeriesAction = actionAsSeriesGroup ?? (isGroupedSeries || isSeasonSpotlight);
-  const hasWatchlistAction = !tvNavigation && Boolean(onToggleWatchlist || onToggleWatchlistItem);
   const hasWatchedAction = !tvNavigation && Boolean(onToggleWatched || onToggleWatchedItem);
   const hasFavoriteAction = !tvNavigation && Boolean(onToggleFavorite || onToggleFavoriteItem);
   const hasExcludeFromThemeAction = Boolean(onExcludeFromTheme);
@@ -550,43 +547,6 @@ export const MediaPosterCard = memo(function MediaPosterCard({
           )}
         </button>
 
-        {/* Top-left corner: À visionner prochainement (visible uniquement au survol du cover) */}
-        {hasWatchlistAction && (
-          <button
-            type="button"
-            data-tv-card-action="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (onToggleWatchlistItem) {
-                onToggleWatchlistItem(item, effectiveSeriesAction);
-              } else {
-                onToggleWatchlist?.();
-              }
-            }}
-            aria-label={
-              inWatchlist
-                ? `Retirer ${displayTitle} de À visionner prochainement`
-                : `Ajouter ${displayTitle} à visionner prochainement`
-            }
-            title={
-              inWatchlist
-                ? 'Dans À visionner prochainement (cliquer pour retirer)'
-                : 'Ajouter à visionner prochainement'
-            }
-            className={`absolute top-1.5 left-1.5 z-10 w-7 h-7 rounded-md flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-              inWatchlist
-                ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
-            }`}
-          >
-            {inWatchlist ? (
-              <Bookmark className="w-3.5 h-3.5 fill-current" />
-            ) : (
-              <Plus className="w-4 h-4 stroke-[2.5]" />
-            )}
-          </button>
-        )}
-
         {/* Admin uniquement : retirer ce film de l'affichage du dossier thème sans supprimer le fichier source */}
         {hasExcludeFromThemeAction && (
           <button
@@ -598,9 +558,7 @@ export const MediaPosterCard = memo(function MediaPosterCard({
             }}
             aria-label={`Retirer ${displayTitle} du dossier thème`}
             title="Retirer du dossier thème (conserve le fichier source)"
-            className={`absolute top-1.5 ${
-              hasWatchlistAction ? 'left-10' : 'left-1.5'
-            } z-20 w-7 h-7 rounded-md flex items-center justify-center backdrop-blur-md border transition-all opacity-90 sm:opacity-0 sm:group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#EF4444] hover:bg-[#EF4444]/90 hover:text-white cursor-pointer`}
+            className="absolute top-1.5 left-1.5 z-20 w-7 h-7 rounded-md flex items-center justify-center backdrop-blur-md border transition-all opacity-90 sm:opacity-0 sm:group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#EF4444] hover:bg-[#EF4444]/90 hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4 stroke-[2.5]" />
           </button>
@@ -1196,32 +1154,6 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                         </div>
                       )}
                     </button>
-
-                    {onToggleWatchlist && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleWatchlist(item, false);
-                        }}
-                        aria-label={
-                          inWatchlist
-                            ? `Retirer ${item.title} de À visionner prochainement`
-                            : `Ajouter ${item.title} à visionner prochainement`
-                        }
-                        className={`absolute top-1.5 left-1.5 z-10 w-7 h-7 rounded-md flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                          inWatchlist
-                            ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                            : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
-                        }`}
-                      >
-                        {inWatchlist ? (
-                          <Bookmark className="w-3.5 h-3.5 fill-current" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[2.5]" />
-                        )}
-                      </button>
-                    )}
 
                     {onToggleWatched && (
                       <button

@@ -262,34 +262,6 @@ export function MediaDetailView({
                 </div>
               )}
 
-              {onToggleWatchlist && (
-                <button
-                  type="button"
-                  onClick={() => onToggleWatchlist(media, isSeries)}
-                  aria-label={
-                    isInWatchlist
-                      ? `Retirer ${displayTitle} de À visionner prochainement`
-                      : `Ajouter ${displayTitle} à visionner prochainement`
-                  }
-                  title={
-                    isInWatchlist
-                      ? 'Dans À visionner prochainement (cliquer pour retirer)'
-                      : 'Ajouter à visionner prochainement'
-                  }
-                  className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                    isInWatchlist
-                      ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                      : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
-                  }`}
-                >
-                  {isInWatchlist ? (
-                    <Bookmark className="w-3.5 h-3.5 fill-current" />
-                  ) : (
-                    <Plus className="w-4 h-4 stroke-[2.5]" />
-                  )}
-                </button>
-              )}
-
               {onToggleWatched && (
                 <button
                   type="button"
@@ -685,32 +657,6 @@ export function MediaDetailView({
                       </span>
                     )}
 
-                    {onToggleWatchlist && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleWatchlist(sagaMovie, false);
-                        }}
-                        aria-label={
-                          sagaWatchlist
-                            ? `Retirer ${sagaMovie.title} de À visionner prochainement`
-                            : `Ajouter ${sagaMovie.title} à visionner prochainement`
-                        }
-                        className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                          sagaWatchlist
-                            ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                            : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
-                        }`}
-                      >
-                        {sagaWatchlist ? (
-                          <Bookmark className="w-3.5 h-3.5 fill-current" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[2.5]" />
-                        )}
-                      </button>
-                    )}
-
                     {onToggleWatched && (
                       <button
                         type="button"
@@ -1087,32 +1033,6 @@ export function MediaDetailView({
                         </div>
                       )}
                     </button>
-
-                    {onToggleWatchlist && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleWatchlist(item, false);
-                        }}
-                        aria-label={
-                          relWatchlist
-                            ? `Retirer ${item.title} de À visionner prochainement`
-                            : `Ajouter ${item.title} à visionner prochainement`
-                        }
-                        className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                          relWatchlist
-                            ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                            : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
-                        }`}
-                      >
-                        {relWatchlist ? (
-                          <Bookmark className="w-3.5 h-3.5 fill-current" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[2.5]" />
-                        )}
-                      </button>
-                    )}
 
                     {onToggleWatched && (
                       <button
