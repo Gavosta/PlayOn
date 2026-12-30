@@ -25,11 +25,13 @@ import {
   LogOut,
   Music2,
   Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Shield,
   Smartphone,
+  Sparkles,
   Trash2,
   Tv,
   Upload,
@@ -55,6 +57,8 @@ import type {
   PrivacyConfig,
   PublicUser,
   SeasonalExclusionsMap,
+  SeasonalInclusionsMap,
+  SeasonalThemeShelfId,
   UpdateStatus,
   UserPlayerPreferences,
   WatchlistEntry,
@@ -133,9 +137,11 @@ import {
   getMediaFolderBreadcrumb,
   getPrimaryShelfGenre,
   getShelfShuffleSeed,
+  doesItemMatchSeasonalThemeAuto,
   groupCatalogSeriesForDisplay,
   isSeasonalThemeShelfId,
   isSeriesCatalogEntry,
+  SEASONAL_THEMES_META,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   normalizeSeriesKey,
   seededShuffleArray,
@@ -192,6 +198,10 @@ const LazyMediaShelvesView = lazy(async () => {
 const LazyMusicLibraryView = lazy(async () => {
   const module = await import('./components/MusicLibraryView');
   return { default: module.MusicLibraryView };
+});
+const LazySeasonalThemeModal = lazy(async () => {
+  const module = await import('./components/SeasonalThemeModal');
+  return { default: module.SeasonalThemeModal };
 });
 const LazyTvReceiverScreen = lazy(async () => {
   const module = await import('./components/TvReceiverScreen');
@@ -437,6 +447,12 @@ export default function App() {
 
   const [catalog, setCatalog] = useState<MediaItem[]>([]);
   const [seasonalExclusions, setSeasonalExclusions] = useState<SeasonalExclusionsMap>({});
+  const [seasonalInclusions, setSeasonalInclusions] = useState<SeasonalInclusionsMap>({});
+  const [seasonalThemeModal, setSeasonalThemeModal] = useState<{
+    open: boolean;
+    themeId?: SeasonalThemeShelfId | null;
+    targetMedia?: MediaItem | null;
+  }>({ open: false });
   const [expandedAdminExcludedShelf, setExpandedAdminExcludedShelf] = useState(false);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState('');
@@ -919,6 +935,7 @@ export default function App() {
     if (authState.requireAuthForMedia && !activeTok && !authState.user) {
       setCatalog([]);
       setSeasonalExclusions({});
+      setSeasonalInclusions({});
       return [];
     }
     if (inFlightCatalogRefreshRef.current) {
@@ -943,10 +960,14 @@ export default function App() {
         const mediaJson = (await mediaRes.json()) as {
           items: MediaItem[];
           seasonalExclusions?: SeasonalExclusionsMap;
+          seasonalInclusions?: SeasonalInclusionsMap;
         };
         setCatalog(mediaJson.items || []);
         if (mediaJson.seasonalExclusions && typeof mediaJson.seasonalExclusions === 'object') {
           setSeasonalExclusions(mediaJson.seasonalExclusions);
+        }
+        if (mediaJson.seasonalInclusions && typeof mediaJson.seasonalInclusions === 'object') {
+          setSeasonalInclusions(mediaJson.seasonalInclusions);
         }
         setCatalogError('');
         return mediaJson.items || [];
@@ -954,6 +975,7 @@ export default function App() {
       if (mediaRes.status === 401) {
         setCatalog([]);
         setSeasonalExclusions({});
+        setSeasonalInclusions({});
       }
       return [];
     })().finally(() => {
@@ -1133,6 +1155,7 @@ export default function App() {
       if (isBlockedForUserData) {
         setCatalog([]);
         setSeasonalExclusions({});
+        setSeasonalInclusions({});
         setFamilyProfiles([]);
         setActiveProfileIdState('default');
         setProgressMap({});
@@ -1173,6 +1196,7 @@ export default function App() {
           ? (mediaRes.json().catch(() => null) as Promise<{
               items: MediaItem[];
               seasonalExclusions?: SeasonalExclusionsMap;
+              seasonalInclusions?: SeasonalInclusionsMap;
             } | null>)
           : Promise.resolve(null),
         famRes.ok
@@ -1254,9 +1278,11 @@ export default function App() {
       if (mediaRes.ok) {
         setCatalog(loadedItems);
         setSeasonalExclusions(mediaJson?.seasonalExclusions || {});
+        setSeasonalInclusions(mediaJson?.seasonalInclusions || {});
       } else if (mediaRes.status === 401) {
         setCatalog([]);
         setSeasonalExclusions({});
+        setSeasonalInclusions({});
       } else {
         setCatalogError('Impossible de charger la bibliothèque locale.');
       }
@@ -2163,17 +2189,27 @@ export default function App() {
   };
 
   const handleToggleSeasonalExclusion = useCallback(
-    async (themeId: string, mediaId: string, excluded: boolean) => {
-      if (!isAdmin || !isSeasonalThemeShelfId(themeId) || !mediaId) return;
-      let previousMap: SeasonalExclusionsMap = {};
+    async (themeId: string, mediaIdOrIds: string | string[], excluded: boolean) => {
+      const mediaIds = Array.from(
+        new Set(
+          (Array.isArray(mediaIdOrIds) ? mediaIdOrIds : [mediaIdOrIds])
+            .map((id) => id.trim())
+            .filter(Boolean)
+        )
+      );
+      if (!isAdmin || !isSeasonalThemeShelfId(themeId) || mediaIds.length === 0) return;
+      let previousExclusions: SeasonalExclusionsMap = {};
+      let previousInclusions: SeasonalInclusionsMap = {};
       setSeasonalExclusions((prev) => {
-        previousMap = prev;
+        previousExclusions = prev;
         const next = { ...prev };
         const set = new Set(next[themeId] || []);
-        if (excluded) {
-          set.add(mediaId);
-        } else {
-          set.delete(mediaId);
+        for (const id of mediaIds) {
+          if (excluded) {
+            set.add(id);
+          } else {
+            set.delete(id);
+          }
         }
         if (set.size > 0) {
           next[themeId] = Array.from(set);
@@ -2182,32 +2218,139 @@ export default function App() {
         }
         return next;
       });
+      if (excluded) {
+        setSeasonalInclusions((prev) => {
+          previousInclusions = prev;
+          const next = { ...prev };
+          const set = new Set(next[themeId] || []);
+          for (const id of mediaIds) {
+            set.delete(id);
+          }
+          if (set.size > 0) {
+            next[themeId] = Array.from(set);
+          } else {
+            delete next[themeId];
+          }
+          return next;
+        });
+      }
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const res = await fetch('/api/admin/seasonal-exclusions', {
           method: 'POST',
           headers,
-          body: JSON.stringify({ themeId, mediaId, excluded }),
+          body: JSON.stringify({ themeId, mediaIds, excluded }),
         });
         if (res.status === 401) {
-          setSeasonalExclusions(previousMap);
+          setSeasonalExclusions(previousExclusions);
+          if (excluded) setSeasonalInclusions(previousInclusions);
           setIsLocked(true);
           setAuthModalOpen(true);
           return;
         }
         if (!res.ok) {
-          setSeasonalExclusions(previousMap);
+          setSeasonalExclusions(previousExclusions);
+          if (excluded) setSeasonalInclusions(previousInclusions);
           return;
         }
         const data = (await res.json().catch(() => null)) as {
           seasonalExclusions?: SeasonalExclusionsMap;
+          seasonalInclusions?: SeasonalInclusionsMap;
         } | null;
         if (data?.seasonalExclusions && typeof data.seasonalExclusions === 'object') {
           setSeasonalExclusions(data.seasonalExclusions);
         }
+        if (data?.seasonalInclusions && typeof data.seasonalInclusions === 'object') {
+          setSeasonalInclusions(data.seasonalInclusions);
+        }
       } catch {
-        setSeasonalExclusions(previousMap);
+        setSeasonalExclusions(previousExclusions);
+        if (excluded) setSeasonalInclusions(previousInclusions);
+      }
+    },
+    [authToken, isAdmin]
+  );
+
+  const handleToggleSeasonalInclusion = useCallback(
+    async (themeId: string, mediaIdOrIds: string | string[], included: boolean) => {
+      const mediaIds = Array.from(
+        new Set(
+          (Array.isArray(mediaIdOrIds) ? mediaIdOrIds : [mediaIdOrIds])
+            .map((id) => id.trim())
+            .filter(Boolean)
+        )
+      );
+      if (!isAdmin || !isSeasonalThemeShelfId(themeId) || mediaIds.length === 0) return;
+      let previousInclusions: SeasonalInclusionsMap = {};
+      let previousExclusions: SeasonalExclusionsMap = {};
+      setSeasonalInclusions((prev) => {
+        previousInclusions = prev;
+        const next = { ...prev };
+        const set = new Set(next[themeId] || []);
+        for (const id of mediaIds) {
+          if (included) {
+            set.add(id);
+          } else {
+            set.delete(id);
+          }
+        }
+        if (set.size > 0) {
+          next[themeId] = Array.from(set);
+        } else {
+          delete next[themeId];
+        }
+        return next;
+      });
+      if (included) {
+        setSeasonalExclusions((prev) => {
+          previousExclusions = prev;
+          const next = { ...prev };
+          const set = new Set(next[themeId] || []);
+          for (const id of mediaIds) {
+            set.delete(id);
+          }
+          if (set.size > 0) {
+            next[themeId] = Array.from(set);
+          } else {
+            delete next[themeId];
+          }
+          return next;
+        });
+      }
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const res = await fetch('/api/admin/seasonal-inclusions', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ themeId, mediaIds, included }),
+        });
+        if (res.status === 401) {
+          setSeasonalInclusions(previousInclusions);
+          if (included) setSeasonalExclusions(previousExclusions);
+          setIsLocked(true);
+          setAuthModalOpen(true);
+          return;
+        }
+        if (!res.ok) {
+          setSeasonalInclusions(previousInclusions);
+          if (included) setSeasonalExclusions(previousExclusions);
+          return;
+        }
+        const data = (await res.json().catch(() => null)) as {
+          seasonalInclusions?: SeasonalInclusionsMap;
+          seasonalExclusions?: SeasonalExclusionsMap;
+        } | null;
+        if (data?.seasonalInclusions && typeof data.seasonalInclusions === 'object') {
+          setSeasonalInclusions(data.seasonalInclusions);
+        }
+        if (data?.seasonalExclusions && typeof data.seasonalExclusions === 'object') {
+          setSeasonalExclusions(data.seasonalExclusions);
+        }
+      } catch {
+        setSeasonalInclusions(previousInclusions);
+        if (included) setSeasonalExclusions(previousExclusions);
       }
     },
     [authToken, isAdmin]
@@ -2465,10 +2608,22 @@ export default function App() {
     return keys.size > 0 ? keys : null;
   }, [catalog, selectedShelfExcludedIdSet]);
 
+  const selectedShelfIncludedIdSet = useMemo(() => {
+    if (!selectedShelf || !isSeasonalThemeShelfId(selectedShelf.id)) return null;
+    const ids = seasonalInclusions[selectedShelf.id];
+    return ids && ids.length > 0 ? new Set(ids) : null;
+  }, [seasonalInclusions, selectedShelf]);
+
   const selectedShelfItemIdSet = useMemo(() => {
     if (!selectedShelf?.itemIds) return null;
+    const mergedIds = new Set<string>(selectedShelf.itemIds);
+    if (selectedShelfIncludedIdSet) {
+      for (const id of selectedShelfIncludedIdSet) {
+        mergedIds.add(id);
+      }
+    }
     if (!selectedShelfExcludedIdSet || selectedShelfExcludedIdSet.size === 0) {
-      return new Set(selectedShelf.itemIds);
+      return mergedIds;
     }
     const seriesKeyById = selectedShelfExcludedSeriesKeys
       ? new Map<string, string>(
@@ -2481,7 +2636,7 @@ export default function App() {
         )
       : null;
     return new Set(
-      selectedShelf.itemIds.filter((id) => {
+      Array.from(mergedIds).filter((id) => {
         if (selectedShelfExcludedIdSet.has(id)) return false;
         if (selectedShelfExcludedSeriesKeys && seriesKeyById) {
           const sKey = seriesKeyById.get(id);
@@ -2490,7 +2645,13 @@ export default function App() {
         return true;
       })
     );
-  }, [catalog, selectedShelf, selectedShelfExcludedIdSet, selectedShelfExcludedSeriesKeys]);
+  }, [
+    catalog,
+    selectedShelf,
+    selectedShelfExcludedIdSet,
+    selectedShelfExcludedSeriesKeys,
+    selectedShelfIncludedIdSet,
+  ]);
 
   const filteredCatalog = useMemo(() => {
     if (!isFilteredViewActive) return [];
@@ -2762,6 +2923,36 @@ export default function App() {
       null
     );
   }, [catalog, vaultEntries, detailContext]);
+  const activeDetailAssignedThemeCount = useMemo(() => {
+    if (!activeDetailMedia || activeDetailMedia.mediaKind === 'audio') return 0;
+    const isSeries = isSeriesCatalogEntry(activeDetailMedia);
+    const targetIds = isSeries
+      ? (() => {
+          const targetKey = normalizeSeriesKey(
+            activeDetailMedia.seriesName || extractSeriesBaseName(activeDetailMedia)
+          );
+          const eps = catalog.filter(
+            (ep) =>
+              isSeriesCatalogEntry(ep) &&
+              normalizeSeriesKey(ep.seriesName || extractSeriesBaseName(ep)) === targetKey
+          );
+          return eps.length > 0 ? eps.map((ep) => ep.id) : [activeDetailMedia.id];
+        })()
+      : [activeDetailMedia.id];
+    let count = 0;
+    for (const theme of SEASONAL_THEMES_META) {
+      const excl = new Set(seasonalExclusions[theme.id] || []);
+      const incl = new Set(seasonalInclusions[theme.id] || []);
+      if (targetIds.some((id) => excl.has(id))) continue;
+      if (
+        targetIds.some((id) => incl.has(id)) ||
+        doesItemMatchSeasonalThemeAuto(theme.id, activeDetailMedia, isSeries)
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [activeDetailMedia, catalog, seasonalExclusions, seasonalInclusions]);
   const needsMediaCollections = Boolean(
     activeCollectionId ||
       (activeDetailMedia && !isSeriesCatalogEntry(activeDetailMedia))
@@ -2855,6 +3046,7 @@ export default function App() {
               authToken={authToken}
               isAdmin={isAdmin}
               seasonalExclusions={seasonalExclusions}
+              seasonalInclusions={seasonalInclusions}
               onToggleSeasonalExclusion={handleToggleSeasonalExclusion}
               canChangeTranscode={clientPermissions.canChangeTranscode}
               playerPreferences={playerPreferences}
@@ -3429,6 +3621,17 @@ export default function App() {
                   onSaveToVault={handleSaveToVault}
                   onRemoveFromVault={handleRemoveFromVault}
                   onEditMedia={(item) => setEditingMedia(item)}
+                  onOpenSeasonalThemeModal={
+                    isAdmin
+                      ? (item) =>
+                          setSeasonalThemeModal({
+                            open: true,
+                            targetMedia: item,
+                            themeId: null,
+                          })
+                      : undefined
+                  }
+                  assignedThemeCount={activeDetailAssignedThemeCount}
                   onToggleWatched={handleToggleWatched}
                   onToggleSeasonWatched={handleToggleSeasonWatched}
                   onToggleWatchlist={handleToggleWatchlist}
@@ -3589,6 +3792,27 @@ export default function App() {
                               ))}
                             </select>
 
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSeasonalThemeModal({
+                                    open: true,
+                                    themeId:
+                                      selectedShelf && isSeasonalThemeShelfId(selectedShelf.id)
+                                        ? selectedShelf.id
+                                        : null,
+                                    targetMedia: null,
+                                  })
+                                }
+                                title="Gérer les dossiers thèmes saisonniers (actifs et futurs)"
+                                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#090B10] border border-[#FB923C]/40 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] hover:bg-[#FB923C]/10 transition-colors cursor-pointer min-h-[42px] col-span-2 md:col-span-1 whitespace-nowrap"
+                              >
+                                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                                <span>Thèmes</span>
+                              </button>
+                            )}
+
                             {(Boolean(searchQuery.trim()) ||
                               Boolean(selectedShelf) ||
                               selectedCategory !== 'Tous' ||
@@ -3653,20 +3877,38 @@ export default function App() {
 
                           {isAdmin &&
                             selectedShelf &&
-                            isSeasonalThemeShelfId(selectedShelf.id) &&
-                            (seasonalExclusions[selectedShelf.id]?.length || 0) > 0 && (
+                            isSeasonalThemeShelfId(selectedShelf.id) && (
                               <div className="space-y-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setExpandedAdminExcludedShelf((prev) => !prev)}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#11151E] px-2.5 py-1.5 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5" />
-                                  <span>
-                                    Retirés du thème ({seasonalExclusions[selectedShelf.id]?.length || 0})
-                                  </span>
-                                </button>
-                                {expandedAdminExcludedShelf && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSeasonalThemeModal({
+                                        open: true,
+                                        themeId: selectedShelf.id as SeasonalThemeShelfId,
+                                        targetMedia: null,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#FB923C]/45 bg-[#11151E] px-2.5 py-1.5 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] hover:bg-[#FB923C]/15 cursor-pointer"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>Ajouter au thème</span>
+                                  </button>
+                                  {(seasonalExclusions[selectedShelf.id]?.length || 0) > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedAdminExcludedShelf((prev) => !prev)}
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#11151E] px-2.5 py-1.5 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                      <span>
+                                        Retirés du thème ({seasonalExclusions[selectedShelf.id]?.length || 0})
+                                      </span>
+                                    </button>
+                                  )}
+                                </div>
+                                {expandedAdminExcludedShelf &&
+                                  (seasonalExclusions[selectedShelf.id]?.length || 0) > 0 && (
                                   <div className="rounded-xl border border-white/15 bg-[#11151E] p-3 space-y-2">
                                     <p className="text-xs text-[#9AA3B2]">
                                       Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
@@ -3951,7 +4193,18 @@ export default function App() {
                           activeProfileName={activeProfile?.name}
                           isAdmin={isAdmin}
                           seasonalExclusions={seasonalExclusions}
+                          seasonalInclusions={seasonalInclusions}
                           onToggleSeasonalExclusion={handleToggleSeasonalExclusion}
+                          onOpenSeasonalThemeModal={
+                            isAdmin
+                              ? (themeId) =>
+                                  setSeasonalThemeModal({
+                                    open: true,
+                                    themeId: themeId || null,
+                                    targetMedia: null,
+                                  })
+                              : undefined
+                          }
                           shuffleSeed={libraryShuffleSeed}
                           onReshuffleFeatured={handleReshuffleFeatured}
                           onPlay={handlePlayFromShelf}
@@ -4945,6 +5198,21 @@ export default function App() {
             onSyncWatchParty={syncWatchParty}
             onSendPartyChat={sendPartyChat}
             onLeaveWatchParty={leaveWatchParty}
+          />
+        </Suspense>
+      )}
+      {isAdmin && seasonalThemeModal.open && (
+        <Suspense fallback={null}>
+          <LazySeasonalThemeModal
+            open={seasonalThemeModal.open}
+            catalog={catalog}
+            seasonalExclusions={seasonalExclusions}
+            seasonalInclusions={seasonalInclusions}
+            initialThemeId={seasonalThemeModal.themeId}
+            targetMedia={seasonalThemeModal.targetMedia}
+            onClose={() => setSeasonalThemeModal({ open: false })}
+            onToggleInclusion={handleToggleSeasonalInclusion}
+            onToggleExclusion={handleToggleSeasonalExclusion}
           />
         </Suspense>
       )}

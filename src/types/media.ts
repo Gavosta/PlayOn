@@ -269,6 +269,8 @@ export type SeasonalThemeShelfId =
 
 export type SeasonalExclusionsMap = Record<string, string[]>;
 
+export type SeasonalInclusionsMap = Record<string, string[]>;
+
 export interface CastSessionState {
   code: string;
   receiversCount: number;

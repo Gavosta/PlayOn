@@ -1018,6 +1018,7 @@ interface StoredSettings {
     announceBeforeRestart: boolean;
   };
   seasonalExclusions?: Record<string, string[]>;
+  seasonalInclusions?: Record<string, string[]>;
 }
 
 const VALID_SEASONAL_THEME_IDS = new Set([
@@ -1027,7 +1028,7 @@ const VALID_SEASONAL_THEME_IDS = new Set([
   'seasonal::temps-des-fetes',
 ]);
 
-function sanitizeSeasonalExclusions(raw: unknown): Record<string, string[]> {
+function sanitizeSeasonalThemeIdMap(raw: unknown): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return out;
@@ -1047,6 +1048,39 @@ function sanitizeSeasonalExclusions(raw: unknown): Record<string, string[]> {
     }
   }
   return out;
+}
+
+function sanitizeSeasonalExclusions(raw: unknown): Record<string, string[]> {
+  return sanitizeSeasonalThemeIdMap(raw);
+}
+
+function sanitizeSeasonalInclusions(raw: unknown): Record<string, string[]> {
+  return sanitizeSeasonalThemeIdMap(raw);
+}
+
+function extractValidatedMediaIds(body: Record<string, unknown>): string[] | null {
+  const candidates: unknown[] = [];
+  if (Array.isArray(body.mediaIds)) {
+    candidates.push(...body.mediaIds);
+  }
+  if (typeof body.mediaId === 'string' && body.mediaId.trim()) {
+    candidates.push(body.mediaId);
+  }
+  if (candidates.length === 0 || candidates.length > 500) {
+    return null;
+  }
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of candidates) {
+    if (typeof entry !== 'string') return null;
+    const id = entry.trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) return null;
+    if (!seen.has(id)) {
+      seen.add(id);
+      cleaned.push(id);
+    }
+  }
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 const DEFAULT_SETTINGS: StoredSettings = {
@@ -1076,6 +1110,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
     announceBeforeRestart: true,
   },
   seasonalExclusions: {},
+  seasonalInclusions: {},
 };
 
 function safeStatSize(filePath: string): number {
@@ -1847,6 +1882,7 @@ function readSettings(): StoredSettings {
             : true,
       },
       seasonalExclusions: sanitizeSeasonalExclusions(raw.seasonalExclusions),
+      seasonalInclusions: sanitizeSeasonalInclusions(raw.seasonalInclusions),
     };
     const shouldMigrateFromCloudflareDefault =
       (!raw.externalMode || raw.externalMode === 'auto_tunnel') &&
@@ -9151,40 +9187,96 @@ async function startServer() {
     res.json({
       items: visible,
       seasonalExclusions: sanitizeSeasonalExclusions(settings.seasonalExclusions),
+      seasonalInclusions: sanitizeSeasonalInclusions(settings.seasonalInclusions),
     });
   });
 
   app.post('/api/admin/seasonal-exclusions', requireAdmin, (req, res) => {
-    const body = req.body || {};
+    const body = (req.body || {}) as Record<string, unknown>;
     const themeId = typeof body.themeId === 'string' ? body.themeId.trim() : '';
-    const mediaId = typeof body.mediaId === 'string' ? body.mediaId.trim() : '';
+    const mediaIds = extractValidatedMediaIds(body);
     const excluded = body.excluded !== false;
     if (!VALID_SEASONAL_THEME_IDS.has(themeId)) {
       res.status(400).json({ error: 'Dossier thème invalide.' });
       return;
     }
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
+    if (!mediaIds) {
       res.status(400).json({ error: 'Identifiant média invalide.' });
       return;
     }
 
     const settings = readSettings();
-    const nextMap = sanitizeSeasonalExclusions(settings.seasonalExclusions);
-    const currentSet = new Set(nextMap[themeId] || []);
-    if (excluded) {
-      currentSet.add(mediaId);
-    } else {
-      currentSet.delete(mediaId);
+    const nextExclusions = sanitizeSeasonalExclusions(settings.seasonalExclusions);
+    const nextInclusions = sanitizeSeasonalInclusions(settings.seasonalInclusions);
+    const exclSet = new Set(nextExclusions[themeId] || []);
+    const inclSet = new Set(nextInclusions[themeId] || []);
+    for (const id of mediaIds) {
+      if (excluded) {
+        exclSet.add(id);
+        inclSet.delete(id);
+      } else {
+        exclSet.delete(id);
+      }
     }
-    if (currentSet.size > 0) {
-      nextMap[themeId] = Array.from(currentSet);
+    if (exclSet.size > 0) {
+      nextExclusions[themeId] = Array.from(exclSet);
     } else {
-      delete nextMap[themeId];
+      delete nextExclusions[themeId];
     }
-    settings.seasonalExclusions = nextMap;
+    if (inclSet.size > 0) {
+      nextInclusions[themeId] = Array.from(inclSet);
+    } else {
+      delete nextInclusions[themeId];
+    }
+    settings.seasonalExclusions = nextExclusions;
+    settings.seasonalInclusions = nextInclusions;
     writeSettings(settings);
     bumpCatalogRevision();
-    res.json({ seasonalExclusions: nextMap });
+    res.json({ seasonalExclusions: nextExclusions, seasonalInclusions: nextInclusions });
+  });
+
+  app.post('/api/admin/seasonal-inclusions', requireAdmin, (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const themeId = typeof body.themeId === 'string' ? body.themeId.trim() : '';
+    const mediaIds = extractValidatedMediaIds(body);
+    const included = body.included !== false;
+    if (!VALID_SEASONAL_THEME_IDS.has(themeId)) {
+      res.status(400).json({ error: 'Dossier thème invalide.' });
+      return;
+    }
+    if (!mediaIds) {
+      res.status(400).json({ error: 'Identifiant média invalide.' });
+      return;
+    }
+
+    const settings = readSettings();
+    const nextInclusions = sanitizeSeasonalInclusions(settings.seasonalInclusions);
+    const nextExclusions = sanitizeSeasonalExclusions(settings.seasonalExclusions);
+    const inclSet = new Set(nextInclusions[themeId] || []);
+    const exclSet = new Set(nextExclusions[themeId] || []);
+    for (const id of mediaIds) {
+      if (included) {
+        inclSet.add(id);
+        exclSet.delete(id);
+      } else {
+        inclSet.delete(id);
+      }
+    }
+    if (inclSet.size > 0) {
+      nextInclusions[themeId] = Array.from(inclSet);
+    } else {
+      delete nextInclusions[themeId];
+    }
+    if (exclSet.size > 0) {
+      nextExclusions[themeId] = Array.from(exclSet);
+    } else {
+      delete nextExclusions[themeId];
+    }
+    settings.seasonalInclusions = nextInclusions;
+    settings.seasonalExclusions = nextExclusions;
+    writeSettings(settings);
+    bumpCatalogRevision();
+    res.json({ seasonalInclusions: nextInclusions, seasonalExclusions: nextExclusions });
   });
 
   app.post('/api/media/:id/stream-ticket', requireMediaViewer, (req, res) => {

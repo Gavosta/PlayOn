@@ -15,6 +15,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Sparkles,
   Tv,
 } from 'lucide-react';
 import type { FavoriteEntry, MediaItem, WatchlistEntry, WatchProgressEntry } from '../types/media';
@@ -59,6 +60,8 @@ interface MediaDetailViewProps {
   onSaveToVault: (item: MediaItem) => void;
   onRemoveFromVault: (mediaId: string) => void;
   onEditMedia: (item: MediaItem) => void;
+  onOpenSeasonalThemeModal?: (item: MediaItem) => void;
+  assignedThemeCount?: number;
   collection?: MediaCollectionGroup | null;
   onOpenCollection?: (collectionId: string) => void;
   onOpenCast?: (item?: MediaItem) => void;
@@ -88,6 +91,8 @@ export function MediaDetailView({
   onSaveToVault,
   onRemoveFromVault,
   onEditMedia,
+  onOpenSeasonalThemeModal,
+  assignedThemeCount = 0,
   collection,
   onOpenCollection,
   onOpenCast,
@@ -421,6 +426,21 @@ export function MediaDetailView({
                   >
                     <Pencil className="w-4 h-4" />
                     <span>Modifier</span>
+                  </button>
+                )}
+
+                {isAdmin && onOpenSeasonalThemeModal && primaryItem.mediaKind !== 'audio' && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSeasonalThemeModal(primaryItem)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-[#FB923C]/45 text-xs sm:text-sm font-medium text-[#FDBA74] hover:bg-[#FB923C]/10 hover:border-[#FB923C]/70 transition-colors cursor-pointer min-h-[44px]"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>
+                      {assignedThemeCount > 0
+                        ? `Ajouter au thème (${assignedThemeCount})`
+                        : 'Ajouter au thème'}
+                    </span>
                   </button>
                 )}
 

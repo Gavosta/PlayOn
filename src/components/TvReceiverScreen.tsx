@@ -41,6 +41,7 @@ import type {
   MediaCategory,
   MediaItem,
   SeasonalExclusionsMap,
+  SeasonalInclusionsMap,
   TranscodeQuality,
   TranscodeSettings,
   UpdateStatus,
@@ -270,6 +271,7 @@ interface TvReceiverScreenProps {
   authToken?: string | null;
   isAdmin?: boolean;
   seasonalExclusions?: SeasonalExclusionsMap;
+  seasonalInclusions?: SeasonalInclusionsMap;
   onToggleSeasonalExclusion?: (themeId: string, mediaId: string, excluded: boolean) => void;
   canChangeTranscode?: boolean;
   playerPreferences?: UserPlayerPreferences | null;
@@ -314,6 +316,7 @@ export function TvReceiverScreen({
   authToken = null,
   isAdmin = false,
   seasonalExclusions = {},
+  seasonalInclusions = {},
   onToggleSeasonalExclusion,
   canChangeTranscode = true,
   playerPreferences = null,
@@ -2129,8 +2132,16 @@ export function TvReceiverScreen({
   }, [catalog, progressMap, activeTvShuffleSeed]);
 
   const tvRawLibraryShelves = useMemo(
-    () => buildLibraryShelves(catalog, progressMap, undefined, seasonalExclusions, isAdmin),
-    [catalog, isAdmin, progressMap, seasonalExclusions]
+    () =>
+      buildLibraryShelves(
+        catalog,
+        progressMap,
+        undefined,
+        seasonalExclusions,
+        isAdmin,
+        seasonalInclusions
+      ),
+    [catalog, isAdmin, progressMap, seasonalExclusions, seasonalInclusions]
   );
 
   const tvLibraryShelves = useMemo(

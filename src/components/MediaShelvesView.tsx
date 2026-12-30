@@ -9,6 +9,7 @@ import {
   Lock,
   Music,
   Play,
+  Plus,
   RotateCcw,
   Sparkles,
   X,
@@ -19,6 +20,8 @@ import type {
   LibraryNotification,
   MediaItem,
   SeasonalExclusionsMap,
+  SeasonalInclusionsMap,
+  SeasonalThemeShelfId,
   WatchlistEntry,
   WatchProgressEntry,
 } from '../types/media';
@@ -71,7 +74,9 @@ interface MediaShelvesViewProps {
   activeProfileName?: string;
   isAdmin?: boolean;
   seasonalExclusions?: SeasonalExclusionsMap;
+  seasonalInclusions?: SeasonalInclusionsMap;
   onToggleSeasonalExclusion?: (themeId: string, mediaId: string, excluded: boolean) => void;
+  onOpenSeasonalThemeModal?: (themeId?: SeasonalThemeShelfId) => void;
   shuffleSeed?: number;
   onReshuffleFeatured?: () => void;
   collections?: MediaCollectionGroup[];
@@ -696,7 +701,9 @@ export const MediaShelvesView = memo(function MediaShelvesView({
   activeProfileName,
   isAdmin = false,
   seasonalExclusions = {},
+  seasonalInclusions = {},
   onToggleSeasonalExclusion,
+  onOpenSeasonalThemeModal,
   shuffleSeed = 1,
   onPlay,
   onOpenDetail,
@@ -809,8 +816,16 @@ export const MediaShelvesView = memo(function MediaShelvesView({
   const favoriteShelfItems = resolveShelfEntries.favoriteItems;
 
   const libraryShelves = useMemo(
-    () => buildLibraryShelves(catalog, progressMap, undefined, seasonalExclusions, isAdmin),
-    [catalog, isAdmin, progressMap, seasonalExclusions]
+    () =>
+      buildLibraryShelves(
+        catalog,
+        progressMap,
+        undefined,
+        seasonalExclusions,
+        isAdmin,
+        seasonalInclusions
+      ),
+    [catalog, isAdmin, progressMap, seasonalExclusions, seasonalInclusions]
   );
   const shuffledLibraryShelves = useMemo(
     () =>
@@ -1369,49 +1384,62 @@ export const MediaShelvesView = memo(function MediaShelvesView({
                 .filter((m): m is MediaItem => Boolean(m))
             : [];
           const isExcludedOpen = expandedExcludedShelfId === shelf.id;
-          const adminSlot =
-            canManageTheme && excludedItems.length > 0 ? (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedExcludedShelfId((prev) => (prev === shelf.id ? null : shelf.id))
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#090B10]/80 px-2.5 py-1 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>
-                    Retirés du thème ({excludedItems.length})
-                  </span>
-                </button>
-                {isExcludedOpen && (
-                  <div className="rounded-xl border border-white/15 bg-[#090B10]/90 p-2.5 space-y-2">
-                    <p className="text-[11px] text-[#9AA3B2]">
-                      Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {excludedItems.map((exItem) => {
-                        const exLabel = isSeriesCatalogEntry(exItem)
-                          ? exItem.seriesName || extractSeriesBaseName(exItem) || exItem.title
-                          : exItem.title;
-                        return (
-                          <button
-                            key={`restore-${shelf.id}-${exItem.id}`}
-                            type="button"
-                            onClick={() => onToggleSeasonalExclusion?.(shelf.id, exItem.id, false)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#151A26] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] cursor-pointer"
-                            title={`Remettre ${exLabel} dans ${shelf.title}`}
-                          >
-                            <RotateCcw className="w-3 h-3 shrink-0" />
-                            <span className="truncate max-w-[180px]">{exLabel}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+          const adminSlot = canManageTheme ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenSeasonalThemeModal && isSeasonalThemeShelfId(shelf.id) && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSeasonalThemeModal(shelf.id as SeasonalThemeShelfId)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#FB923C]/45 bg-[#090B10]/85 px-2.5 py-1 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] hover:bg-[#FB923C]/15 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Ajouter au thème</span>
+                  </button>
+                )}
+                {excludedItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedExcludedShelfId((prev) => (prev === shelf.id ? null : shelf.id))
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#090B10]/80 px-2.5 py-1 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>
+                      Retirés du thème ({excludedItems.length})
+                    </span>
+                  </button>
                 )}
               </div>
-            ) : undefined;
+              {isExcludedOpen && excludedItems.length > 0 && (
+                <div className="rounded-xl border border-white/15 bg-[#090B10]/90 p-2.5 space-y-2">
+                  <p className="text-[11px] text-[#9AA3B2]">
+                    Masqués uniquement dans ce dossier thème (les fichiers sources restent intacts).
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {excludedItems.map((exItem) => {
+                      const exLabel = isSeriesCatalogEntry(exItem)
+                        ? exItem.seriesName || extractSeriesBaseName(exItem) || exItem.title
+                        : exItem.title;
+                      return (
+                        <button
+                          key={`restore-${shelf.id}-${exItem.id}`}
+                          type="button"
+                          onClick={() => onToggleSeasonalExclusion?.(shelf.id, exItem.id, false)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#151A26] px-2.5 py-1 text-xs text-[#F4F5F7] hover:border-[#22C55E] hover:text-[#86EFAC] cursor-pointer"
+                          title={`Remettre ${exLabel} dans ${shelf.title}`}
+                        >
+                          <RotateCcw className="w-3 h-3 shrink-0" />
+                          <span className="truncate max-w-[180px]">{exLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : undefined;
           return (
             <SeasonalShelfSection
               key={shelf.id}

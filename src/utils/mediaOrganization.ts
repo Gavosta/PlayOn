@@ -2896,6 +2896,45 @@ export const SEASONAL_THEME_SHELF_IDS = [
 
 export type SeasonalThemeShelfIdValue = (typeof SEASONAL_THEME_SHELF_IDS)[number];
 
+export interface SeasonalThemeMeta {
+  id: SeasonalThemeShelfIdValue;
+  kind: 'holiday' | 'valentine' | 'halloween' | 'remembrance';
+  label: string;
+  periodLabel: string;
+  imageSrc: string;
+}
+
+export const SEASONAL_THEMES_META: readonly SeasonalThemeMeta[] = [
+  {
+    id: 'seasonal::temps-des-fetes',
+    kind: 'holiday',
+    label: 'Temps des Fêtes',
+    periodLabel: '1 déc. – 31 janv.',
+    imageSrc: '/seasonal/holiday.jpg',
+  },
+  {
+    id: 'seasonal::saint-valentin',
+    kind: 'valentine',
+    label: 'Saint-Valentin',
+    periodLabel: '1 fév. – 20 fév.',
+    imageSrc: '/seasonal/valentine.jpg',
+  },
+  {
+    id: 'seasonal::halloween',
+    kind: 'halloween',
+    label: 'Halloween',
+    periodLabel: '1 oct. – 1 nov.',
+    imageSrc: '/seasonal/halloween.jpg',
+  },
+  {
+    id: 'seasonal::jour-du-souvenir',
+    kind: 'remembrance',
+    label: 'Jour du Souvenir',
+    periodLabel: '1 nov. – 14 nov.',
+    imageSrc: '/seasonal/remembrance.jpg',
+  },
+] as const;
+
 export function isSeasonalThemeShelfId(
   shelfId?: string | null
 ): shelfId is SeasonalThemeShelfIdValue {
@@ -2904,12 +2943,52 @@ export function isSeasonalThemeShelfId(
   );
 }
 
+export function isSeasonalThemeActive(
+  themeId: SeasonalThemeShelfIdValue,
+  referenceNowMs = Date.now()
+): boolean {
+  switch (themeId) {
+    case 'seasonal::temps-des-fetes':
+      return isHolidaySeasonActive(referenceNowMs);
+    case 'seasonal::saint-valentin':
+      return isValentineSeasonActive(referenceNowMs);
+    case 'seasonal::halloween':
+      return isHalloweenSeasonActive(referenceNowMs);
+    case 'seasonal::jour-du-souvenir':
+      return isRemembranceSeasonActive(referenceNowMs);
+    default:
+      return false;
+  }
+}
+
+export function doesItemMatchSeasonalThemeAuto(
+  themeId: SeasonalThemeShelfIdValue,
+  item: MediaItem,
+  isSeriesGroup = false
+): boolean {
+  switch (themeId) {
+    case 'seasonal::temps-des-fetes':
+      return isSeriesGroup ? isHolidayChristmasSeries(item) : isHolidayChristmasMovie(item);
+    case 'seasonal::saint-valentin':
+      return isSeriesGroup ? isValentineLoveSeries(item) : isValentineLoveMovie(item);
+    case 'seasonal::halloween':
+      return isSeriesGroup ? isHalloweenHorrorSeries(item) : isHalloweenHorrorMovie(item);
+    case 'seasonal::jour-du-souvenir':
+      return isSeriesGroup
+        ? isRemembranceWarTrueStorySeries(item)
+        : isRemembranceWarTrueStoryMovie(item);
+    default:
+      return false;
+  }
+}
+
 export function buildLibraryShelves(
   catalog: MediaItem[],
   progressMap: Record<string, { positionSec?: number; updatedAt?: number }> = {},
   referenceNowMs = Date.now(),
   seasonalExclusions: Record<string, string[]> = {},
-  includeEmptyExcludedSeasonal = false
+  includeEmptyExcludedSeasonal = false,
+  seasonalInclusions: Record<string, string[]> = {}
 ): LibraryShelf[] {
   const currentYear = new Date(referenceNowMs).getUTCFullYear();
   const topRecentShelves: LibraryShelf[] = [];
@@ -2925,6 +3004,11 @@ export function buildLibraryShelves(
   const excludedHalloweenIds = new Set(seasonalExclusions['seasonal::halloween'] || []);
   const excludedValentineIds = new Set(seasonalExclusions['seasonal::saint-valentin'] || []);
   const excludedHolidayIds = new Set(seasonalExclusions['seasonal::temps-des-fetes'] || []);
+
+  const includedRemembranceIds = new Set(seasonalInclusions['seasonal::jour-du-souvenir'] || []);
+  const includedHalloweenIds = new Set(seasonalInclusions['seasonal::halloween'] || []);
+  const includedValentineIds = new Set(seasonalInclusions['seasonal::saint-valentin'] || []);
+  const includedHolidayIds = new Set(seasonalInclusions['seasonal::temps-des-fetes'] || []);
 
   // Precompute grouped TV series so seasonal theme folders and series shelves share
   // identical 1-card-per-series grouping and full episode ID lists.
@@ -3032,6 +3116,7 @@ export function buildLibraryShelves(
   const buildSeasonalShelfEntries = (
     prefix: string,
     excludedIds: Set<string>,
+    includedIds: Set<string>,
     matchesMovie: (item: MediaItem) => boolean,
     matchesSeries: (item: MediaItem) => boolean
   ) => {
@@ -3039,8 +3124,13 @@ export function buildLibraryShelves(
     const matchingItemIds: string[] = [];
 
     for (const item of catalog) {
+      if (item.mediaKind === 'audio' || item.category === 'Musique') continue;
       if (excludedIds.has(item.id)) continue;
-      if (!matchesMovie(item)) continue;
+      const manuallyIncluded =
+        includedIds.has(item.id) &&
+        !isSeriesCatalogEntry(item) &&
+        !isSeriesForMediaEdit(item);
+      if (!manuallyIncluded && !matchesMovie(item)) continue;
       const exactMs = getExactAddedTimestampMs(item);
       entries.push({
         key: `${prefix}-${item.id}`,
@@ -3053,7 +3143,8 @@ export function buildLibraryShelves(
 
     for (const seriesEntry of groupedSeriesForSeasonal) {
       if (seriesEntry.episodeIds.some((id) => excludedIds.has(id))) continue;
-      if (!matchesSeries(seriesEntry.matchCandidate)) continue;
+      const manuallyIncluded = seriesEntry.episodeIds.some((id) => includedIds.has(id));
+      if (!manuallyIncluded && !matchesSeries(seriesEntry.matchCandidate)) continue;
       entries.push({
         key: `${prefix}-series-${seriesEntry.sKey}`,
         item: seriesEntry.group.item,
@@ -3089,6 +3180,7 @@ export function buildLibraryShelves(
     const { cleanEntries, matchingItemIds } = buildSeasonalShelfEntries(
       'remembrance',
       excludedRemembranceIds,
+      includedRemembranceIds,
       isRemembranceWarTrueStoryMovie,
       isRemembranceWarTrueStorySeries
     );
@@ -3118,6 +3210,7 @@ export function buildLibraryShelves(
     const { cleanEntries, matchingItemIds } = buildSeasonalShelfEntries(
       'halloween',
       excludedHalloweenIds,
+      includedHalloweenIds,
       isHalloweenHorrorMovie,
       isHalloweenHorrorSeries
     );
@@ -3148,6 +3241,7 @@ export function buildLibraryShelves(
     const { cleanEntries, matchingItemIds } = buildSeasonalShelfEntries(
       'valentine',
       excludedValentineIds,
+      includedValentineIds,
       isValentineLoveMovie,
       isValentineLoveSeries
     );
@@ -3178,6 +3272,7 @@ export function buildLibraryShelves(
     const { cleanEntries, matchingItemIds } = buildSeasonalShelfEntries(
       'holiday',
       excludedHolidayIds,
+      includedHolidayIds,
       isHolidayChristmasMovie,
       isHolidayChristmasSeries
     );

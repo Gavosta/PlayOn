@@ -1253,3 +1253,81 @@ test('seasonal theme folders include matching grouped series (1 card per series,
   assert.equal(heartstopperEntry?.seriesGroup?.episodeCount, 2);
 });
 
+test('buildLibraryShelves seasonalInclusions syncs manually added movies and series into active and future themes', () => {
+  const customMovie = mediaItem('movie-action-custom', 'Film', '2026-12-01T12:00:00Z', {
+    title: 'Die Hard',
+    genre: 'Action',
+    description: 'Un policier affronte des ravisseurs dans un gratte-ciel.',
+  });
+  const customSeriesEp1 = mediaItem('custom-s01e01', 'Séries', '2026-12-01T12:00:00Z', {
+    title: 'Custom Show - S01E01',
+    seriesName: 'Custom Show',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    genre: 'Drame',
+    description: 'Episode pilote.',
+  });
+  const customSeriesEp2 = mediaItem('custom-s01e02', 'Séries', '2026-12-01T12:05:00Z', {
+    title: 'Custom Show - S01E02',
+    seriesName: 'Custom Show',
+    seasonNumber: 1,
+    episodeNumber: 2,
+    genre: 'Drame',
+    description: 'Deuxième épisode.',
+  });
+  const catalog = [customMovie, customSeriesEp1, customSeriesEp2];
+  const inclusions = {
+    'seasonal::temps-des-fetes': ['movie-action-custom', 'custom-s01e01'],
+    'seasonal::halloween': ['movie-action-custom', 'custom-s01e01', 'custom-s01e02'],
+    'seasonal::saint-valentin': ['custom-s01e01'],
+  };
+
+  // Active Holiday season (Dec 20, 2026): movie and grouped series appear in Temps des Fêtes
+  const decShelves = buildLibraryShelves(
+    catalog,
+    {},
+    new Date(2026, 11, 20, 12, 0, 0).getTime(),
+    {},
+    false,
+    inclusions
+  );
+  const holidayShelf = decShelves.find((s) => s.id === 'seasonal::temps-des-fetes');
+  assert.ok(holidayShelf);
+  assert.equal(holidayShelf?.entries.length, 2);
+  assert.ok(holidayShelf?.itemIds?.includes('movie-action-custom'));
+  assert.ok(holidayShelf?.itemIds?.includes('custom-s01e01'));
+  assert.ok(holidayShelf?.itemIds?.includes('custom-s01e02'));
+  assert.equal(
+    decShelves.some((s) => s.id === 'seasonal::halloween'),
+    false,
+    'future theme stays hidden until its calendar period'
+  );
+
+  // Future Halloween season (Oct 15, 2027): synced inclusions appear automatically
+  const octShelves = buildLibraryShelves(
+    catalog,
+    {},
+    new Date(2027, 9, 15, 12, 0, 0).getTime(),
+    {},
+    false,
+    inclusions
+  );
+  const halloweenShelf = octShelves.find((s) => s.id === 'seasonal::halloween');
+  assert.ok(halloweenShelf);
+  assert.equal(halloweenShelf?.entries.length, 2);
+
+  // Exclusion takes precedence over inclusion if both somehow present
+  const excludedDecShelves = buildLibraryShelves(
+    catalog,
+    {},
+    new Date(2026, 11, 20, 12, 0, 0).getTime(),
+    { 'seasonal::temps-des-fetes': ['movie-action-custom'] },
+    false,
+    inclusions
+  );
+  const filteredHolidayShelf = excludedDecShelves.find(
+    (s) => s.id === 'seasonal::temps-des-fetes'
+  );
+  assert.equal(filteredHolidayShelf?.entries.length, 1);
+  assert.equal(filteredHolidayShelf?.itemIds?.includes('movie-action-custom'), false);
+});
