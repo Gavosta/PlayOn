@@ -34,7 +34,6 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'playon-icon.png',
           'playon-welcome.png',
         ],
         manifest: {
@@ -76,7 +75,6 @@ export default defineConfig(() => {
             '**/playon-welcome.png',
             '**/guide-tailscale-playon.png',
             '**/playon-tv-banner.png',
-            '**/playon-logo.jpg',
             '**/assets/aistudio/**',
           ],
         },
